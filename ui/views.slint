@@ -1,0 +1,1062 @@
+import { ListView, ScrollView, LineEdit, Switch, ComboBox } from "std-widgets.slint";
+import { Theme, Fmt, Nav, Lib, Player, Prefs, Ctx, Icons, Card, TrackRow, IconButton, Pill, Bar, Art, Ico, Heading, Toggle, FadeIn } from "common.slint";
+
+export component CardView inherits Rectangle {
+    in property <Card> card;
+    in property <length> size: 164px;
+    width: size;
+    height: size + 44px;
+    function want() {
+        if (card.image-id != "" && !card.has-image) {
+            Lib.need-image(card.image-id);
+        }
+    }
+    init => {
+        want();
+    }
+    changed card => {
+        want();
+    }
+    Rectangle {
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                Nav.open(root.card);
+            }
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
+                    Ctx.open-card(root.card, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+
+        Art {
+            x: 0;
+            y: 0;
+            width: root.size;
+            height: root.size;
+            round: root.card.kind == 1;
+            source: root.card.image;
+            has-image: root.card.has-image;
+            placeholder: root.card.kind == 1 ? Icons.artist : root.card.kind == 2 ? Icons.playlist : Icons.album;
+        }
+
+        play := IconButton {
+            x: root.size - 46px;
+            y: root.size - 46px;
+            visible: ta.has-hover || self.has-hover;
+            icon: Icons.play;
+            filled: true;
+            size: 18px;
+            clicked => {
+                Lib.card-action(root.card, "play");
+            }
+        }
+
+        Text {
+            x: 0;
+            y: root.size + 8px;
+            width: root.size;
+            horizontal-alignment: root.card.kind == 1 ? center : left;
+            text: root.card.title;
+            color: Theme.text;
+            font-size: 12px;
+            font-weight: 600;
+            overflow: elide;
+        }
+
+        Text {
+            x: 0;
+            y: root.size + 25px;
+            width: root.size;
+            horizontal-alignment: root.card.kind == 1 ? center : left;
+            text: root.card.subtitle;
+            color: Theme.text-dim;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+}
+
+// Three equaliser bars marking the playing track; they bounce while playing and rest when paused.
+component PlayingBars inherits Rectangle {
+    in property <color> tint: Theme.accent;
+    in property <length> bar: 3px;
+    property <bool> moving: Player.playing && !Player.buffering;
+    // Stepping (no tweening) means about five redraws a second, keeping CPU use low.
+    property <int> step;
+    width: 3 * bar + 2 * 2px;
+    height: 12px;
+    Timer {
+        interval: 200ms;
+        running: root.moving;
+        triggered => {
+            root.step = mod(root.step + 1, 6);
+        }
+    }
+
+    for i in 3: Rectangle {
+        property <[float]> shape: i == 0 ? [0.45, 1.0, 0.6, 0.85, 0.3, 0.7] : i == 1 ? [1.0, 0.5, 0.9, 0.4, 0.8, 0.6] : [0.65, 0.8, 0.35, 1.0, 0.55, 0.9];
+        x: i * (root.bar + 2px);
+        width: root.bar;
+        height: root.height * (root.moving ? self.shape[root.step] : (i == 1 ? 0.7 : 0.4));
+        y: root.height - self.height;
+        border-radius: root.bar / 2;
+        background: root.tint;
+    }
+}
+
+// A track in a list. `show-art: false` gives the numbered album style.
+export component TrackRowView inherits Rectangle {
+    in property <TrackRow> item;
+    in property <int> list;
+    in property <int> index;
+    in property <bool> show-art: true;
+    in property <bool> in-playlist;
+    in property <bool> compact;
+    in property <bool> divider: true;
+    // Always show the play / pause glyph over the artwork (the playing row of the queue).
+    in property <bool> badge;
+    in property <bool> current: list == 6 || list == 10 ? false : item.id == Player.track-id;
+    property <bool> hovered: ta.has-hover || more.has-hover || lead.has-hover;
+    property <length> row-height: show-art ? 56px : 43px;
+    property <length> head: item.header != "" ? 34px : 0px;
+    height: head + row-height;
+    function want() {
+        if (show-art && item.image-id != "" && !item.has-image) {
+            Lib.need-image(item.image-id);
+        }
+    }
+    init => {
+        want();
+    }
+    changed item => {
+        want();
+    }
+    if item.header != "": Text {
+        x: 4px;
+        y: 0;
+        height: 34px;
+        text: item.header;
+        color: Theme.text-dim;
+        font-size: 12px;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+    cm := Rectangle {
+        y: root.head;
+        height: root.row-height;
+        Rectangle {
+            x: -6px;
+            width: parent.width + 12px;
+            border-radius: 8px;
+            background: root.hovered ? Theme.hover : transparent;
+        }
+
+        if root.divider: Rectangle {
+            x: root.show-art ? 52px : 0px;
+            y: parent.height - 1px;
+            width: parent.width - self.x;
+            height: 1px;
+            background: Theme.border;
+        }
+        ta := TouchArea {
+            double-clicked => {
+                Lib.play-list(root.list, root.index);
+            }
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
+                    Ctx.open-track(root.list, root.index, root.item, root.in-playlist, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+            Rectangle {
+                width: root.show-art ? 40px : 18px;
+                if root.show-art: Art {
+                    width: 40px;
+                    height: 40px;
+                    source: root.item.image;
+                    has-image: root.item.has-image;
+                }
+                if root.show-art && root.current && !root.hovered: Rectangle {
+                    width: 40px;
+                    height: 40px;
+                    border-radius: 6px;
+                    background: #0000008c;
+                    PlayingBars {
+                        tint: white;
+                    }
+                }
+                if !root.show-art && root.current && !root.hovered: PlayingBars {
+                    x: parent.width - self.width;
+                }
+                if !root.show-art && !root.current && !root.hovered: Text {
+                    text: root.item.number;
+                    color: root.current ? Theme.accent-ink : Theme.text-faint;
+                    font-size: 11px;
+                    horizontal-alignment: right;
+                    width: 18px;
+                }
+                Rectangle {
+                    visible: root.hovered || root.badge;
+                    width: root.show-art ? 40px : 18px;
+                    height: root.show-art ? 40px : 18px;
+                    border-radius: 6px;
+                    background: root.show-art ? #00000090 : transparent;
+                    lead := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if (root.current) {
+                                Player.toggle();
+                            } else {
+                                Lib.play-list(root.list, root.index);
+                            }
+                        }
+                    }
+
+                    Image {
+                        source: root.current && Player.playing ? Icons.pause : Icons.play;
+                        colorize: root.show-art ? white : Theme.text;
+                        width: 14px;
+                        height: 14px;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 3px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Text {
+                        max-width: max(40px, root.show-art ? root.width - (root.compact ? 124px : 176px) : root.width * 0.6 - 110px);
+                        text: root.item.title;
+                        color: root.current ? Theme.accent-ink : Theme.text;
+                        font-size: 13px;
+                        font-weight: 500;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+
+                    if root.item.favorite: Ico {
+                        source: Icons.heart;
+                        tint: Theme.danger;
+                        size: 10px;
+                    }
+                }
+
+                if root.show-art: Text {
+                    text: root.item.album != "" ? root.item.album + " · " + root.item.artist : root.item.artist;
+                    color: Theme.text-dim;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+
+            if !root.show-art && root.width > 420px: Text {
+                max-width: root.width * 0.35;
+                text: root.item.artist;
+                color: Theme.text-faint;
+                font-size: 12px;
+                overflow: elide;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            if root.item.download != 0: Ico {
+                source: Icons.downloaded;
+                tint: root.item.download == 2 ? Theme.text-faint : Theme.accent-ink;
+                size: 11px;
+            }
+            Text {
+                // Fixed column so durations and titles line up from row to row.
+                width: 38px;
+                text: root.item.duration;
+                color: Theme.text-dim;
+                font-size: 12px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+
+            if !root.compact: Rectangle {
+                width: 26px;
+            }
+        }
+
+        more := IconButton {
+            visible: !root.compact;
+            x: parent.width - 28px;
+            y: (parent.height - self.height) / 2;
+            icon: Icons.more;
+            size: 14px;
+            width: 28px;
+            height: 28px;
+            clicked => {
+                Ctx.open-track(root.list, root.index, root.item, root.in-playlist, self.absolute-position.x - 186px, self.absolute-position.y + 26px);
+            }
+        }
+    }
+}
+
+// A card shown as a wide row (search results).
+export component CardRow inherits Rectangle {
+    in property <Card> card;
+    height: 76px;
+    function want() {
+        if (card.image-id != "" && !card.has-image) {
+            Lib.need-image(card.image-id);
+        }
+    }
+    init => {
+        want();
+    }
+    changed card => {
+        want();
+    }
+    Rectangle {
+        x: -6px;
+        width: parent.width + 12px;
+        border-radius: 8px;
+        background: ta.has-hover ? Theme.hover : transparent;
+    }
+
+    Rectangle {
+        x: 72px;
+        y: parent.height - 1px;
+        width: parent.width - self.x;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            Nav.open(root.card);
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        Rectangle {
+            width: 60px;
+            Art {
+                width: 60px;
+                height: 60px;
+                round: root.card.kind == 1;
+                source: root.card.image;
+                has-image: root.card.has-image;
+                placeholder: root.card.kind == 1 ? Icons.artist : root.card.kind == 2 ? Icons.playlist : Icons.album;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            Text {
+                text: root.card.title;
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 500;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.card.subtitle;
+                color: Theme.text-dim;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+
+        Ico {
+            source: Icons.forward;
+            tint: Theme.text-faint;
+            size: 14px;
+        }
+    }
+}
+
+// Virtualised grid of cards that adapts its column count to the width.
+export component CardGrid inherits Rectangle {
+    in property <[Card]> cards;
+    property <length> gap: 18px;
+    property <length> pad: 20px;
+    property <int> cols: max(2, floor((self.width - 2 * pad + gap) / (150px + gap)));
+    property <length> cell: (self.width - 2 * pad - 12px - (cols - 1) * gap) / cols;
+    ListView {
+        for r in Math.ceil(root.cards.length / root.cols): Rectangle {
+            height: root.cell + 44px + root.gap;
+            for c in root.cols: CardView {
+                x: root.pad + c * (root.cell + root.gap);
+                y: 0;
+                visible: r * root.cols + c < root.cards.length;
+                card: root.cards[r * root.cols + c];
+                size: root.cell;
+            }
+        }
+    }
+}
+
+// Non-virtualised wrapping grid for use inside a scrolling page.
+export component CardFlow inherits Rectangle {
+    in property <[Card]> cards;
+    property <length> gap: 18px;
+    property <length> pad: 20px;
+    property <int> cols: max(2, floor((self.width - 2 * pad + gap) / (150px + gap)));
+    property <length> cell: (self.width - 2 * pad - 12px - (cols - 1) * gap) / cols;
+    property <int> rows: Math.ceil(cards.length / cols);
+    height: rows * (cell + 44px + gap);
+    for card[i] in root.cards: CardView {
+        x: root.pad + mod(i, root.cols) * (root.cell + root.gap);
+        y: floor(i / root.cols) * (root.cell + 44px + root.gap);
+        card: card;
+        size: root.cell;
+    }
+}
+
+export component ShelfTitle inherits HorizontalLayout {
+    in property <string> text;
+    callback clicked();
+    padding-left: 20px;
+    alignment: start;
+    height: 24px;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            Text {
+                text: root.text;
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+
+            Ico {
+                source: Icons.forward;
+                tint: Theme.text-dim;
+                size: 13px;
+            }
+        }
+    }
+}
+
+export component Shelf inherits VerticalLayout {
+    in property <string> title;
+    in property <[Card]> cards;
+    in property <int> target: 1;
+    spacing: 8px;
+    ShelfTitle {
+        text: root.title;
+        clicked => {
+            Nav.go(root.target);
+        }
+    }
+
+    Flickable {
+        height: 164px + 44px;
+        content-width: 40px + root.cards.length * (164px + 12px);
+        for card[i] in root.cards: CardView {
+            x: 20px + i * (164px + 12px);
+            y: 0;
+            card: card;
+        }
+    }
+}
+
+export component WideButton inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    callback clicked();
+    height: 40px;
+    border-radius: self.height / 2;
+    background: ta.pressed ? Theme.press : ta.has-hover ? Theme.raised.brighter(12%) : Theme.raised;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        Ico {
+            source: root.icon;
+            tint: Theme.accent-ink;
+            size: 14px;
+        }
+
+        Text {
+            text: root.text;
+            color: Theme.accent-ink;
+            font-size: 13px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component Empty inherits Rectangle {
+    vertical-stretch: 1;
+    in property <string> text;
+    in property <image> icon: Icons.music;
+    VerticalLayout {
+        alignment: center;
+        spacing: 12px;
+        HorizontalLayout {
+            alignment: center;
+            Ico {
+                source: root.icon;
+                tint: Theme.text-faint;
+                size: 36px;
+                height: 36px;
+            }
+        }
+
+        Text {
+            text: root.text;
+            color: Theme.text-dim;
+            font-size: 13px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component TrackList inherits Rectangle {
+    in property <[TrackRow]> rows;
+    in property <int> list;
+    in property <bool> show-art: true;
+    in property <bool> in-playlist;
+    ListView {
+        for t[i] in root.rows: HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            TrackRowView {
+                item: t;
+                list: root.list;
+                index: i;
+                show-art: root.show-art;
+                in-playlist: root.in-playlist;
+            }
+        }
+    }
+}
+
+// Cover, titles and the Play / Shuffle buttons at the top of a collection.
+export component CollectionHeader inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> meta;
+    in property <string> overview;
+    in property <image> art;
+    in property <bool> has-art;
+    in property <bool> round;
+    in property <image> placeholder: Icons.album;
+    in property <bool> subtitle-link;
+    callback play();
+    callback shuffle();
+    callback subtitle-clicked();
+    // Shrinks with the page so nothing is pushed out of a narrow window.
+    property <length> cover: self.width < 430px ? 84px : self.width < 600px ? 116px : 158px;
+    height: cover + 40px + (overview != "" ? 50px : 0px);
+    HorizontalLayout {
+        x: 20px;
+        y: 20px;
+        width: parent.width - 40px;
+        height: root.cover;
+        spacing: root.width < 600px ? 14px : 20px;
+        Art {
+            width: root.cover;
+            source: root.art;
+            has-image: root.has-art;
+            round: root.round;
+            placeholder: root.placeholder;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 700;
+                overflow: elide;
+            }
+
+            if root.subtitle != "": st := TouchArea {
+                height: 18px;
+                mouse-cursor: root.subtitle-link ? pointer : default;
+                clicked => {
+                    root.subtitle-clicked();
+                }
+                Text {
+                    x: 0;
+                    width: parent.width;
+                    text: root.subtitle;
+                    color: st.has-hover && root.subtitle-link ? Theme.accent-ink : Theme.text-dim;
+                    font-size: 13px;
+                    overflow: elide;
+                }
+            }
+            Text {
+                text: root.meta;
+                color: Theme.text-faint;
+                font-size: 11px;
+                font-weight: 600;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            width: min(280px, max(104px, root.width * 0.28));
+            alignment: center;
+            spacing: root.cover < 100px ? 5px : 9px;
+            WideButton {
+                text: "Play";
+                icon: Icons.play;
+                clicked => {
+                    root.play();
+                }
+            }
+
+            WideButton {
+                text: "Shuffle";
+                icon: Icons.shuffle;
+                clicked => {
+                    root.shuffle();
+                }
+            }
+        }
+    }
+
+    if root.overview != "": Text {
+        x: 20px;
+        y: root.cover + 34px;
+        width: parent.width - 40px;
+        height: 34px;
+        text: root.overview;
+        color: Theme.text-dim;
+        font-size: 12px;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+}
+
+export component DetailHeader inherits CollectionHeader {
+    in property <bool> playlist;
+    title: Lib.detail.title;
+    subtitle: Lib.detail.subtitle;
+    meta: Lib.detail-meta;
+    overview: Lib.detail-overview;
+    art: Lib.detail.image;
+    has-art: Lib.detail.has-image;
+    placeholder: playlist ? Icons.playlist : Icons.album;
+    subtitle-link: !playlist;
+    play => {
+        Lib.card-action(Lib.detail, "play");
+    }
+    shuffle => {
+        Lib.card-action(Lib.detail, "shuffle");
+    }
+    subtitle-clicked => {
+        if (!self.playlist) {
+            Nav.open-id(1, "");
+        }
+    }
+}
+
+export component DetailPage inherits Rectangle {
+    in property <bool> playlist;
+    if Lib.detail-tracks.length == 0: VerticalLayout {
+        DetailHeader {
+            playlist: root.playlist;
+        }
+
+        Empty {
+            text: Nav.loading ? "Loading…" : "Nothing here yet";
+        }
+    }
+    if Lib.detail-tracks.length > 0: ListView {
+        for t[i] in Lib.detail-tracks: VerticalLayout {
+            if i == 0: DetailHeader {
+                playlist: root.playlist;
+            }
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                TrackRowView {
+                    item: t;
+                    list: 1;
+                    index: i;
+                    show-art: root.playlist;
+                    in-playlist: root.playlist;
+                }
+            }
+        }
+    }
+}
+
+export component ArtistPage inherits Rectangle {
+    ScrollView {
+        VerticalLayout {
+            alignment: start;
+            spacing: 4px;
+            padding-bottom: 20px;
+            CollectionHeader {
+                title: Lib.detail.title;
+                subtitle: "";
+                meta: Lib.detail-meta;
+                art: Lib.detail.image;
+                has-art: Lib.detail.has-image;
+                round: true;
+                placeholder: Icons.artist;
+                play => {
+                    Lib.card-action(Lib.detail, "play");
+                }
+                shuffle => {
+                    Lib.card-action(Lib.detail, "shuffle");
+                }
+            }
+
+            if Lib.artist-tracks.length > 0: ShelfTitle {
+                text: "Top Tracks";
+            }
+            for t[i] in Lib.artist-tracks: HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                TrackRowView {
+                    item: t;
+                    list: 7;
+                    index: i;
+                }
+            }
+            Rectangle {
+                height: 14px;
+            }
+
+            if Lib.artist-albums.length > 0: ShelfTitle {
+                text: "Albums";
+            }
+            Rectangle {
+                height: 4px;
+            }
+
+            CardFlow {
+                cards: Lib.artist-albums;
+            }
+        }
+    }
+}
+
+export component HomePage inherits Rectangle {
+    // Suggestions are laid out in columns of three, scrolling sideways.
+    property <length> col-width: max(220px, min(380px, self.width - 60px));
+    ScrollView {
+        VerticalLayout {
+            alignment: start;
+            spacing: 22px;
+            padding-top: 12px;
+            padding-bottom: 24px;
+            if Lib.home-recent.length > 0: VerticalLayout {
+                spacing: 4px;
+                ShelfTitle {
+                    text: "Suggestions";
+                    clicked => {
+                        Nav.go(3);
+                    }
+                }
+
+                Flickable {
+                    height: 3 * 56px;
+                    content-width: 40px + Math.ceil(Lib.home-recent.length / 3) * (root.col-width + 20px);
+                    for t[i] in Lib.home-recent: TrackRowView {
+                        x: 20px + floor(i / 3) * (root.col-width + 20px);
+                        y: mod(i, 3) * 56px;
+                        width: root.col-width;
+                        item: t;
+                        list: 9;
+                        index: i;
+                        divider: mod(i, 3) != 2;
+                    }
+                }
+            }
+            if Lib.home-new.length > 0: Shelf {
+                title: "New Releases";
+                cards: Lib.home-new;
+            }
+            if Lib.home-latest.length > 0: Shelf {
+                title: "Recently Added";
+                cards: Lib.home-latest;
+            }
+            if Lib.home-random.length > 0: Shelf {
+                title: "Try This Out";
+                cards: Lib.home-random;
+            }
+            if Lib.home-artists.length > 0: Shelf {
+                title: "New Artists";
+                cards: Lib.home-artists;
+                target: 2;
+            }
+            if Lib.home-latest.length == 0 && Lib.home-random.length == 0: Empty {
+                height: 300px;
+                text: Nav.loading ? "Loading your library…" : "Your music library is empty";
+            }
+        }
+    }
+}
+
+export component GridPage inherits VerticalLayout {
+    in property <[Card]> cards;
+    in property <bool> can-create;
+    in-out property <bool> creating;
+    if root.can-create: HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        padding-bottom: 10px;
+        spacing: 8px;
+        alignment: start;
+        Pill {
+            height: 30px;
+            text: root.creating ? "Cancel" : "New Playlist";
+            icon: root.creating ? Icons.close : Icons.plus;
+            clicked => {
+                root.creating = !root.creating;
+            }
+        }
+
+        if root.creating: LineEdit {
+            width: 240px;
+            height: 30px;
+            placeholder-text: "Playlist name, then Enter";
+            accepted(text) => {
+                if (text != "") {
+                    Lib.new-playlist(text);
+                }
+                root.creating = false;
+            }
+        }
+    }
+    if root.cards.length > 0: CardGrid {
+        cards: root.cards;
+    }
+    if root.cards.length == 0: Empty {
+        text: Nav.loading ? "Loading…" : "Nothing here yet";
+    }
+}
+
+export component TracksPage inherits VerticalLayout {
+    if Lib.tracks.length > 0: TrackList {
+        rows: Lib.tracks;
+        list: 0;
+    }
+    if Lib.tracks.length == 0: Empty {
+        text: Nav.loading ? "Loading…" : "No tracks";
+    }
+}
+
+export component FavoritesPage inherits VerticalLayout {
+    property <int> tab: 0;
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-bottom: 10px;
+        spacing: 8px;
+        alignment: start;
+        for name[i] in ["Tracks", "Albums", "Artists"]: Pill {
+            height: 30px;
+            text: name;
+            has-icon: false;
+            primary: root.tab == i;
+            clicked => {
+                root.tab = i;
+            }
+        }
+    }
+
+    if root.tab == 0 && Lib.fav-tracks.length > 0: TrackList {
+        rows: Lib.fav-tracks;
+        list: 3;
+    }
+    if root.tab == 1 && Lib.fav-albums.length > 0: CardGrid {
+        cards: Lib.fav-albums;
+    }
+    if root.tab == 2 && Lib.fav-artists.length > 0: CardGrid {
+        cards: Lib.fav-artists;
+    }
+    if (root.tab == 0 && Lib.fav-tracks.length == 0) || (root.tab == 1 && Lib.fav-albums.length == 0) || (root.tab == 2 && Lib.fav-artists.length == 0): Empty {
+        icon: Icons.heart;
+        text: Nav.loading ? "Loading…" : "Favorite something and it shows up here";
+    }
+}
+
+export component HistoryPage inherits VerticalLayout {
+    if Lib.history.length > 0: TrackList {
+        rows: Lib.history;
+        list: 4;
+    }
+    if Lib.history.length == 0: Empty {
+        icon: Icons.history;
+        text: Nav.loading ? "Loading…" : "Nothing played yet";
+    }
+}
+
+export component SimilarPage inherits VerticalLayout {
+    if Lib.home-top.length > 0: TrackList {
+        rows: Lib.home-top;
+        list: 8;
+    }
+    if Lib.home-top.length == 0: Empty {
+        text: Nav.loading ? "Loading…" : "No similar tracks found";
+    }
+}
+
+export component DownloadedPage inherits Rectangle {
+    if Lib.downloads.length == 0: Empty {
+        icon: Icons.downloaded;
+        text: "Download tracks, albums or playlists to play them without a connection";
+    }
+    if Lib.downloads.length > 0: ListView {
+        for t[i] in Lib.downloads: VerticalLayout {
+            if i == 0: CollectionHeader {
+                title: "Downloaded";
+                subtitle: Lib.downloads-status;
+                meta: "Available without a connection";
+                art: t.image;
+                has-art: t.has-image;
+                placeholder: Icons.downloaded;
+                play => {
+                    Lib.play-all(5, false);
+                }
+                shuffle => {
+                    Lib.play-all(5, true);
+                }
+            }
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                TrackRowView {
+                    item: t;
+                    list: 5;
+                    index: i;
+                }
+            }
+        }
+    }
+}
+
+export component DownloadingPage inherits VerticalLayout {
+    if Lib.jobs.length == 0: Empty {
+        icon: Icons.downloading;
+        text: "No downloads in progress";
+    }
+    if Lib.jobs.length > 0: HorizontalLayout {
+        padding-left: 20px;
+        height: 30px;
+        Text {
+            text: "Audio Files";
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+    if Lib.jobs.length > 0: ListView {
+        for job in Lib.jobs: Rectangle {
+            // Fixed columns, so every row's bar starts and ends at the same place.
+            property <length> bar-width: clamp(self.width * 0.3, 110px, 280px);
+            height: 52px;
+            VerticalLayout {
+                x: 20px;
+                width: parent.width - 40px - parent.bar-width - 44px - 28px;
+                alignment: center;
+                spacing: 3px;
+                Text {
+                    text: job.title;
+                    color: Theme.text;
+                    font-size: 13px;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: job.detail;
+                    color: Theme.text-dim;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+
+            Rectangle {
+                x: parent.width - 20px - 44px - parent.bar-width;
+                y: (parent.height - self.height) / 2;
+                width: parent.bar-width;
+                height: 4px;
+                border-radius: 2px;
+                background: Theme.track;
+                clip: true;
+                Rectangle {
+                    x: 0;
+                    width: job.progress <= 0 ? 0px : max(4px, parent.width * clamp(job.progress, 0, 1));
+                    background: Theme.accent;
+                    animate width {
+                        duration: 200ms;
+                    }
+                }
+            }
+
+            Text {
+                x: parent.width - 20px - 44px;
+                width: 44px;
+                text: job.progress <= 0 ? "–" : round(clamp(job.progress, 0, 1) * 100) + "%";
+                color: Theme.text-dim;
+                font-size: 11px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                x: 20px;
+                y: parent.height - 1px;
+                width: parent.width - 40px;
+                height: 1px;
+                background: Theme.border;
+            }
+        }
+    }
+}
+
+export component SearchPage inherits Rectangle {
+    if Lib.search-tracks.length == 0 && Lib.search-cards.length == 0: Empty {
+        icon: Icons.search;
+        text: Nav.loading ? "Searching…" : Nav.query == "" ? "Search your whole library" : "No matches";
+    }
+    if Lib.search-tracks.length > 0 || Lib.search-cards.length > 0: HorizontalLayout {
+        if Lib.search-tracks.length > 0: TrackList {
+            horizontal-stretch: 1;
+            rows: Lib.search-tracks;
+            list: 2;
+        }
+        if Lib.search-cards.length > 0: Rectangle {
+            horizontal-stretch: 1;
+            ListView {
+                for card in Lib.search-cards: HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    CardRow {
+                        card: card;
+                    }
+                }
+            }
+        }
+    }
+}

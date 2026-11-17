@@ -1,0 +1,809 @@
+// Hide the console window on Windows release builds.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+mod audio;
+mod config;
+mod downloads;
+mod jellyfin;
+mod playback;
+
+slint::include_modules!();
+
+use app::{with_app, App, Route, APP};
+use audio::dsp::EqSettings;
+use jellyfin::{Client, Quality, Track};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+const EQ_PRESETS: [[f32; 10]; 5] = [
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 4.0, 5.0, 6.0],
+    [-2.0, -2.0, -1.0, 1.0, 3.0, 4.0, 3.0, 1.0, 0.0, -1.0],
+    [5.0, 4.0, 1.0, 0.0, -1.0, 0.0, 1.0, 3.0, 4.0, 5.0],
+];
+
+fn main() -> Result<(), slint::PlatformError> {
+    let paths = config::Paths::new();
+    let cfg = config::Config::load(&paths);
+    config::trim_stream_cache(&paths, 600 * 1024 * 1024);
+
+    let ui = AppWindow::new()?;
+    let mini = MiniWindow::new()?;
+    let engine = audio::Engine::new(playback::forward_engine_event);
+    engine.set_volume(cfg.volume);
+    engine.set_eq(cfg.eq.clone());
+
+    let app = App::new(ui, mini, paths, cfg, engine);
+    APP.with(|a| *a.borrow_mut() = Some(app.clone()));
+
+    apply_settings_to_ui(&app);
+    wire_navigation(&app);
+    wire_library(app.ui.global::<Lib>());
+    wire_library(app.mini.global::<Lib>());
+    wire_player(app.ui.global::<Player>());
+    wire_player(app.mini.global::<Player>());
+    wire_settings(&app);
+    wire_windows(&app);
+    setup_media_controls(&app);
+
+    let weak = Rc::downgrade(&app);
+    app.tick_timer.start(slint::TimerMode::Repeated, Duration::from_millis(500), move || {
+        if let Some(app) = weak.upgrade() {
+            app.tick();
+        }
+    });
+
+    app.restore_queue();
+    if app.client.borrow().is_some() {
+        signed_in(&app);
+    } else if let Some(s) = std::env::var("CADENZA_SERVER").ok().filter(|s| !s.is_empty()) {
+        app.ui.global::<Auth>().set_server(s.into());
+    }
+
+    app.ui.show()?;
+    if let Ok(script) = std::env::var("CADENZA_SCRIPT") {
+        run_script(&app, script);
+    }
+    slint::run_event_loop_until_quit()?;
+
+    app.persist_queue();
+    APP.with(|a| *a.borrow_mut() = None);
+    Ok(())
+}
+
+fn apply_settings_to_ui(app: &Rc<App>) {
+    let cfg = app.cfg.borrow();
+    let prefs = app.ui.global::<Prefs>();
+    prefs.set_theme(cfg.theme);
+    prefs.set_quality(cfg.quality.index());
+    prefs.set_normalize(cfg.normalize);
+    prefs.set_eq_enabled(cfg.eq.enabled);
+    prefs.set_preamp(cfg.eq.preamp_db);
+    prefs.set_eq_gains(ModelRc::from(Rc::new(VecModel::from(cfg.eq.gains_db.to_vec()))));
+    prefs.set_close_to_tray(cfg.close_to_tray);
+    prefs.set_sidebar_controls(cfg.sidebar_controls);
+    prefs.set_cover_tap(cfg.cover_tap);
+    prefs.set_downloads_info(format!("Downloads are stored in {}", app.paths.downloads.display()).into());
+    app.ui.global::<Player>().set_panel(cfg.panel.clamp(0, 1));
+    app.mini.global::<Player>().set_panel(1);
+    prefs.set_offline(cfg.offline);
+    prefs.set_version(env!("CARGO_PKG_VERSION").into());
+    app.ui.global::<Theme>().set_accent_index(cfg.accent);
+    app.mini.global::<Theme>().set_accent_index(cfg.accent);
+    app.mini.set_theme(cfg.theme);
+    app.ui.invoke_apply_theme();
+    app.mini.invoke_apply_theme();
+    app.each_player(|p| p.set_volume(cfg.volume));
+    if let Some(s) = &cfg.session {
+        let auth = app.ui.global::<Auth>();
+        auth.set_server(s.server.as_str().into());
+        auth.set_user(s.user_name.as_str().into());
+    }
+}
+
+/// Everything that happens once we hold a valid session.
+fn signed_in(app: &Rc<App>) {
+    let session = app.client.borrow().as_ref().map(|c| c.session.clone());
+    let Some(s) = session else { return };
+    let prefs = app.ui.global::<Prefs>();
+    prefs.set_server(s.server.as_str().into());
+    prefs.set_server_name(s.server_name.as_str().into());
+    prefs.set_user(s.user_name.as_str().into());
+    let host = s.server.trim_start_matches("https://").trim_start_matches("http://");
+    prefs.set_server_host(host.into());
+    let auth = app.ui.global::<Auth>();
+    auth.set_signed_in(true);
+    auth.set_error("".into());
+    app.reset_library();
+    app.refresh_downloads();
+    load_libraries(app);
+    if app.offline() {
+        *app.history.borrow_mut() = vec![Route::Page(7)];
+    } else {
+        *app.history.borrow_mut() = vec![Route::Page(0)];
+        app.load_playlists();
+    }
+    app.history_pos.set(0);
+    app.show();
+}
+
+fn wire_navigation(app: &Rc<App>) {
+    let nav = app.ui.global::<Nav>();
+    nav.on_go(|p| with_app(|app| app.navigate(Route::Page(p))));
+    nav.on_refresh(|| with_app(|app| app.refresh()));
+    nav.on_back(|| with_app(|app| app.go_back()));
+    nav.on_forward(|| with_app(|app| app.go_forward()));
+    nav.on_open(|card| {
+        with_app(|app| {
+            let id = card.id.to_string();
+            app.navigate(match card.kind {
+                1 => Route::Artist(id),
+                2 => Route::Playlist(id),
+                _ => Route::Album(id),
+            })
+        })
+    });
+    nav.on_open_id(|kind, id| {
+        with_app(|app| {
+            let mut id = id.to_string();
+            if id.is_empty() && kind == 1 {
+                // "the artist of whatever the detail page shows"
+                id = app.detail.borrow().artist_id.clone();
+            }
+            if id.is_empty() {
+                return;
+            }
+            app.navigate(match kind {
+                1 => Route::Artist(id),
+                2 => Route::Playlist(id),
+                _ => Route::Album(id),
+            })
+        })
+    });
+    nav.on_search(|text| {
+        with_app(|app| {
+            let text = text.to_string();
+            let weak = Rc::downgrade(app);
+            // Debounce typing.
+            app.search_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(280), move || {
+                if let Some(app) = weak.upgrade() {
+                    if text.trim().is_empty() && !matches!(app.route(), Route::Search(_)) {
+                        return;
+                    }
+                    app.navigate(Route::Search(text.clone()));
+                }
+            });
+        })
+    });
+}
+
+/// Resolve a card (album, artist or playlist) to its tracks.
+async fn card_tracks(app: &Rc<App>, card: &Card) -> Option<Vec<Track>> {
+    let c = app.online()?;
+    let id = card.id.to_string();
+    let kind = card.kind;
+    app.fetch(async move {
+        match kind {
+            1 => c.artist_all_tracks(&id).await,
+            2 => c.playlist_tracks(&id).await,
+            _ => c.album_tracks(&id).await,
+        }
+    })
+    .await
+}
+
+fn wire_library(lib: Lib) {
+    lib.on_need_image(|id| with_app(|app| app.need_image(id.to_string())));
+    lib.on_matches(|name, query| name.to_lowercase().contains(&query.trim().to_lowercase()));
+
+    lib.on_play_list(|list, index| {
+        with_app(|app| {
+            if list == app::L_QUEUE || list == app::L_QHISTORY {
+                if let Some(pos) = app.queue_position(list, index.max(0) as usize) {
+                    app.queue_action(pos, "q-jump");
+                }
+                return;
+            }
+            let tracks = app.lists.borrow().get(list as usize).cloned().unwrap_or_default();
+            app.play_tracks(tracks, index.max(0) as usize, false);
+        })
+    });
+
+    lib.on_track_action(|list, index, action| {
+        with_app(|app| {
+            let Some(track) = app.list_track(list, index) else { return };
+            let action = action.to_string();
+            match action.as_str() {
+                "next" => app.queue_insert_next(vec![track]),
+                "queue" => app.queue_append(vec![track]),
+                "q-remove" | "q-up" | "q-down" | "q-jump" => {
+                    if let Some(pos) = app.queue_position(list, index.max(0) as usize) {
+                        app.queue_action(pos, &action);
+                    }
+                }
+                "album" => {
+                    if !track.album_id.is_empty() {
+                        app.navigate(Route::Album(track.album_id));
+                    }
+                }
+                "artist" => {
+                    if !track.artist_id.is_empty() {
+                        app.navigate(Route::Artist(track.artist_id));
+                    }
+                }
+                "favorite" => toggle_track_favorite(app, track),
+                "download" => {
+                    if app.downloads.borrow().state(&track.id) == 2 {
+                        app.remove_download(&track.id);
+                        app.toast("Download removed");
+                    } else {
+                        app.download_tracks(vec![track]);
+                    }
+                }
+                "mix" => start_mix(app, track.id),
+                "similar" => app.navigate(Route::Similar(track.id, track.title)),
+                "new-playlist" => {
+                    let name = format!("{} mix", track.title);
+                    create_playlist(app, name, vec![track.id]);
+                }
+                "remove-from-playlist" => {
+                    let Route::Playlist(pid) = app.route() else { return };
+                    let Some(entry) = track.playlist_item_id else { return };
+                    let Some(c) = app.online() else { return };
+                    app.task(|app| async move {
+                        let pid2 = pid.clone();
+                        if app.fetch(async move { c.remove_from_playlist(&pid2, &[entry]).await }).await.is_some() {
+                            app.toast("Removed from playlist");
+                            app.load_detail(pid, true);
+                        }
+                    });
+                }
+                a if a.starts_with("playlist:") => {
+                    let pid = a["playlist:".len()..].to_string();
+                    let Some(c) = app.online() else { return };
+                    app.task(|app| async move {
+                        if app.fetch(async move { c.add_to_playlist(&pid, &[track.id]).await }).await.is_some() {
+                            app.toast("Added to playlist");
+                            app.load_playlists();
+                        }
+                    });
+                }
+                _ => {}
+            }
+        })
+    });
+
+    lib.on_card_action(|card, action| {
+        with_app(|app| {
+            let action = action.to_string();
+            match action.as_str() {
+                "favorite" => {
+                    let Some(c) = app.online() else { return };
+                    let fav = !app.detail.borrow().favorite;
+                    let id = card.id.to_string();
+                    app.task(|app| async move {
+                        if app.fetch(async move { c.set_favorite(&id, fav).await }).await.is_some() {
+                            app.detail.borrow_mut().favorite = fav;
+                            app.ui.global::<Lib>().set_detail_favorite(fav);
+                        }
+                    });
+                }
+                "delete" => {
+                    if card.kind != 2 {
+                        return;
+                    }
+                    let Some(c) = app.online() else { return };
+                    let id = card.id.to_string();
+                    app.task(|app| async move {
+                        if app.fetch(async move { c.delete_item(&id).await }).await.is_some() {
+                            app.toast("Playlist deleted");
+                            if matches!(app.route(), Route::Playlist(_)) {
+                                app.navigate(Route::Page(4));
+                            }
+                            app.load_playlists();
+                        }
+                    });
+                }
+                "mix" => start_mix(app, card.id.to_string()),
+                _ => {
+                    app.task(|app| async move {
+                        let Some(tracks) = card_tracks(&app, &card).await else { return };
+                        match action.as_str() {
+                            "play" => app.play_tracks(tracks, 0, false),
+                            "shuffle" => app.play_tracks(tracks, 0, true),
+                            "next" => app.queue_insert_next(tracks),
+                            "queue" => app.queue_append(tracks),
+                            "download" => app.download_tracks(tracks),
+                            _ => {}
+                        }
+                    });
+                }
+            }
+        })
+    });
+
+    lib.on_shuffle_all(|| {
+        with_app(|app| {
+            let Some(c) = app.online() else { return };
+            app.task(|app| async move {
+                if let Some(tracks) = app.fetch(async move { c.random_tracks(300).await }).await {
+                    app.play_tracks(tracks, 0, true);
+                }
+            });
+        })
+    });
+
+    lib.on_play_all(|list, shuffle| {
+        with_app(|app| {
+            let tracks = app.lists.borrow().get(list as usize).cloned().unwrap_or_default();
+            app.play_tracks(tracks, 0, shuffle);
+        })
+    });
+
+    lib.on_new_playlist(|name| with_app(|app| create_playlist(app, name.to_string(), Vec::new())));
+}
+
+fn create_playlist(app: &Rc<App>, name: String, ids: Vec<String>) {
+    let Some(c) = app.online() else { return };
+    app.task(|app| async move {
+        let n = name.clone();
+        if app.fetch(async move { c.create_playlist(&n, &ids).await }).await.is_some() {
+            app.toast(format!("Created playlist “{name}”"));
+            app.load_playlists();
+        }
+    });
+}
+
+fn start_mix(app: &Rc<App>, id: String) {
+    let Some(c) = app.online() else { return };
+    app.task(|app| async move {
+        if let Some(tracks) = app.fetch(async move { c.instant_mix(&id).await }).await {
+            let shuffle_was_on = app.q.borrow().shuffle;
+            if shuffle_was_on {
+                app.toggle_shuffle();
+            }
+            app.play_tracks(tracks, 0, false);
+        }
+    });
+}
+
+fn toggle_track_favorite(app: &Rc<App>, track: Track) {
+    let Some(c) = app.online() else { return };
+    let fav = !track.favorite;
+    app.task(|app| async move {
+        let id = track.id.clone();
+        if app.fetch(async move { c.set_favorite(&id, fav).await }).await.is_some() {
+            app.update_track_everywhere(&track.id, |t| t.favorite = fav);
+            if app.q.borrow().current().map(|t| t.id == track.id).unwrap_or(false) {
+                app.each_player(|p| p.set_favorite(fav));
+            }
+        }
+    });
+}
+
+fn wire_player(p: Player) {
+    p.on_toggle(|| with_app(|app| app.toggle()));
+    p.on_next(|| with_app(|app| app.next()));
+    p.on_previous(|| with_app(|app| app.previous()));
+    p.on_seek(|s| with_app(|app| app.seek(s as f64)));
+    p.on_set_volume(|v| with_app(|app| app.set_volume(v)));
+    p.on_toggle_shuffle(|| with_app(|app| app.toggle_shuffle()));
+    p.on_cycle_repeat(|| with_app(|app| app.cycle_repeat()));
+    p.on_toggle_favorite(|| with_app(toggle_current_favorite));
+    p.on_clear_queue(|| with_app(|app| app.clear_queue()));
+    p.on_clear_upcoming(|| with_app(|app| app.clear_upcoming()));
+    p.on_sleep(|m| with_app(|app| app.set_sleep(m)));
+    p.on_show_mini(|| with_app(|app| app.show_player_window()));
+    p.on_switch_mini(|| with_app(|app| set_mini_mode(app, true)));
+    p.on_switch_full(|| {
+        with_app(|app| {
+            // Also reachable from the separate player window.
+            let _ = app.mini.hide();
+            app.show_main();
+            set_mini_mode(app, false);
+        })
+    });
+    p.on_show_main(|| with_app(|app| app.show_main()));
+}
+
+fn toggle_current_favorite(app: &Rc<App>) {
+    let current = app.q.borrow().current().cloned();
+    if let Some(t) = current {
+        toggle_track_favorite(app, t);
+    }
+}
+
+fn wire_settings(app: &Rc<App>) {
+    let prefs = app.ui.global::<Prefs>();
+    prefs.on_changed(|| with_app(settings_changed));
+    prefs.on_set_band(|i, v| {
+        with_app(|app| {
+            if let Some(g) = app.cfg.borrow_mut().eq.gains_db.get_mut(i as usize) {
+                *g = v.clamp(-12.0, 12.0);
+            }
+            push_eq(app);
+        })
+    });
+    prefs.on_eq_preset(|i| {
+        with_app(|app| {
+            {
+                let mut cfg = app.cfg.borrow_mut();
+                cfg.eq.gains_db = EQ_PRESETS[(i.max(0) as usize).min(EQ_PRESETS.len() - 1)];
+                cfg.eq.preamp_db = if i == 0 { 0.0 } else { -4.0 };
+                cfg.eq.enabled = true;
+            }
+            let prefs = app.ui.global::<Prefs>();
+            prefs.set_eq_enabled(true);
+            prefs.set_preamp(app.cfg.borrow().eq.preamp_db);
+            push_eq(app);
+        })
+    });
+    prefs.on_logout(|| {
+        with_app(|app| {
+            app.clear_queue();
+            *app.client.borrow_mut() = None;
+            app.cfg.borrow_mut().session = None;
+            app.cfg.borrow_mut().library = None;
+            app.save();
+            app.reset_library();
+            app.ui.global::<Auth>().set_signed_in(false);
+        })
+    });
+    prefs.on_library_selected(|index| {
+        with_app(|app| {
+            let id = if index <= 0 { None } else { LIBRARY_IDS.with(|l| l.borrow().get(index as usize - 1).cloned()) };
+            if app.cfg.borrow().library == id {
+                return;
+            }
+            app.cfg.borrow_mut().library = id.clone();
+            app.save();
+            if let Some(c) = app.client.borrow_mut().as_mut() {
+                c.library = id;
+            }
+            // Everything on screen came from the old selection.
+            app.reset_library();
+            app.load_playlists();
+            app.show();
+        })
+    });
+    prefs.on_clear_cache(|| {
+        with_app(|app| {
+            for dir in [&app.paths.images, &app.paths.streams] {
+                if let Ok(rd) = std::fs::read_dir(dir) {
+                    for e in rd.flatten() {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+            app.refresh_cache_info();
+            app.toast("Cache cleared");
+        })
+    });
+
+    app.ui.global::<Auth>().on_login(|server, user, password| {
+        with_app(|app| {
+            let auth = app.ui.global::<Auth>();
+            if server.trim().is_empty() || user.trim().is_empty() {
+                auth.set_error("Enter your server address and username".into());
+                return;
+            }
+            auth.set_busy(true);
+            auth.set_error("".into());
+            let device_id = app.cfg.borrow().device_id.clone();
+            let (server, user, password) = (server.to_string(), user.to_string(), password.to_string());
+            app.task(|app| async move {
+                let result = app
+                    .bg(async move { Client::login(&server, user.trim(), &password, &device_id).await })
+                    .await;
+                let auth = app.ui.global::<Auth>();
+                auth.set_busy(false);
+                match result {
+                    Some(Ok(session)) => {
+                        {
+                            let mut cfg = app.cfg.borrow_mut();
+                            cfg.session = Some(session.clone());
+                            cfg.offline = false;
+                            cfg.library = None;
+                        }
+                        app.ui.global::<Prefs>().set_offline(false);
+                        app.save();
+                        *app.client.borrow_mut() = Some(Client::new(session));
+                        signed_in(&app);
+                    }
+                    Some(Err(e)) => auth.set_error(app::root_cause(&e).into()),
+                    None => auth.set_error("Sign-in was interrupted".into()),
+                }
+            });
+        })
+    });
+}
+
+fn push_eq(app: &Rc<App>) {
+    let eq: EqSettings = app.cfg.borrow().eq.clone();
+    app.ui
+        .global::<Prefs>()
+        .set_eq_gains(ModelRc::from(Rc::new(VecModel::from(eq.gains_db.to_vec()))));
+    app.engine.set_eq(eq);
+    app.save();
+}
+
+/// A switch or picker in Settings changed: copy the UI state into the config.
+fn settings_changed(app: &Rc<App>) {
+    let prefs = app.ui.global::<Prefs>();
+    let (was_offline, old_quality, old_normalize) = {
+        let c = app.cfg.borrow();
+        (c.offline, c.quality, c.normalize)
+    };
+    {
+        let mut cfg = app.cfg.borrow_mut();
+        cfg.theme = prefs.get_theme();
+        cfg.accent = app.ui.global::<Theme>().get_accent_index();
+        cfg.quality = Quality::from_index(prefs.get_quality());
+        cfg.normalize = prefs.get_normalize();
+        cfg.eq.enabled = prefs.get_eq_enabled();
+        cfg.eq.preamp_db = prefs.get_preamp().clamp(-12.0, 12.0);
+        cfg.close_to_tray = prefs.get_close_to_tray();
+        cfg.sidebar_controls = prefs.get_sidebar_controls();
+        cfg.cover_tap = prefs.get_cover_tap();
+        cfg.offline = prefs.get_offline();
+    }
+    let cfg = app.cfg.borrow().clone();
+    app.mini.global::<Theme>().set_accent_index(cfg.accent);
+    app.mini.set_theme(cfg.theme);
+    app.mini.invoke_apply_theme();
+    app.engine.set_eq(cfg.eq.clone());
+    if cfg.quality != old_quality || cfg.normalize != old_normalize {
+        // Takes effect from the next track.
+        app.send_next();
+    }
+    if cfg.offline != was_offline {
+        if cfg.offline {
+            app.toast("Offline mode on");
+            app.navigate(Route::Page(7));
+        } else {
+            app.toast("Back online");
+            app.reset_library();
+            app.load_playlists();
+            app.show();
+        }
+    }
+    app.save();
+}
+
+fn wire_windows(app: &Rc<App>) {
+    app.ui.window().on_close_requested(|| {
+        let mut keep = false;
+        with_app(|app| {
+            keep = app.cfg.borrow().close_to_tray && app.tray.borrow().is_some();
+            if !keep {
+                app.quit();
+            }
+        });
+        slint::CloseRequestResponse::HideWindow
+    });
+    app.mini.window().on_close_requested(|| slint::CloseRequestResponse::HideWindow);
+
+    match Tray::new() {
+        Ok(tray) => {
+            tray.on_show_window(|| with_app(|app| app.show_main()));
+            tray.on_show_player(|| with_app(|app| app.show_player_window()));
+            tray.on_favorite(|| with_app(toggle_current_favorite));
+            tray.on_toggle(|| with_app(|app| app.toggle()));
+            tray.on_next(|| with_app(|app| app.next()));
+            tray.on_previous(|| with_app(|app| app.previous()));
+            tray.on_quit(|| with_app(|app| app.quit()));
+            *app.tray.borrow_mut() = Some(tray);
+        }
+        Err(e) => eprintln!("no system tray: {e}"),
+    }
+}
+
+fn setup_media_controls(app: &Rc<App>) {
+    #[cfg(not(windows))]
+    let hwnd = None;
+    #[cfg(windows)]
+    let hwnd = {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let _ = app.ui.show();
+        match app.ui.window().window_handle().window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get() as *mut std::ffi::c_void),
+            _ => None,
+        }
+    };
+    #[cfg(windows)]
+    if hwnd.is_none() {
+        return;
+    }
+    let config = souvlaki::PlatformConfig { dbus_name: "cadenza", display_name: "Cadenza", hwnd };
+    match souvlaki::MediaControls::new(config) {
+        Ok(mut controls) => {
+            let attached = controls.attach(|ev| {
+                let _ = slint::invoke_from_event_loop(move || with_app(|app| app.on_media_key(ev)));
+            });
+            if attached.is_ok() {
+                *app.media.borrow_mut() = Some(controls);
+            }
+        }
+        Err(e) => eprintln!("media keys unavailable: {e:?}"),
+    }
+}
+
+/// Tiny automation hook used for testing: `CADENZA_SCRIPT="wait:2;page:1;shot:/tmp/a.png;quit"`.
+fn run_script(app: &Rc<App>, script: String) {
+    app.task(|app| async move {
+        for step in script.split(';') {
+            let (cmd, arg) = step.split_once(':').unwrap_or((step, ""));
+            match cmd.trim() {
+                "wait" => {
+                    let secs: f64 = arg.parse().unwrap_or(1.0);
+                    app.bg(async move { tokio::time::sleep(Duration::from_secs_f64(secs)).await }).await;
+                }
+                "login" => {
+                    let mut p = arg.splitn(3, '|');
+                    let (s, u, pw) = (p.next().unwrap_or(""), p.next().unwrap_or(""), p.next().unwrap_or(""));
+                    app.ui.global::<Auth>().invoke_login(s.into(), u.into(), pw.into());
+                }
+                "page" => app.navigate(Route::Page(arg.parse().unwrap_or(0))),
+                "panel" => app.ui.global::<Player>().set_panel(arg.parse().unwrap_or(0)),
+                "minipanel" => app.mini.global::<Player>().set_panel(arg.parse().unwrap_or(1)),
+                "search" => app.navigate(Route::Search(arg.to_string())),
+                "open-first" => {
+                    // Open the first card of the named shelf: albums, artists or playlists.
+                    let model = match arg {
+                        "artists" => &app.cards.artists,
+                        "playlists" => &app.cards.playlists,
+                        "latest" => &app.cards.home_latest,
+                        _ => &app.cards.albums,
+                    };
+                    if let Some(card) = model.row_data(0) {
+                        app.ui.global::<Nav>().invoke_open(card);
+                    }
+                }
+                "play" => app.ui.global::<Lib>().invoke_play_list(arg.parse().unwrap_or(1), 0),
+                "download" => {
+                    let tracks = app.lists.borrow().get(arg.parse::<usize>().unwrap_or(1)).cloned().unwrap_or_default();
+                    app.download_tracks(tracks);
+                }
+                "size" => {
+                    if let Some((w, h)) = arg.split_once('x') {
+                        app.ui.window().set_size(slint::LogicalSize::new(w.parse().unwrap_or(1280.0), h.parse().unwrap_or(800.0)));
+                    }
+                }
+                "eq" => app.ui.global::<Prefs>().invoke_eq_preset(arg.parse().unwrap_or(1)),
+                "mini" => app.ui.global::<Player>().invoke_show_mini(),
+                "switchmini" => app.ui.global::<Player>().invoke_switch_mini(),
+                "switchfull" => app.ui.global::<Player>().invoke_switch_full(),
+                "minishot" => {
+                    if let Ok(buf) = app.mini.window().take_snapshot() {
+                        if let Some(img) = image::RgbaImage::from_raw(buf.width(), buf.height(), buf.as_bytes().to_vec()) {
+                            let _ = img.save(arg);
+                        }
+                    }
+                }
+                "menu" => {
+                    // menu:<kind>,<x>,<y>[,<page>]  (1 = first track of the detail list, 2 = detail card)
+                    let v: Vec<f32> = arg.split(',').filter_map(|x| x.parse().ok()).collect();
+                    if v.len() >= 3 {
+                        let ctx = app.ui.global::<Ctx>();
+                        match v[0] as i32 {
+                            1 => {
+                                if let Some(row) = app.list_models[app::L_DETAIL as usize].row_data(0) {
+                                    ctx.invoke_open_track(app::L_DETAIL, 0, row, true, v[1], v[2]);
+                                }
+                            }
+                            2 => ctx.invoke_open_card(app.ui.global::<Lib>().get_detail(), v[1], v[2]),
+                            k => ctx.invoke_show(k, v[1], v[2]),
+                        }
+                        if let Some(page) = v.get(3) {
+                            ctx.set_page(*page as i32);
+                        }
+                    }
+                }
+                "filter" => app.ui.global::<Ctx>().set_filter(arg.into()),
+                "next" => app.next(),
+                "toggle" => app.toggle(),
+                "seek" => app.seek(arg.parse().unwrap_or(0.0)),
+                "theme" => {
+                    app.ui.global::<Prefs>().set_theme(arg.parse().unwrap_or(0));
+                    app.ui.invoke_apply_theme();
+                }
+                "state" => {
+                    let q = app.q.borrow();
+                    println!(
+                        "STATE index={:?} playing={} loaded={} pos={:.2} title={:?} queue={} buffering={}",
+                        q.index,
+                        q.playing,
+                        q.loaded,
+                        q.position,
+                        q.current().map(|t| t.title.clone()),
+                        q.tracks.len(),
+                        app.ui.global::<Player>().get_buffering()
+                    );
+                    let libs: Vec<String> = app.ui.global::<Prefs>().get_library_names().iter().map(|s| s.to_string()).collect();
+                    println!("LIBRARIES {libs:?} selected={}", app.ui.global::<Prefs>().get_library_index());
+                }
+                "shot" => match app.ui.window().take_snapshot() {
+                    Ok(buf) => {
+                        let img = image::RgbaImage::from_raw(buf.width(), buf.height(), buf.as_bytes().to_vec());
+                        if let Some(img) = img {
+                            let _ = img.save(arg);
+                        }
+                    }
+                    Err(e) => eprintln!("snapshot failed: {e}"),
+                },
+                "quit" => app.quit(),
+                _ => {}
+            }
+        }
+    });
+}
+
+thread_local! {
+    /// Window sizes to return to: (full size, was maximized, mini size).
+    static SIZES: std::cell::Cell<(Option<slint::LogicalSize>, bool, slint::LogicalSize)> =
+        const { std::cell::Cell::new((None, false, slint::LogicalSize { width: 360.0, height: 600.0 })) };
+}
+
+/// Turn the main window into the compact player and back. The window is resized in
+/// place rather than swapped for another one, so it keeps its position on screen
+/// (Wayland does not let an app choose where a new window appears).
+fn set_mini_mode(app: &Rc<App>, mini: bool) {
+    if app.ui.get_mini_mode() == mini {
+        return;
+    }
+    let win = app.ui.window();
+    let scale = win.scale_factor();
+    let (mut full, mut maximized, mut mini_size) = SIZES.with(|s| s.get());
+    let target = if mini {
+        maximized = win.is_maximized();
+        if !maximized && !win.is_fullscreen() {
+            full = Some(win.size().to_logical(scale));
+        }
+        win.set_fullscreen(false);
+        win.set_maximized(false);
+        mini_size
+    } else {
+        mini_size = win.size().to_logical(scale);
+        full.unwrap_or(slint::LogicalSize { width: 1180.0, height: 760.0 })
+    };
+    SIZES.with(|s| s.set((full, maximized, mini_size)));
+    app.ui.set_mini_mode(mini);
+    // Give the new size limits a moment to reach the window system before resizing.
+    slint::Timer::single_shot(Duration::from_millis(60), move || {
+        with_app(|app| {
+            let win = app.ui.window();
+            win.set_size(target);
+            if !mini && maximized {
+                win.set_maximized(true);
+            }
+        })
+    });
+}
+
+thread_local! {
+    /// Ids of the music libraries listed in Settings, in the order shown (after "All Libraries").
+    static LIBRARY_IDS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Fill the music-library picker in Settings from the server.
+fn load_libraries(app: &Rc<App>) {
+    let prefs = app.ui.global::<Prefs>();
+    prefs.set_library_names(ModelRc::from(Rc::new(VecModel::from(vec![SharedString::from("All Libraries")]))));
+    prefs.set_library_index(0);
+    let Some(c) = app.client.borrow().clone() else { return };
+    app.task(|app| async move {
+        let Some(Ok(libs)) = app.bg(async move { c.music_libraries().await }).await else { return };
+        let chosen = app.cfg.borrow().library.clone();
+        let mut names = vec![SharedString::from("All Libraries")];
+        names.extend(libs.iter().map(|(_, n)| SharedString::from(n.as_str())));
+        let index = chosen.and_then(|id| libs.iter().position(|(i, _)| *i == id)).map(|i| i + 1).unwrap_or(0);
+        LIBRARY_IDS.with(|l| *l.borrow_mut() = libs.into_iter().map(|(i, _)| i).collect());
+        let prefs = app.ui.global::<Prefs>();
+        prefs.set_library_names(ModelRc::from(Rc::new(VecModel::from(names))));
+        prefs.set_library_index(index as i32);
+    });
+}
