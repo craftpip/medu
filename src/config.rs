@@ -3,7 +3,73 @@
 use crate::audio::dsp::EqSettings;
 use crate::jellyfin::{Quality, Session, Track};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
+
+pub const DASHBOARD_SECTIONS: [(&str, &str); 7] = [
+    ("suggestions", "Suggestions"),
+    ("played-playlists", "Recently Played Playlists"),
+    ("updated-playlists", "Recently Updated / Added Playlists"),
+    ("new-releases", "New Releases"),
+    ("recently-added", "Recently Added"),
+    ("random", "Try This Out"),
+    ("new-artists", "New Artists"),
+];
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DashboardSectionConfig {
+    pub id: String,
+    pub shown: bool,
+}
+
+pub fn default_dashboard() -> Vec<DashboardSectionConfig> {
+    DASHBOARD_SECTIONS.iter().map(|(id, _)| DashboardSectionConfig { id: (*id).into(), shown: true }).collect()
+}
+
+#[cfg(test)]
+mod dashboard_tests {
+    use super::*;
+
+    #[test]
+    fn dashboard_keeps_saved_order_and_visibility_when_sections_are_added() {
+        let mut config: Config = serde_json::from_str(r#"{
+            "dashboard_sections": [
+                {"id": "random", "shown": false},
+                {"id": "suggestions", "shown": true},
+                {"id": "unknown", "shown": true},
+                {"id": "random", "shown": true}
+            ]
+        }"#).unwrap();
+        config.normalize_dashboard();
+        assert_eq!(config.dashboard_sections.len(), DASHBOARD_SECTIONS.len());
+        assert_eq!(config.dashboard_sections[0].id, "random");
+        assert!(!config.dashboard_sections[0].shown);
+        assert_eq!(config.dashboard_sections[1].id, "suggestions");
+        config.dashboard_sections.swap(0, 1);
+        let mut restored: Config = serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        restored.normalize_dashboard();
+        assert_eq!(restored.dashboard_sections[1].id, "random");
+        assert!(!restored.dashboard_sections[1].shown);
+    }
+
+    #[test]
+    fn dashboard_defaults_are_available_for_old_configs() {
+        let mut config: Config = serde_json::from_str("{}").unwrap();
+        config.normalize_dashboard();
+        assert_eq!(config.dashboard_sections.len(), 7);
+        assert!(config.dashboard_sections.iter().all(|section| section.shown));
+        assert!(config.dashboard_sections.iter().any(|section| section.id == "played-playlists"));
+        assert!(config.dashboard_sections.iter().any(|section| section.id == "updated-playlists"));
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlaylistActivity {
+    pub last_played: u64,
+    pub last_updated: u64,
+    pub etag: String,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -31,6 +97,11 @@ pub struct Config {
     pub queue: Vec<Track>,
     pub queue_index: usize,
     pub position: f64,
+    /// Original/reversed playlist order, saved per playlist. Unset means descending (reversed).
+    pub playlist_sort_desc: HashMap<String, bool>,
+    pub dashboard_sections: Vec<DashboardSectionConfig>,
+    /// Server/user scope -> playlist id -> activity. No authentication data is stored here.
+    pub playlist_activity: HashMap<String, HashMap<String, PlaylistActivity>>,
 }
 
 impl Default for Config {
@@ -55,6 +126,9 @@ library: None,
             queue: Vec::new(),
             queue_index: 0,
             position: 0.0,
+            playlist_sort_desc: HashMap::new(),
+            dashboard_sections: default_dashboard(),
+            playlist_activity: HashMap::new(),
         }
     }
 }
@@ -93,6 +167,18 @@ impl Paths {
 }
 
 impl Config {
+    pub fn normalize_dashboard(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.dashboard_sections.retain(|section| {
+            DASHBOARD_SECTIONS.iter().any(|(id, _)| *id == section.id) && seen.insert(section.id.clone())
+        });
+        for section in default_dashboard() {
+            if seen.insert(section.id.clone()) {
+                self.dashboard_sections.push(section);
+            }
+        }
+    }
+
     pub fn load(paths: &Paths) -> Config {
         std::fs::read(&paths.config)
             .ok()

@@ -6,5 +6,5 @@ set -e
 cd "$(dirname "$0")/.."
 cargo build --release --target x86_64-pc-windows-gnu
 mkdir -p dist
-cp target/x86_64-pc-windows-gnu/release/cadenza.exe dist/Cadenza.exe
-echo "dist/Cadenza.exe"
+cp target/x86_64-pc-windows-gnu/release/cadenza.exe dist/MĒDU.exe
+echo "dist/MĒDU.exe"

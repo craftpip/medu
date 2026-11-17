@@ -749,10 +749,14 @@ name = "cadenza"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "cpal",
  "directories",
  "futures-util",
+ "i-slint-backend-testing",
  "image",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "rand 0.8.8",
  "raw-window-handle",
  "reqwest",
@@ -5090,6 +5094,7 @@ dependencies = [
  "const-field-offset",
  "i-slint-backend-linuxkms",
  "i-slint-backend-selector",
+ "i-slint-backend-winit",
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",
