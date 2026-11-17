@@ -1,0 +1,980 @@
+//! Application state and the glue between the UI, the server and the player.
+
+use crate::audio::Engine;
+use crate::config::{Config, Paths};
+use crate::downloads::Downloads;
+use crate::jellyfin::{Client, Item, Track};
+use crate::playback::Queue;
+use crate::*;
+use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+thread_local! {
+    pub static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
+}
+
+/// Run `f` with the app on the UI thread (no-op during shutdown).
+pub fn with_app(f: impl FnOnce(&Rc<App>)) {
+    APP.with(|a| {
+        if let Some(app) = a.borrow().as_ref() {
+            f(app)
+        }
+    });
+}
+
+pub const L_TRACKS: i32 = 0;
+pub const L_DETAIL: i32 = 1;
+pub const L_SEARCH: i32 = 2;
+pub const L_FAV: i32 = 3;
+pub const L_HISTORY: i32 = 4;
+pub const L_DOWNLOADS: i32 = 5;
+pub const L_QUEUE: i32 = 6;
+pub const L_ARTIST: i32 = 7;
+pub const L_TOP: i32 = 8;
+pub const L_RECENT: i32 = 9;
+/// Tracks of the queue that already played, most recent first.
+pub const L_QHISTORY: i32 = 10;
+const LIST_COUNT: usize = 11;
+
+const IMAGE_SIZE: u32 = 256;
+const IMAGE_MEMORY_LIMIT: usize = 260;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Route {
+    Page(i32),
+    Album(String),
+    Artist(String),
+    Playlist(String),
+    Search(String),
+    /// Tracks similar to the given one (id, title).
+    Similar(String, String),
+}
+
+#[derive(Default)]
+pub struct Detail {
+    pub artist_id: String,
+    pub favorite: bool,
+}
+
+pub struct CardModels {
+    pub home_latest: Rc<VecModel<Card>>,
+    pub home_random: Rc<VecModel<Card>>,
+    pub home_new: Rc<VecModel<Card>>,
+    pub home_artists: Rc<VecModel<Card>>,
+    pub albums: Rc<VecModel<Card>>,
+    pub artists: Rc<VecModel<Card>>,
+    pub playlists: Rc<VecModel<Card>>,
+    pub fav_albums: Rc<VecModel<Card>>,
+    pub fav_artists: Rc<VecModel<Card>>,
+    pub search: Rc<VecModel<Card>>,
+    pub artist_albums: Rc<VecModel<Card>>,
+}
+
+impl CardModels {
+    fn all(&self) -> [&Rc<VecModel<Card>>; 11] {
+        [
+            &self.home_new,
+            &self.home_artists,
+            &self.home_latest,
+            &self.home_random,
+            &self.albums,
+            &self.artists,
+            &self.playlists,
+            &self.fav_albums,
+            &self.fav_artists,
+            &self.search,
+            &self.artist_albums,
+        ]
+    }
+}
+
+pub struct App {
+    pub ui: AppWindow,
+    pub mini: MiniWindow,
+    pub tray: RefCell<Option<Tray>>,
+    pub rt: tokio::runtime::Runtime,
+    pub paths: Paths,
+    pub cfg: RefCell<Config>,
+    pub client: RefCell<Option<Client>>,
+    pub engine: Engine,
+    pub q: RefCell<Queue>,
+    pub lists: RefCell<Vec<Vec<Track>>>,
+    pub list_models: Vec<Rc<VecModel<TrackRow>>>,
+    pub cards: CardModels,
+    pub images: RefCell<HashMap<String, Image>>,
+    image_order: RefCell<VecDeque<String>>,
+    image_pending: RefCell<HashSet<String>>,
+    /// Covers the server could not provide; not asked for again this session.
+    image_missing: RefCell<HashSet<String>>,
+    image_gate: Arc<tokio::sync::Semaphore>,
+    pub history: RefCell<Vec<Route>>,
+    pub history_pos: Cell<usize>,
+    pub detail: RefCell<Detail>,
+    pub downloads: RefCell<Downloads>,
+    pub loaded: RefCell<HashSet<i32>>,
+    loading: Cell<i32>,
+    pub media: RefCell<Option<souvlaki::MediaControls>>,
+    toast_timer: slint::Timer,
+    pub search_timer: slint::Timer,
+    pub tick_timer: slint::Timer,
+    pub shift_timer: slint::Timer,
+    /// Queue position last shown, to tell which way the list should slide.
+    pub shown_index: Cell<Option<usize>>,
+}
+
+pub fn fmt_duration(secs: f64) -> String {
+    let s = secs.max(0.0).round() as i64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+impl App {
+    pub fn new(ui: AppWindow, mini: MiniWindow, paths: Paths, cfg: Config, engine: Engine) -> Rc<App> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(4)
+            .thread_keep_alive(Duration::from_secs(2))
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let list_models: Vec<Rc<VecModel<TrackRow>>> = (0..LIST_COUNT).map(|_| Rc::new(VecModel::default())).collect();
+        let m = || Rc::new(VecModel::<Card>::default());
+        let cards = CardModels {
+            home_latest: m(),
+            home_random: m(),
+            home_new: m(),
+            home_artists: m(),
+            albums: m(),
+            artists: m(),
+            playlists: m(),
+            fav_albums: m(),
+            fav_artists: m(),
+            search: m(),
+            artist_albums: m(),
+        };
+        let lib = ui.global::<Lib>();
+        lib.set_home_latest(ModelRc::from(cards.home_latest.clone()));
+        lib.set_home_random(ModelRc::from(cards.home_random.clone()));
+        lib.set_home_new(ModelRc::from(cards.home_new.clone()));
+        lib.set_home_artists(ModelRc::from(cards.home_artists.clone()));
+        lib.set_albums(ModelRc::from(cards.albums.clone()));
+        lib.set_artists(ModelRc::from(cards.artists.clone()));
+        lib.set_playlists(ModelRc::from(cards.playlists.clone()));
+        lib.set_fav_albums(ModelRc::from(cards.fav_albums.clone()));
+        lib.set_fav_artists(ModelRc::from(cards.fav_artists.clone()));
+        lib.set_search_cards(ModelRc::from(cards.search.clone()));
+        lib.set_artist_albums(ModelRc::from(cards.artist_albums.clone()));
+        let lm = |i: i32| ModelRc::from(list_models[i as usize].clone());
+        lib.set_tracks(lm(L_TRACKS));
+        lib.set_detail_tracks(lm(L_DETAIL));
+        lib.set_search_tracks(lm(L_SEARCH));
+        lib.set_fav_tracks(lm(L_FAV));
+        lib.set_history(lm(L_HISTORY));
+        lib.set_downloads(lm(L_DOWNLOADS));
+        lib.set_queue(lm(L_QUEUE));
+        lib.set_artist_tracks(lm(L_ARTIST));
+        lib.set_home_top(lm(L_TOP));
+        lib.set_home_recent(lm(L_RECENT));
+        // The player window shows the same queue.
+        lib.set_queue_history(lm(L_QHISTORY));
+        mini.global::<Lib>().set_queue(lm(L_QUEUE));
+        mini.global::<Lib>().set_queue_history(lm(L_QHISTORY));
+
+        let client = cfg.session.clone().map(Client::new).map(|mut c| {
+            c.library = cfg.library.clone();
+            c
+        });
+        let downloads = Downloads::load(&paths);
+        Rc::new(App {
+            ui,
+            mini,
+            tray: RefCell::new(None),
+            rt,
+            cfg: RefCell::new(cfg),
+            client: RefCell::new(client),
+            engine,
+            q: RefCell::new(Queue::default()),
+            lists: RefCell::new(vec![Vec::new(); LIST_COUNT]),
+            list_models,
+            cards,
+            images: RefCell::new(HashMap::new()),
+            image_order: RefCell::new(VecDeque::new()),
+            image_pending: RefCell::new(HashSet::new()),
+            image_missing: RefCell::new(HashSet::new()),
+            image_gate: Arc::new(tokio::sync::Semaphore::new(8)),
+            history: RefCell::new(vec![Route::Page(0)]),
+            history_pos: Cell::new(0),
+            detail: RefCell::new(Detail::default()),
+            downloads: RefCell::new(downloads),
+            loaded: RefCell::new(HashSet::new()),
+            loading: Cell::new(0),
+            media: RefCell::new(None),
+            toast_timer: slint::Timer::default(),
+            search_timer: slint::Timer::default(),
+            tick_timer: slint::Timer::default(),
+            shift_timer: slint::Timer::default(),
+            shown_index: Cell::new(None),
+            paths,
+        })
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    /// Run a `Send` future on the tokio runtime and await it from the UI thread.
+    pub fn bg<T: Send + 'static>(&self, fut: impl Future<Output = T> + Send + 'static) -> impl Future<Output = Option<T>> {
+        let handle = self.rt.spawn(fut);
+        async move { handle.await.ok() }
+    }
+
+    /// Spawn UI-thread async work.
+    pub fn task<F: Future<Output = ()> + 'static>(self: &Rc<Self>, f: impl FnOnce(Rc<App>) -> F) {
+        let _ = slint::spawn_local(f(self.clone()));
+    }
+
+    pub fn offline(&self) -> bool {
+        self.cfg.borrow().offline
+    }
+
+    /// The API client, unless signed out or in offline mode.
+    pub fn online(&self) -> Option<Client> {
+        if self.offline() {
+            return None;
+        }
+        self.client.borrow().clone()
+    }
+
+    pub fn toast(&self, msg: impl Into<SharedString>) {
+        let t = self.ui.global::<Toast>();
+        t.set_text(msg.into());
+        t.set_shown(true);
+        let weak = self.ui.as_weak();
+        self.toast_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(3200), move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.global::<Toast>().set_shown(false);
+            }
+        });
+    }
+
+    pub fn save(&self) {
+        self.cfg.borrow().save(&self.paths);
+    }
+
+    fn busy(&self, delta: i32) {
+        self.loading.set((self.loading.get() + delta).max(0));
+        self.ui.global::<Nav>().set_loading(self.loading.get() > 0);
+    }
+
+    /// Await a server call, showing the loading indicator and reporting failures.
+    pub async fn fetch<T: Send + 'static>(&self, fut: impl Future<Output = anyhow::Result<T>> + Send + 'static) -> Option<T> {
+        self.busy(1);
+        let r = self.bg(fut).await;
+        self.busy(-1);
+        match r {
+            Some(Ok(v)) => Some(v),
+            Some(Err(e)) => {
+                eprintln!("request failed: {e:#}");
+                self.toast(format!("Could not reach the server: {}", root_cause(&e)));
+                None
+            }
+            None => None,
+        }
+    }
+
+    // ------------------------------------------------------------ rows
+
+    pub fn track_row(&self, t: &Track, number: &str, header: &str) -> TrackRow {
+        let image = self.images.borrow().get(&t.image_id).cloned();
+        TrackRow {
+            id: t.id.as_str().into(),
+            title: t.title.as_str().into(),
+            artist: t.artist.as_str().into(),
+            album: t.album.as_str().into(),
+            number: number.into(),
+            duration: fmt_duration(t.duration).into(),
+            image_id: t.image_id.as_str().into(),
+            has_image: image.is_some(),
+            image: image.unwrap_or_default(),
+            favorite: t.favorite,
+            download: self.downloads.borrow().state(&t.id),
+            header: header.into(),
+        }
+    }
+
+    pub fn card(&self, i: &Item) -> Card {
+        let (kind, subtitle) = match i.kind.as_str() {
+            "MusicArtist" => (1, "Artist".to_string()),
+            "Playlist" => (
+                2,
+                match i.child_count {
+                    Some(1) => "1 track".to_string(),
+                    Some(n) => format!("{n} tracks"),
+                    None => "Playlist".to_string(),
+                },
+            ),
+            _ => (0, i.album_artist.clone()),
+        };
+        let image_id = if i.image_tags.contains_key("Primary") { i.id.clone() } else { String::new() };
+        let image = self.images.borrow().get(&image_id).cloned();
+        Card {
+            id: i.id.as_str().into(),
+            kind,
+            title: i.name.as_str().into(),
+            subtitle: subtitle.into(),
+            image_id: image_id.into(),
+            has_image: image.is_some(),
+            image: image.unwrap_or_default(),
+        }
+    }
+
+    pub fn set_cards(&self, model: &Rc<VecModel<Card>>, items: &[Item]) {
+        model.set_vec(items.iter().map(|i| self.card(i)).collect::<Vec<_>>());
+    }
+
+    /// Replace the contents of a track list. `album_style` numbers the rows
+    /// and adds disc headings instead of showing artwork.
+    pub fn set_list(&self, list: i32, tracks: Vec<Track>, album_style: bool) {
+        let multi_disc = album_style && tracks.iter().any(|t| t.disc > 1);
+        let mut last_disc = -1;
+        let rows: Vec<TrackRow> = tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let number = if album_style && t.index > 0 { t.index.to_string() } else { (i + 1).to_string() };
+                let header = if multi_disc && t.disc != last_disc {
+                    last_disc = t.disc;
+                    format!("Disc {}", t.disc)
+                } else {
+                    String::new()
+                };
+                self.track_row(t, &number, &header)
+            })
+            .collect();
+        self.list_models[list as usize].set_vec(rows);
+        self.lists.borrow_mut()[list as usize] = tracks;
+    }
+
+    pub fn list_track(&self, list: i32, index: i32) -> Option<Track> {
+        self.lists.borrow().get(list as usize)?.get(index as usize).cloned()
+    }
+
+    /// Apply `f` to every visible copy of a track (rows in all lists).
+    pub fn update_track_everywhere(&self, id: &str, f: impl Fn(&mut Track)) {
+        let mut lists = self.lists.borrow_mut();
+        for (li, list) in lists.iter_mut().enumerate() {
+            for (i, t) in list.iter_mut().enumerate() {
+                if t.id == id {
+                    f(t);
+                    if let Some(mut row) = self.list_models[li].row_data(i) {
+                        row.favorite = t.favorite;
+                        row.download = self.downloads.borrow().state(&t.id);
+                        self.list_models[li].set_row_data(i, row);
+                    }
+                }
+            }
+        }
+        drop(lists);
+        let mut q = self.q.borrow_mut();
+        for t in q.tracks.iter_mut() {
+            if t.id == id {
+                f(t);
+            }
+        }
+        if let Some(orig) = q.original.as_mut() {
+            for t in orig.iter_mut() {
+                if t.id == id {
+                    f(t);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ artwork
+
+    fn image_path(&self, id: &str) -> std::path::PathBuf {
+        self.paths.images.join(format!("{id}.img"))
+    }
+
+    pub fn image_file_url(&self, id: &str) -> Option<String> {
+        let p = self.image_path(id);
+        p.exists().then(|| format!("file://{}", p.display()))
+    }
+
+    pub fn need_image(self: &Rc<Self>, id: String) {
+        if id.is_empty() {
+            return;
+        }
+        if let Some(img) = self.images.borrow().get(&id).cloned() {
+            self.apply_image(&id, Some(img));
+            return;
+        }
+        if self.image_missing.borrow().contains(&id) || !self.image_pending.borrow_mut().insert(id.clone()) {
+            return;
+        }
+        let path = self.image_path(&id);
+        let client = self.online();
+        let gate = self.image_gate.clone();
+        self.task(|app| async move {
+            let key = id.clone();
+            let pixels = app
+                .bg(async move {
+                    let bytes = match tokio::fs::read(&path).await {
+                        Ok(b) => b,
+                        Err(_) => {
+                            let client = client?;
+                            let _permit = gate.acquire().await.ok()?;
+                            let b = client.image_bytes(&id, IMAGE_SIZE).await.ok()?;
+                            let _ = tokio::fs::write(&path, &b).await;
+                            b
+                        }
+                    };
+                    tokio::task::spawn_blocking(move || {
+                        let img = image::load_from_memory(&bytes).ok()?.into_rgba8();
+                        Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(img.as_raw(), img.width(), img.height()))
+                    })
+                    .await
+                    .ok()?
+                })
+                .await
+                .flatten();
+            app.image_pending.borrow_mut().remove(&key);
+            if pixels.is_none() && !app.offline() {
+                app.image_missing.borrow_mut().insert(key.clone());
+            }
+            if let Some(px) = pixels {
+                let img = Image::from_rgba8(px);
+                app.images.borrow_mut().insert(key.clone(), img.clone());
+                app.apply_image(&key, Some(img));
+                // Bound memory use: forget the least recently loaded covers.
+                let evicted = {
+                    let mut order = app.image_order.borrow_mut();
+                    order.push_back(key);
+                    (order.len() > IMAGE_MEMORY_LIMIT).then(|| order.pop_front()).flatten()
+                };
+                if let Some(old) = evicted {
+                    app.images.borrow_mut().remove(&old);
+                    app.apply_image(&old, None);
+                }
+            }
+        });
+    }
+
+    /// Put a freshly loaded cover into (or evict it from) every row that shows it.
+    fn apply_image(&self, id: &str, img: Option<Image>) {
+        let want = img.is_some();
+        for model in self.cards.all() {
+            for i in 0..model.row_count() {
+                if let Some(mut c) = model.row_data(i) {
+                    if c.image_id == id && c.has_image != want {
+                        c.has_image = want;
+                        c.image = img.clone().unwrap_or_default();
+                        model.set_row_data(i, c);
+                    }
+                }
+            }
+        }
+        // Track lists can be huge, so find matches in the plain data first.
+        let lists = self.lists.borrow();
+        for (li, list) in lists.iter().enumerate() {
+            let model = &self.list_models[li];
+            for (i, t) in list.iter().enumerate() {
+                if t.image_id != id {
+                    continue;
+                }
+                if let Some(mut r) = model.row_data(i) {
+                    if r.has_image != want {
+                        r.has_image = want;
+                        r.image = img.clone().unwrap_or_default();
+                        model.set_row_data(i, r);
+                    }
+                }
+            }
+        }
+        drop(lists);
+        let Some(img) = img else { return };
+        let lib = self.ui.global::<Lib>();
+        let mut d = lib.get_detail();
+        if d.image_id == id && !d.has_image {
+            d.has_image = true;
+            d.image = img.clone();
+            lib.set_detail(d);
+        }
+        let current = self.q.borrow().current().map(|t| t.image_id.clone());
+        if current.as_deref() == Some(id) {
+            self.each_player(|p| {
+                p.set_art(img.clone());
+                p.set_has_art(true);
+            });
+            self.publish_metadata();
+        }
+    }
+
+    // ------------------------------------------------------------ navigation
+
+    pub fn route(&self) -> Route {
+        self.history.borrow()[self.history_pos.get()].clone()
+    }
+
+    pub fn navigate(self: &Rc<Self>, route: Route) {
+        {
+            let mut h = self.history.borrow_mut();
+            let pos = self.history_pos.get();
+            if h[pos] == route {
+                drop(h);
+                self.show();
+                return;
+            }
+            // Typing in the search box refines the current search instead of piling up history.
+            if matches!((&h[pos], &route), (Route::Search(_), Route::Search(_))) {
+                h[pos] = route;
+            } else {
+                h.truncate(pos + 1);
+                h.push(route);
+                if h.len() > 100 {
+                    h.remove(0);
+                }
+                self.history_pos.set(h.len() - 1);
+            }
+        }
+        self.show();
+    }
+
+    pub fn go_back(self: &Rc<Self>) {
+        if self.history_pos.get() > 0 {
+            self.history_pos.set(self.history_pos.get() - 1);
+            self.show();
+        }
+    }
+
+    pub fn go_forward(self: &Rc<Self>) {
+        if self.history_pos.get() + 1 < self.history.borrow().len() {
+            self.history_pos.set(self.history_pos.get() + 1);
+            self.show();
+        }
+    }
+
+    /// Display the current route and load whatever it needs.
+    pub fn show(self: &Rc<Self>) {
+        let route = self.route();
+        let nav = self.ui.global::<Nav>();
+        nav.set_can_back(self.history_pos.get() > 0);
+        nav.set_can_forward(self.history_pos.get() + 1 < self.history.borrow().len());
+        let page = match &route {
+            Route::Page(p) => *p,
+            Route::Search(_) => 8,
+            Route::Album(_) => 9,
+            Route::Artist(_) => 10,
+            Route::Playlist(_) => 11,
+            Route::Similar(..) => 14,
+        };
+        match &route {
+            Route::Search(q) => {
+                if nav.get_query() != q.as_str() {
+                    nav.set_query(q.as_str().into());
+                }
+            }
+            _ => {
+                if !nav.get_query().is_empty() {
+                    nav.set_query("".into());
+                }
+            }
+        }
+        match route {
+            Route::Page(0) => self.load_home(),
+            Route::Page(1) => self.load_albums(),
+            Route::Page(2) => self.load_artists(),
+            Route::Page(3) => self.load_tracks(),
+            Route::Page(4) => self.load_playlists(),
+            Route::Page(5) => self.load_favorites(),
+            Route::Page(6) => self.load_history(),
+            Route::Page(7) => self.refresh_downloads(),
+            Route::Page(12) => self.refresh_cache_info(),
+            Route::Page(_) => {}
+            Route::Search(q) => self.load_search(q),
+            Route::Album(id) => self.load_detail(id, false),
+            Route::Playlist(id) => self.load_detail(id, true),
+            Route::Artist(id) => self.load_artist(id),
+            Route::Similar(id, _) => self.load_similar(id),
+        }
+        nav.set_page(page);
+    }
+
+    // ------------------------------------------------------------ library pages
+
+    pub fn load_home(self: &Rc<Self>) {
+        let Some(c) = self.online() else { return };
+        if !self.loaded.borrow_mut().insert(0) {
+            return;
+        }
+        self.task(|app| async move {
+            let (c1, c2, c3, c4, c5) = (c.clone(), c.clone(), c.clone(), c.clone(), c.clone());
+            let latest = app.fetch(async move { c1.latest_albums(24).await });
+            let random = app.bg(async move { c2.random_albums(24).await });
+            let suggestions = app.bg(async move { c3.suggestions(12).await });
+            let new = app.bg(async move { c4.new_releases(24).await });
+            let artists = app.bg(async move { c5.new_artists(24).await });
+            match latest.await {
+                Some(items) => app.set_cards(&app.cards.home_latest, &items),
+                None => {
+                    app.loaded.borrow_mut().remove(&0);
+                }
+            }
+            if let Some(Ok(t)) = suggestions.await {
+                app.set_list(L_RECENT, t, false);
+            }
+            if let Some(Ok(items)) = new.await {
+                app.set_cards(&app.cards.home_new, &items);
+            }
+            if let Some(Ok(items)) = random.await {
+                app.set_cards(&app.cards.home_random, &items);
+            }
+            if let Some(Ok(items)) = artists.await {
+                app.set_cards(&app.cards.home_artists, &items);
+            }
+        });
+    }
+
+    pub fn load_similar(self: &Rc<Self>, id: String) {
+        self.set_list(L_TOP, Vec::new(), false);
+        let Some(c) = self.online() else { return };
+        self.task(|app| async move {
+            let id2 = id.clone();
+            if let Some(t) = app.fetch(async move { c.instant_mix(&id2).await }).await {
+                if matches!(app.route(), Route::Similar(i, _) if i == id) {
+                    app.set_list(L_TOP, t, false);
+                }
+            }
+        });
+    }
+
+    /// Reload whatever the current page shows.
+    pub fn refresh(self: &Rc<Self>) {
+        if let Route::Page(p) = self.route() {
+            self.loaded.borrow_mut().remove(&p);
+        }
+        self.show();
+    }
+
+    pub fn load_albums(self: &Rc<Self>) {
+        let Some(c) = self.online() else { return };
+        if !self.loaded.borrow_mut().insert(1) {
+            return;
+        }
+        self.task(|app| async move {
+            match app.fetch(async move { c.albums().await }).await {
+                Some(items) => app.set_cards(&app.cards.albums, &items),
+                None => {
+                    app.loaded.borrow_mut().remove(&1);
+                }
+            }
+        });
+    }
+
+    pub fn load_artists(self: &Rc<Self>) {
+        let Some(c) = self.online() else { return };
+        if !self.loaded.borrow_mut().insert(2) {
+            return;
+        }
+        self.task(|app| async move {
+            match app.fetch(async move { c.artists().await }).await {
+                Some(items) => app.set_cards(&app.cards.artists, &items),
+                None => {
+                    app.loaded.borrow_mut().remove(&2);
+                }
+            }
+        });
+    }
+
+    pub fn load_tracks(self: &Rc<Self>) {
+        let Some(c) = self.online() else { return };
+        if !self.loaded.borrow_mut().insert(3) {
+            return;
+        }
+        self.task(|app| async move {
+            let lib = app.ui.global::<Lib>();
+            app.set_list(L_TRACKS, Vec::new(), false);
+            let page = 1000usize;
+            loop {
+                let start = app.lists.borrow()[L_TRACKS as usize].len();
+                let c2 = c.clone();
+                let Some((tracks, total)) = app.fetch(async move { c2.tracks_page(start, page).await }).await else {
+                    if start == 0 {
+                        app.loaded.borrow_mut().remove(&3);
+                    }
+                    break;
+                };
+                let n = tracks.len();
+                let model = &app.list_models[L_TRACKS as usize];
+                for (i, t) in tracks.iter().enumerate() {
+                    model.push(app.track_row(t, &(start + i + 1).to_string(), ""));
+                }
+                app.lists.borrow_mut()[L_TRACKS as usize].extend(tracks);
+                let have = start + n;
+                lib.set_tracks_status(if (have as i64) < total { format!("{have} of {total} tracks").into() } else { format!("{have} tracks").into() });
+                if n < page || have as i64 >= total {
+                    break;
+                }
+            }
+        });
+    }
+
+    pub fn load_playlists(self: &Rc<Self>) {
+        let Some(c) = self.online() else { return };
+        self.task(|app| async move {
+            if let Some(items) = app.fetch(async move { c.playlists().await }).await {
+                app.set_cards(&app.cards.playlists, &items);
+                let names: Vec<NamedId> = items
+                    .iter()
+                    .map(|i| NamedId { id: i.id.as_str().into(), name: i.name.as_str().into() })
+                    .collect();
+                app.ui.global::<Lib>().set_playlist_names(ModelRc::from(Rc::new(VecModel::from(names))));
+            }
+        });
+    }
+
+    pub fn load_favorites(self: &Rc<Self>) {
+        let Some(c) = self.online() else { return };
+        self.task(|app| async move {
+            let (c1, c2, c3) = (c.clone(), c.clone(), c.clone());
+            let tracks = app.fetch(async move { c1.favorite_items("Audio").await });
+            let albums = app.bg(async move { c2.favorite_items("MusicAlbum").await });
+            let artists = app.bg(async move { c3.favorite_artists().await });
+            if let Some(items) = tracks.await {
+                app.set_list(L_FAV, items.iter().map(Track::from).collect(), false);
+            }
+            if let Some(Ok(items)) = albums.await {
+                app.set_cards(&app.cards.fav_albums, &items);
+            }
+            if let Some(Ok(items)) = artists.await {
+                app.set_cards(&app.cards.fav_artists, &items);
+            }
+        });
+    }
+
+    pub fn load_history(self: &Rc<Self>) {
+        let Some(c) = self.online() else { return };
+        self.task(|app| async move {
+            if let Some(t) = app.fetch(async move { c.recently_played(200).await }).await {
+                app.set_list(L_HISTORY, t, false);
+            }
+        });
+    }
+
+    pub fn load_search(self: &Rc<Self>, query: String) {
+        if query.trim().is_empty() {
+            self.cards.search.set_vec(Vec::new());
+            self.set_list(L_SEARCH, Vec::new(), false);
+            return;
+        }
+        let Some(c) = self.online() else { return };
+        self.task(|app| async move {
+            let q = query.clone();
+            let Some((albums, artists, tracks)) = app.fetch(async move { c.search(&q).await }).await else { return };
+            if app.route() != Route::Search(query) {
+                return;
+            }
+            let mut items = artists;
+            items.extend(albums);
+            app.set_cards(&app.cards.search, &items);
+            app.set_list(L_SEARCH, tracks, false);
+        });
+    }
+
+    pub fn load_detail(self: &Rc<Self>, id: String, playlist: bool) {
+        let lib = self.ui.global::<Lib>();
+        if lib.get_detail().id != id.as_str() {
+            // Show what we already know immediately, then fill in the rest.
+            let known = self
+                .cards
+                .all()
+                .iter()
+                .flat_map(|m| m.iter())
+                .find(|c| c.id == id.as_str());
+            lib.set_detail(known.unwrap_or(Card { id: id.as_str().into(), kind: if playlist { 2 } else { 0 }, ..Default::default() }));
+            lib.set_detail_meta("".into());
+            lib.set_detail_overview("".into());
+            lib.set_detail_favorite(false);
+            self.set_list(L_DETAIL, Vec::new(), false);
+        }
+        if let Some(c) = self.online() {
+            self.task(|app| async move {
+                let (c1, c2, id1, id2) = (c.clone(), c.clone(), id.clone(), id.clone());
+                let item = app.bg(async move { c1.item(&id1).await });
+                let tracks = app
+                    .fetch(async move { if playlist { c2.playlist_tracks(&id2).await } else { c2.album_tracks(&id2).await } })
+                    .await;
+                let item = item.await;
+                let here = if playlist { Route::Playlist(id.clone()) } else { Route::Album(id.clone()) };
+                if app.route() != here {
+                    return;
+                }
+                let lib = app.ui.global::<Lib>();
+                if let Some(tracks) = tracks {
+                    let total: f64 = tracks.iter().map(|t| t.duration).sum();
+                    let mut meta = Vec::new();
+                    if let Some(Ok(i)) = &item {
+                        if let Some(y) = i.production_year {
+                            meta.push(y.to_string());
+                        }
+                        if !i.genres.is_empty() {
+                            meta.push(i.genres.iter().take(3).cloned().collect::<Vec<_>>().join(", "));
+                        }
+                    }
+                    meta.push(if tracks.len() == 1 { "1 track".to_string() } else { format!("{} tracks", tracks.len()) });
+                    meta.push(long_duration(total));
+                    lib.set_detail_meta(meta.join(" · ").into());
+                    app.set_list(L_DETAIL, tracks, !playlist);
+                }
+                if let Some(Ok(i)) = item {
+                    let mut card = app.card(&i);
+                    if playlist {
+                        card.subtitle = "".into();
+                    }
+                    let image_id = card.image_id.to_string();
+                    lib.set_detail(card);
+                    lib.set_detail_overview(plain_text(i.overview.as_deref().unwrap_or("")).into());
+                    let favorite = i.user_data.as_ref().map(|u| u.is_favorite).unwrap_or(false);
+                    lib.set_detail_favorite(favorite);
+                    *app.detail.borrow_mut() = Detail {
+                        artist_id: i.album_artists.first().map(|a| a.id.clone()).unwrap_or_default(),
+                        favorite,
+                    };
+                    app.need_image(image_id);
+                }
+            });
+        }
+    }
+
+    pub fn load_artist(self: &Rc<Self>, id: String) {
+        let lib = self.ui.global::<Lib>();
+        if lib.get_detail().id != id.as_str() {
+            let known = self.cards.all().iter().flat_map(|m| m.iter()).find(|c| c.id == id.as_str());
+            lib.set_detail(known.unwrap_or(Card { id: id.as_str().into(), kind: 1, ..Default::default() }));
+            lib.set_detail_meta("".into());
+            lib.set_detail_favorite(false);
+            self.cards.artist_albums.set_vec(Vec::new());
+            self.set_list(L_ARTIST, Vec::new(), false);
+        }
+        let Some(c) = self.online() else { return };
+        self.task(|app| async move {
+            let (c1, c2, c3, id1, id2, id3) = (c.clone(), c.clone(), c.clone(), id.clone(), id.clone(), id.clone());
+            let item = app.bg(async move { c1.item(&id1).await });
+            let tracks = app.bg(async move { c2.artist_tracks(&id2, 5).await });
+            let albums = app.fetch(async move { c3.artist_albums(&id3).await }).await;
+            let (item, tracks) = (item.await, tracks.await);
+            if app.route() != Route::Artist(id.clone()) {
+                return;
+            }
+            let lib = app.ui.global::<Lib>();
+            if let Some(albums) = albums {
+                lib.set_detail_meta(if albums.len() == 1 { "1 album".into() } else { format!("{} albums", albums.len()).into() });
+                app.set_cards(&app.cards.artist_albums, &albums);
+            }
+            if let Some(Ok(t)) = tracks {
+                app.set_list(L_ARTIST, t, false);
+            }
+            if let Some(Ok(i)) = item {
+                let mut card = app.card(&i);
+                card.kind = 1;
+                let image_id = card.image_id.to_string();
+                lib.set_detail(card);
+                let favorite = i.user_data.as_ref().map(|u| u.is_favorite).unwrap_or(false);
+                lib.set_detail_favorite(favorite);
+                *app.detail.borrow_mut() = Detail { artist_id: id, favorite };
+                app.need_image(image_id);
+            }
+        });
+    }
+
+    pub fn refresh_downloads(self: &Rc<Self>) {
+        let tracks = self.downloads.borrow().tracks();
+        let bytes = self.downloads.borrow().total_bytes();
+        self.ui.global::<Lib>().set_downloads_status(
+            if tracks.is_empty() {
+                "".into()
+            } else {
+                format!("{} {}  ·  {}", tracks.len(), if tracks.len() == 1 { "track" } else { "tracks" }, human_size(bytes)).into()
+            },
+        );
+        self.set_list(L_DOWNLOADS, tracks, false);
+    }
+
+    pub fn refresh_cache_info(self: &Rc<Self>) {
+        let size = dir_size(&self.paths.images) + dir_size(&self.paths.streams);
+        self.ui
+            .global::<Prefs>()
+            .set_cache_info(format!("Artwork and recently streamed tracks: {}", human_size(size)).into());
+    }
+
+    /// Forget everything loaded from the server (after sign-in/out or leaving offline mode).
+    pub fn reset_library(&self) {
+        self.loaded.borrow_mut().clear();
+        for m in self.cards.all() {
+            m.set_vec(Vec::new());
+        }
+        for l in [L_TRACKS, L_DETAIL, L_SEARCH, L_FAV, L_HISTORY, L_ARTIST, L_TOP, L_RECENT] {
+            self.set_list(l, Vec::new(), false);
+        }
+        self.ui.global::<Lib>().set_tracks_status("".into());
+    }
+}
+
+pub fn root_cause(e: &anyhow::Error) -> String {
+    let s = e.root_cause().to_string();
+    if s.len() > 90 {
+        format!("{}…", &s[..s.char_indices().nth(90).map(|(i, _)| i).unwrap_or(s.len())])
+    } else {
+        s
+    }
+}
+
+pub fn long_duration(secs: f64) -> String {
+    let m = (secs / 60.0).round() as i64;
+    if m >= 60 {
+        format!("{} hr {} min", m / 60, m % 60)
+    } else {
+        format!("{m} min")
+    }
+}
+
+pub fn human_size(bytes: u64) -> String {
+    let b = bytes as f64;
+    if b >= 1e9 {
+        format!("{:.1} GB", b / 1e9)
+    } else if b >= 1e6 {
+        format!("{:.0} MB", b / 1e6)
+    } else {
+        format!("{:.0} KB", b / 1e3)
+    }
+}
+
+pub fn dir_size(dir: &std::path::Path) -> u64 {
+    std::fs::read_dir(dir)
+        .map(|rd| rd.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum())
+        .unwrap_or(0)
+}
+
+/// Jellyfin overviews may contain simple HTML; keep just the text.
+pub fn plain_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => {
+                in_tag = false;
+                out.push(' ');
+            }
+            c if !in_tag => out.push(if c == '\n' || c == '\r' { ' ' } else { c }),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}

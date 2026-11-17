@@ -1,0 +1,617 @@
+import { Palette } from "std-widgets.slint";
+
+export struct Card {
+    id: string,
+    // 0 = album, 1 = artist, 2 = playlist
+    kind: int,
+    title: string,
+    subtitle: string,
+    image-id: string,
+    image: image,
+    has-image: bool,
+}
+
+export struct TrackRow {
+    id: string,
+    title: string,
+    artist: string,
+    album: string,
+    number: string,
+    duration: string,
+    image-id: string,
+    image: image,
+    has-image: bool,
+    favorite: bool,
+    // 0 = not downloaded, 1 = queued, 2 = downloaded
+    download: int,
+    // Section heading drawn above this row (e.g. "Disc 2")
+    header: string,
+}
+
+export struct DownloadJob {
+    title: string,
+    detail: string,
+    progress: float,
+}
+
+export struct NamedId {
+    id: string,
+    name: string,
+}
+
+export global Theme {
+    in-out property <int> accent-index: 0;
+    out property <[color]> accents: [#f5bd41, #f59a3c, #f0655d, #ee6aa7, #b47ee8, #7f86f0, #4f9ef2, #45c1d6, #4fd0a8, #62c96a];
+    out property <bool> dark: Palette.color-scheme != ColorScheme.light;
+    out property <color> accent: accents[mod(accent-index, 10)];
+    out property <color> on-accent: #2a2112;
+    // Accent for text and icons: darkened on light backgrounds so it stays readable.
+    out property <color> accent-ink: dark ? accent : accent.darker(70%);
+    out property <color> bg: dark ? #2a2827 : #f6f5f3;
+    out property <color> sidebar: dark ? #232120 : #eceae7;
+    out property <color> panel: dark ? #2e2c2b : #f0eeeb;
+    out property <color> menu: dark ? #383635 : #ffffff;
+    out property <color> raised: dark ? #3b3937 : #e3e0dc;
+    out property <color> hover: dark ? #ffffff10 : #0000000c;
+    out property <color> press: dark ? #ffffff1e : #00000018;
+    out property <color> border: dark ? #ffffff14 : #00000014;
+    out property <color> track: dark ? #ffffff24 : #00000020;
+    out property <color> text: dark ? #f2f0ee : #1d1b1a;
+    out property <color> text-dim: dark ? #aaa6a2 : #6b6763;
+    out property <color> text-faint: dark ? #7a7672 : #9d9994;
+    out property <color> danger: #f0655d;
+    public function apply(pref: int) {
+        Palette.color-scheme = pref == 1 ? ColorScheme.light : pref == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+}
+
+export global Fmt {
+    public pure function time(s: float) -> string {
+        Math.floor(max(s, 0) / 60) + ":" + (Math.mod(Math.floor(max(s, 0)), 60) < 10 ? "0" : "") + Math.mod(Math.floor(max(s, 0)), 60)
+    }
+}
+
+export global Nav {
+    // 0 home, 1 albums, 2 artists, 3 tracks, 4 playlists, 5 favorites, 6 history,
+    // 7 downloaded, 8 search, 9 album, 10 artist, 11 playlist, 12 settings,
+    // 13 downloading, 14 similar tracks
+    in property <int> page;
+    in property <string> title;
+    in-out property <bool> sidebar-open: true;
+    callback refresh();
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    in property <bool> loading;
+    in-out property <string> query;
+    callback go(int);
+    callback back();
+    callback forward();
+    callback open(Card);
+    callback open-id(int, string);
+    callback search(string);
+}
+
+export global Lib {
+    in property <[Card]> home-latest;
+    in property <[Card]> home-random;
+    in property <[Card]> home-new;
+    in property <[Card]> home-artists;
+    in property <[Card]> albums;
+    in property <[Card]> artists;
+    in property <[Card]> playlists;
+    in property <[Card]> fav-albums;
+    in property <[Card]> fav-artists;
+    in property <[Card]> search-cards;
+    in property <[Card]> artist-albums;
+    // Track lists; the number is the list id used by play-list / track-action.
+    in property <[TrackRow]> tracks;          // 0
+    in property <[TrackRow]> detail-tracks;   // 1
+    in property <[TrackRow]> search-tracks;   // 2
+    in property <[TrackRow]> fav-tracks;      // 3
+    in property <[TrackRow]> history;         // 4
+    in property <[TrackRow]> downloads;       // 5
+    in property <[TrackRow]> queue;           // 6 (what plays after the current track)
+    in property <[TrackRow]> queue-history;   // 10 (already played, most recent first)
+    in property <[TrackRow]> artist-tracks;   // 7
+    in property <[TrackRow]> home-top;        // 8
+    in property <[TrackRow]> home-recent;     // 9
+    in property <[DownloadJob]> jobs;
+    in property <[NamedId]> playlist-names;
+    // True when `name` contains `query`, ignoring case.
+    pure callback matches(string, string) -> bool;
+    in property <Card> detail;
+    in property <string> detail-meta;
+    in property <string> detail-overview;
+    in property <bool> detail-favorite;
+    in property <string> tracks-status;
+    in property <string> downloads-status;
+    callback need-image(string);
+    callback play-list(int, int);
+    // actions: play, next, queue, mix, favorite, download, playlist:<id>, new-playlist,
+    // album, artist, remove-from-playlist, q-remove, q-up, q-down, q-jump
+    callback track-action(int, int, string);
+    // actions: play, shuffle, next, queue, mix, download, favorite, delete
+    callback card-action(Card, string);
+    callback shuffle-all();
+    callback new-playlist(string);
+    // Play a whole track list (list id, shuffled?)
+    callback play-all(int, bool);
+}
+
+export global Player {
+    in property <bool> has-track;
+    in property <string> track-id;
+    in property <string> title;
+    in property <string> artist;
+    in property <string> album;
+    in property <string> album-id;
+    in property <string> artist-id;
+    in property <image> art;
+    in property <bool> has-art;
+    in property <bool> playing;
+    in property <bool> buffering;
+    in property <float> position;
+    in property <float> duration;
+    in property <bool> favorite;
+    in property <float> volume: 0.8;
+    in property <bool> shuffle;
+    in property <int> repeat;
+    in property <int> queue-index: -1;
+    in property <string> sleep-text;
+    in property <string> queue-remaining;
+    callback clear-upcoming();
+    callback show-main();
+    in-out property <float> unmuted: 0.8;
+    in-out property <bool> show-history;
+    // Briefly +1 (moved to a later track) or -1 (earlier) so the queue list can slide.
+    in property <int> queue-shift;
+    // YouTube-style playback keys. Returns true when the key was used.
+    public function handle-key(text: string, ctrl: bool, shift: bool, alt: bool) -> bool {
+        if (ctrl || alt) {
+            return false;
+        }
+        if (text == " " || text == "k" || text == "K") {
+            toggle();
+            return true;
+        }
+        if (shift && (text == "N" || text == "n")) {
+            next();
+            return true;
+        }
+        if (shift && (text == "P" || text == "p")) {
+            previous();
+            return true;
+        }
+        if (text == "j" || text == "J") {
+            seek(max(0, position - 10));
+            return true;
+        }
+        if (text == "l" || text == "L") {
+            seek(min(max(0, duration - 1), position + 10));
+            return true;
+        }
+        if (text == Key.LeftArrow) {
+            seek(max(0, position - 5));
+            return true;
+        }
+        if (text == Key.RightArrow) {
+            seek(min(max(0, duration - 1), position + 5));
+            return true;
+        }
+        if (text == Key.UpArrow) {
+            set-volume(min(1, volume + 0.05));
+            return true;
+        }
+        if (text == Key.DownArrow) {
+            set-volume(max(0, volume - 0.05));
+            return true;
+        }
+        if (text == "m" || text == "M") {
+            toggle-mute();
+            return true;
+        }
+        if (text == Key.Home) {
+            seek(0);
+            return true;
+        }
+        if (text == Key.End) {
+            next();
+            return true;
+        }
+        if (text.character-count == 1 && text.is-float() && text != "." && text != "-" && text != "+") {
+            seek(duration * text.to-float() / 10);
+            return true;
+        }
+        return false;
+    }
+    // 0 = hidden, 1 = queue
+    in-out property <int> panel: 0;
+    callback toggle();
+    callback next();
+    callback previous();
+    callback seek(float);
+    callback set-volume(float);
+    public function toggle-mute() {
+        if (volume > 0) {
+            unmuted = volume;
+            set-volume(0);
+        } else {
+            set-volume(unmuted > 0 ? unmuted : 0.8);
+        }
+    }
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback toggle-favorite();
+    callback clear-queue();
+    callback sleep(int);
+    callback show-mini();
+    // Swap between the full window and the mini player.
+    callback switch-mini();
+    callback switch-full();
+}
+
+export global Prefs {
+    in-out property <int> theme;
+    in-out property <int> quality;
+    in-out property <bool> normalize: true;
+    in-out property <bool> eq-enabled;
+    in-out property <float> preamp;
+    in property <[float]> eq-gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    in-out property <bool> close-to-tray;
+    in-out property <bool> sidebar-controls: true;
+    in-out property <bool> cover-tap: true;
+    in property <string> downloads-info;
+    in-out property <bool> offline;
+    in property <string> server;
+    in property <string> server-name;
+    in property <string> server-host;
+    in property <string> user;
+    in property <string> version;
+    in property <string> cache-info;
+    // Music libraries on the server; the first entry is "All Libraries".
+    in property <[string]> library-names: ["All Libraries"];
+    in-out property <int> library-index;
+    callback library-selected(int);
+    callback changed();
+    callback set-band(int, float);
+    callback eq-preset(int);
+    callback logout();
+    callback clear-cache();
+}
+
+// State of the app's context menu (see menu.slint).
+export global Ctx {
+    // 0 = closed, 1 = track, 2 = album / artist / playlist, 3 = queue, 4 = account
+    in-out property <int> kind;
+    // 0 = main entries, 1 = playlist picker, 2 = sleep timer
+    in-out property <int> page;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <TrackRow> track;
+    in-out property <int> list;
+    in-out property <int> index;
+    in-out property <bool> in-playlist;
+    in-out property <Card> card;
+    // What is typed in the playlist picker's search field.
+    in-out property <string> filter;
+    public function open-track(list: int, index: int, track: TrackRow, in-playlist: bool, x: length, y: length) {
+        self.list = list;
+        self.index = index;
+        self.track = track;
+        self.in-playlist = in-playlist;
+        self.show(1, x, y);
+    }
+    public function open-card(card: Card, x: length, y: length) {
+        self.card = card;
+        self.show(2, x, y);
+    }
+    public function show(kind: int, x: length, y: length) {
+        self.page = 0;
+        self.filter = "";
+        self.x = x;
+        self.y = y;
+        self.kind = kind;
+    }
+    public function close() {
+        self.kind = 0;
+        self.page = 0;
+    }
+}
+
+export global Auth {
+    in property <bool> signed-in;
+    in property <bool> busy;
+    in property <string> error;
+    in-out property <string> server;
+    in-out property <string> user;
+    callback login(string, string, string);
+}
+
+export global Toast {
+    in property <string> text;
+    in property <bool> shown;
+}
+
+export global Icons {
+    out property <image> home: @image-url("icons/house.svg");
+    out property <image> album: @image-url("icons/disc-3.svg");
+    out property <image> artist: @image-url("icons/mic-vocal.svg");
+    out property <image> music: @image-url("icons/music.svg");
+    out property <image> playlist: @image-url("icons/list-music.svg");
+    out property <image> heart: @image-url("icons/heart.svg");
+    out property <image> history: @image-url("icons/history.svg");
+    out property <image> download: @image-url("icons/download.svg");
+    out property <image> search: @image-url("icons/search.svg");
+    out property <image> settings: @image-url("icons/settings.svg");
+    out property <image> play: @image-url("icons/play.svg");
+    out property <image> pause: @image-url("icons/pause.svg");
+    out property <image> prev: @image-url("icons/skip-back.svg");
+    out property <image> next: @image-url("icons/skip-forward.svg");
+    out property <image> shuffle: @image-url("icons/shuffle.svg");
+    out property <image> repeat: @image-url("icons/repeat.svg");
+    out property <image> repeat-one: @image-url("icons/repeat-1.svg");
+    out property <image> volume: @image-url("icons/volume-2.svg");
+    out property <image> mute: @image-url("icons/volume-x.svg");
+    out property <image> queue: @image-url("icons/list-video.svg");
+    out property <image> mini: @image-url("icons/picture-in-picture-2.svg");
+    out property <image> back: @image-url("icons/chevron-left.svg");
+    out property <image> forward: @image-url("icons/chevron-right.svg");
+    out property <image> more: @image-url("icons/ellipsis.svg");
+    out property <image> close: @image-url("icons/x.svg");
+    out property <image> plus: @image-url("icons/plus.svg");
+    out property <image> radio: @image-url("icons/radio.svg");
+    out property <image> trash: @image-url("icons/trash-2.svg");
+    out property <image> check: @image-url("icons/check.svg");
+    out property <image> offline: @image-url("icons/cloud-off.svg");
+    out property <image> logout: @image-url("icons/log-out.svg");
+    out property <image> sliders: @image-url("icons/sliders-vertical.svg");
+    out property <image> timer: @image-url("icons/timer.svg");
+    out property <image> expand: @image-url("icons/maximize-2.svg");
+    out property <image> user: @image-url("icons/circle-user.svg");
+    out property <image> sidebar: @image-url("icons/panel-left.svg");
+    out property <image> inspector: @image-url("icons/chevrons-right.svg");
+    out property <image> list: @image-url("icons/list.svg");
+    out property <image> downloading: @image-url("icons/cloud-download.svg");
+    out property <image> downloaded: @image-url("icons/circle-arrow-down.svg");
+    out property <image> info: @image-url("icons/info.svg");
+    out property <image> audio: @image-url("icons/audio-lines.svg");
+    out property <image> palette: @image-url("icons/palette.svg");
+    out property <image> behavior: @image-url("icons/sliders-horizontal.svg");
+    out property <image> cloud: @image-url("icons/cloud.svg");
+    out property <image> window: @image-url("icons/app-window.svg");
+}
+
+export component Toggle inherits Rectangle {
+    in-out property <bool> checked;
+    callback toggled();
+    width: 38px;
+    height: 22px;
+    border-radius: 11px;
+    background: checked ? Theme.accent : Theme.track;
+    animate background {
+        duration: 120ms;
+    }
+    Rectangle {
+        x: root.checked ? 18px : 2px;
+        y: 2px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: white;
+        drop-shadow-blur: 2px;
+        drop-shadow-color: #00000040;
+        animate x {
+            duration: 120ms;
+            easing: ease-out;
+        }
+    }
+
+    TouchArea {
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+}
+
+export component Ico inherits Rectangle {
+    in property <image> source;
+    in property <color> tint: Theme.text;
+    in property <length> size: 16px;
+    width: size;
+    Image {
+        source: root.source;
+        colorize: root.tint;
+        width: root.size;
+        height: root.size;
+    }
+}
+
+export component Heading inherits HorizontalLayout {
+    in property <string> text;
+    padding-left: 28px;
+    padding-right: 28px;
+    Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: 18px;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+}
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <length> size: 18px;
+    in property <bool> active;
+    in property <bool> filled;
+    in property <color> tint: active ? Theme.accent-ink : Theme.text-dim;
+    callback clicked();
+    out property <bool> has-hover: ta.has-hover;
+    width: size + 18px;
+    height: size + 18px;
+    border-radius: self.height / 2;
+    background: filled ? (ta.pressed ? Theme.accent.darker(15%) : Theme.accent) : ta.pressed ? Theme.press : ta.has-hover ? Theme.hover : transparent;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    Image {
+        source: root.icon;
+        colorize: root.filled ? Theme.on-accent : (ta.has-hover && !root.active ? Theme.text : root.tint);
+        width: root.size;
+        height: root.size;
+    }
+}
+
+export component Pill inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon: true;
+    in property <bool> primary;
+    in property <bool> active;
+    callback clicked();
+    height: 36px;
+    width: row.preferred-width;
+    border-radius: 18px;
+    background: primary ? (ta.pressed ? Theme.accent.darker(15%) : ta.has-hover ? Theme.accent.brighter(8%) : Theme.accent) : active ? Theme.press : ta.pressed ? Theme.press : ta.has-hover ? Theme.hover : Theme.raised;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    row := HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 18px;
+        spacing: 8px;
+        alignment: center;
+        if root.has-icon: Ico {
+            source: root.icon;
+            tint: root.primary ? Theme.on-accent : Theme.text;
+        }
+        Text {
+            text: root.text;
+            color: root.primary ? Theme.on-accent : Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component Bar inherits Rectangle {
+    in property <float> value;
+    in property <float> maximum: 1;
+    in property <bool> accent-always;
+    in property <length> thickness: 4px;
+    in property <bool> knob: true;
+    out property <bool> dragging: ta.pressed;
+    property <float> drag-value;
+    property <float> shown: dragging ? drag-value : value;
+    property <float> frac: maximum > 0 ? clamp(shown / maximum, 0, 1) : 0;
+    callback released(float);
+    callback moved(float);
+    height: 16px;
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: root.thickness;
+        border-radius: root.thickness / 2;
+        background: Theme.track;
+        clip: true;
+        Rectangle {
+            x: 0;
+            width: parent.width * root.frac;
+            background: ta.has-hover || root.dragging || root.accent-always ? Theme.accent : Theme.text;
+        }
+    }
+
+    Rectangle {
+        visible: root.knob && (ta.has-hover || root.dragging);
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        x: clamp(root.width * root.frac - 6px, 0px, root.width - 12px);
+        y: (parent.height - self.height) / 2;
+        background: Theme.text;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                root.drag-value = clamp(self.mouse-x / self.width, 0, 1) * root.maximum;
+                root.moved(root.drag-value);
+            } else if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                root.released(root.drag-value);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.drag-value = clamp(self.mouse-x / self.width, 0, 1) * root.maximum;
+                root.moved(root.drag-value);
+            }
+        }
+    }
+}
+
+// Wraps the volume controls so the mouse wheel over them changes the volume.
+export component VolumeWheel inherits TouchArea {
+    scroll-event(e) => {
+        if (e.delta-y == 0) {
+            return reject;
+        }
+        // One wheel notch (60px) is 5 %; touchpads send smaller steps.
+        Player.set-volume(clamp(Player.volume + clamp(e.delta-y / 60px, -1, 1) * 0.05, 0, 1));
+        accept
+    }
+    @children
+}
+
+export component Art inherits Rectangle {
+    in property <image> source;
+    in property <bool> has-image;
+    in property <bool> round;
+    in property <image> placeholder: Icons.music;
+    border-radius: round ? self.width / 2 : min(8px, self.width / 8);
+    clip: true;
+    background: Theme.raised;
+    if !root.has-image: Image {
+        source: root.placeholder;
+        colorize: Theme.text-faint;
+        width: min(root.width * 0.4, 48px);
+        height: self.width;
+    }
+    // Covers fade in as they arrive instead of popping.
+    if root.has-image: Image {
+        source: root.source;
+        width: 100%;
+        height: 100%;
+        image-fit: cover;
+        opacity: 0;
+        init => {
+            self.opacity = 1;
+        }
+        animate opacity {
+            duration: 220ms;
+            easing: ease-out;
+        }
+    }
+}
+
+// Content that eases in when it is created (page changes).
+export component FadeIn inherits Rectangle {
+    opacity: 0;
+    init => {
+        self.opacity = 1;
+    }
+    animate opacity {
+        duration: 160ms;
+        easing: ease-out;
+    }
+    @children
+}

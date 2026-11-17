@@ -1,0 +1,436 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Nav, Lib, Player, Prefs, Ctx, Icons } from "common.slint";
+
+component MenuRow inherits Rectangle {
+    in property <string> text;
+    in property <bool> submenu;
+    in property <bool> back;
+    in property <bool> danger;
+    callback clicked();
+    height: 27px;
+    border-radius: 6px;
+    background: ta.has-hover ? Theme.accent : transparent;
+    ta := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 6px;
+        if root.back: Rectangle {
+            width: 12px;
+            Image {
+                source: Icons.back;
+                colorize: ta.has-hover ? Theme.on-accent : Theme.text-dim;
+                width: 12px;
+                height: 12px;
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: ta.has-hover ? Theme.on-accent : root.danger ? Theme.danger : Theme.text;
+            font-size: 12px;
+            font-weight: root.back ? 700 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.submenu: Rectangle {
+            width: 12px;
+            Image {
+                source: Icons.forward;
+                colorize: ta.has-hover ? Theme.on-accent : Theme.text-faint;
+                width: 12px;
+                height: 12px;
+            }
+        }
+    }
+}
+
+// Search field at the top of the playlist picker; it takes the keyboard as soon as it appears.
+component MenuSearch inherits Rectangle {
+    height: 36px;
+    Rectangle {
+        x: 3px;
+        y: 4px;
+        width: parent.width - 6px;
+        height: 27px;
+        border-radius: 6px;
+        background: Theme.raised;
+        border-width: 1px;
+        border-color: input.has-focus ? Theme.accent : transparent;
+        Image {
+            x: 8px;
+            source: Icons.search;
+            colorize: Theme.text-faint;
+            width: 12px;
+            height: 12px;
+        }
+
+        FocusScope {
+            x: 26px;
+            width: parent.width - 34px;
+            key-pressed(e) => {
+                if (e.text == Key.Escape) {
+                    Ctx.close();
+                    return accept;
+                }
+                return reject;
+            }
+            if Ctx.filter == "": Text {
+                x: 0;
+                width: parent.width;
+                text: "Search playlists";
+                color: Theme.text-faint;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            input := TextInput {
+                x: 0;
+                width: parent.width;
+                height: parent.height;
+                text <=> Ctx.filter;
+                color: Theme.text;
+                font-size: 12px;
+                single-line: true;
+                vertical-alignment: center;
+                selection-background-color: Theme.accent;
+                init => {
+                    self.focus();
+                }
+            }
+        }
+    }
+}
+
+component MenuLine inherits Rectangle {
+    height: 9px;
+    Rectangle {
+        x: 8px;
+        width: parent.width - 16px;
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
+// The app's one context menu. It is drawn over the window, themed like the rest of
+// the app, and scrolls inside itself when it is taller than the space available.
+export component MenuOverlay inherits Rectangle {
+    in property <bool> main-window: true;
+    if Ctx.kind != 0: TouchArea {
+        clicked => {
+            Ctx.close();
+        }
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.right && e.kind == PointerEventKind.down) {
+                Ctx.close();
+            }
+        }
+        scroll-event(e) => {
+            Ctx.close();
+            return accept;
+        }
+    }
+    if Ctx.kind != 0: Rectangle {
+        property <length> wanted: col.preferred-height;
+        width: 214px;
+        height: min(self.wanted, min(430px, root.height - 16px));
+        x: max(8px, min(Ctx.x, root.width - self.width - 8px));
+        y: max(8px, min(Ctx.y, root.height - self.height - 8px));
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.menu;
+        drop-shadow-blur: 28px;
+        drop-shadow-offset-y: 10px;
+        drop-shadow-color: Theme.dark ? #000000a0 : #00000040;
+        opacity: 0;
+        init => {
+            self.opacity = 1;
+        }
+        animate opacity {
+            duration: 110ms;
+            easing: ease-out;
+        }
+        // swallow clicks on the menu's own padding
+        TouchArea { }
+
+        ScrollView {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            content-width: self.visible-width;
+            col := VerticalLayout {
+                x: 0px;
+                width: parent.visible-width;
+                padding: 5px;
+                alignment: start;
+                // ---------------- track
+                if Ctx.kind == 1 && Ctx.page == 0 && Ctx.track.album != "": MenuRow {
+                    text: Ctx.track.album;
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "album");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: Ctx.track.artist;
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "artist");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuLine { }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: Ctx.track.favorite ? "Unfavorite" : "Favorite";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "favorite");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: "Add to Playlist";
+                    submenu: true;
+                    clicked => {
+                        Ctx.page = 1;
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: "Similar Tracks";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "similar");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuLine { }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: "Insert into Queue";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "next");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: "Append to Queue";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "queue");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuLine { }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: "Play Now";
+                    clicked => {
+                        Lib.play-list(Ctx.list, Ctx.index);
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: "Play Station";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "mix");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuLine { }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: Ctx.track.download == 0 ? "Download" : "Remove Download";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "download");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0 && Ctx.in-playlist: MenuRow {
+                    text: "Remove from Playlist";
+                    danger: true;
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "remove-from-playlist");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0 && Ctx.list == 6: MenuLine { }
+                if Ctx.kind == 1 && Ctx.page == 0 && Ctx.list == 6: MenuRow {
+                    text: "Move Up";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "q-up");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0 && Ctx.list == 6: MenuRow {
+                    text: "Move Down";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "q-down");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0 && Ctx.list == 6: MenuRow {
+                    text: "Remove from Queue";
+                    danger: true;
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "q-remove");
+                        Ctx.close();
+                    }
+                }
+                // ---------------- track: playlist picker
+                if Ctx.kind == 1 && Ctx.page == 1: MenuRow {
+                    text: "Add to Playlist";
+                    back: true;
+                    clicked => {
+                        Ctx.page = 0;
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 1: MenuSearch { }
+                if Ctx.kind == 1 && Ctx.page == 1 && Ctx.filter == "": MenuRow {
+                    text: "New Playlist…";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "new-playlist");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 1: VerticalLayout {
+                    for p in Lib.playlist-names: VerticalLayout {
+                        if Ctx.filter == "" || Lib.matches(p.name, Ctx.filter): MenuRow {
+                            text: p.name;
+                            clicked => {
+                                Lib.track-action(Ctx.list, Ctx.index, "playlist:" + p.id);
+                                Ctx.close();
+                            }
+                        }
+                    }
+                }
+                // ---------------- album / artist / playlist
+                if Ctx.kind == 2: MenuRow {
+                    text: "Play Now";
+                    clicked => {
+                        Lib.card-action(Ctx.card, "play");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 2: MenuRow {
+                    text: "Shuffle";
+                    clicked => {
+                        Lib.card-action(Ctx.card, "shuffle");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 2: MenuRow {
+                    text: "Play Station";
+                    clicked => {
+                        Lib.card-action(Ctx.card, "mix");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 2: MenuLine { }
+                if Ctx.kind == 2: MenuRow {
+                    text: "Insert into Queue";
+                    clicked => {
+                        Lib.card-action(Ctx.card, "next");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 2: MenuRow {
+                    text: "Append to Queue";
+                    clicked => {
+                        Lib.card-action(Ctx.card, "queue");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 2: MenuLine { }
+                if Ctx.kind == 2: MenuRow {
+                    text: "Download";
+                    clicked => {
+                        Lib.card-action(Ctx.card, "download");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 2 && Ctx.card.kind == 2: MenuRow {
+                    text: "Delete Playlist";
+                    danger: true;
+                    clicked => {
+                        Lib.card-action(Ctx.card, "delete");
+                        Ctx.close();
+                    }
+                }
+                // ---------------- queue
+                if Ctx.kind == 3 && Ctx.page == 0 && root.main-window: MenuRow {
+                    text: "Open Player Window";
+                    clicked => {
+                        Player.show-mini();
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 3 && Ctx.page == 0: MenuRow {
+                    text: Player.sleep-text == "" ? "Sleep Timer" : "Sleep Timer (" + Player.sleep-text + ")";
+                    submenu: true;
+                    clicked => {
+                        Ctx.page = 2;
+                    }
+                }
+                if Ctx.kind == 3 && Ctx.page == 0: MenuLine { }
+                if Ctx.kind == 3 && Ctx.page == 0: MenuRow {
+                    text: "Clear";
+                    clicked => {
+                        Player.clear-upcoming();
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 3 && Ctx.page == 0: MenuRow {
+                    text: "Clear and Stop";
+                    danger: true;
+                    clicked => {
+                        Player.clear-queue();
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 3 && Ctx.page == 2: MenuRow {
+                    text: "Sleep Timer";
+                    back: true;
+                    clicked => {
+                        Ctx.page = 0;
+                    }
+                }
+                if Ctx.kind == 3 && Ctx.page == 2: MenuLine { }
+                if Ctx.kind == 3 && Ctx.page == 2: VerticalLayout {
+                    for t in [{ name: "15 Minutes", m: 15 }, { name: "30 Minutes", m: 30 }, { name: "1 Hour", m: 60 }, { name: "2 Hours", m: 120 }, { name: "4 Hours", m: 240 }, { name: "Clear", m: 0 }]: MenuRow {
+                        text: t.name;
+                        clicked => {
+                            Player.sleep(t.m);
+                            Ctx.close();
+                        }
+                    }
+                }
+                // ---------------- account
+                if Ctx.kind == 4: VerticalLayout {
+                    for t in [{ name: "History", p: 6 }, { name: "Favorites", p: 5 }, { name: "Downloaded", p: 7 }, { name: "Downloading", p: 13 }]: MenuRow {
+                        text: t.name;
+                        clicked => {
+                            Nav.go(t.p);
+                            Ctx.close();
+                        }
+                    }
+                }
+                if Ctx.kind == 4: MenuLine { }
+                if Ctx.kind == 4: MenuRow {
+                    text: "Settings";
+                    clicked => {
+                        Nav.go(12);
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 4: MenuRow {
+                    text: "Log Out";
+                    danger: true;
+                    clicked => {
+                        Prefs.logout();
+                        Ctx.close();
+                    }
+                }
+            }
+        }
+    }
+}
