@@ -79,15 +79,15 @@ export component CardView inherits Rectangle {
     }
 }
 
-// Three equaliser bars marking the playing track; they bounce while playing and rest when paused.
+// A centred waveform marks the playing track in library lists.
 component PlayingBars inherits Rectangle {
     in property <color> tint: Theme.accent;
-    in property <length> bar: 3px;
+    in property <length> bar: 2px;
     property <bool> moving: Player.playing && !Player.buffering;
     // Stepping (no tweening) means about five redraws a second, keeping CPU use low.
     property <int> step;
-    width: 3 * bar + 2 * 2px;
-    height: 12px;
+    width: 6 * bar + 5 * 1px;
+    height: 16px;
     Timer {
         interval: 200ms;
         running: root.moving;
@@ -96,12 +96,12 @@ component PlayingBars inherits Rectangle {
         }
     }
 
-    for i in 3: Rectangle {
-        property <[float]> shape: i == 0 ? [0.45, 1.0, 0.6, 0.85, 0.3, 0.7] : i == 1 ? [1.0, 0.5, 0.9, 0.4, 0.8, 0.6] : [0.65, 0.8, 0.35, 1.0, 0.55, 0.9];
-        x: i * (root.bar + 2px);
+    for i in 6: Rectangle {
+        property <[float]> shape: i == 0 ? [0.35, 0.5, 0.4, 0.3, 0.45, 0.35] : i == 1 ? [0.5, 0.4, 0.6, 0.5, 0.45, 0.55] : i == 2 ? [0.65, 0.8, 0.6, 0.7, 0.8, 0.65] : i == 3 ? [1.0, 0.8, 0.9, 1.0, 0.85, 0.95] : i == 4 ? [0.8, 0.65, 0.85, 0.7, 0.8, 0.75] : [0.45, 0.55, 0.4, 0.5, 0.35, 0.45];
+        x: i * (root.bar + 1px);
         width: root.bar;
-        height: root.height * (root.moving ? self.shape[root.step] : (i == 1 ? 0.7 : 0.4));
-        y: root.height - self.height;
+        height: root.height * self.shape[root.moving ? root.step : 0];
+        y: (root.height - self.height) / 2;
         border-radius: root.bar / 2;
         background: root.tint;
     }
@@ -867,7 +867,7 @@ export component HomePage inherits Rectangle {
             }
             if Prefs.dashboard-visible.length == 0: Empty {
                 height: 180px;
-                text: "All home screen sections are hidden.\nShow them in Settings → Home Screen.";
+                text: "All home sections are hidden.\nShow them in Settings → Home.";
             }
             if Prefs.dashboard-visible.length > 0 && Lib.home-latest.length == 0 && Lib.home-random.length == 0 && Lib.playlists.length == 0: Empty {
                 height: 300px;

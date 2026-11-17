@@ -1,0 +1,39 @@
+import { Theme } from "common.slint";
+
+export component SidebarMarquee inherits Rectangle {
+    in property <string> text;
+    in property <string> restart-key;
+    in property <color> text-color: Theme.text;
+    in property <int> text-weight: 400;
+    height: 18px;
+    clip: true;
+    property <length> gap: 32px;
+    property <duration> started-at: 0ms;
+    property <duration> travel: (label.preferred-width + root.gap) / 1px * 50ms;
+    property <duration> cycle: 3000ms + root.travel;
+    property <duration> elapsed: label.preferred-width > root.width ? mod(animation-tick() - root.started-at, root.cycle) : 0ms;
+    out property <length> offset: label.preferred-width > root.width && root.elapsed > 3000ms ? (label.preferred-width + root.gap) * ((root.elapsed - 3000ms) / root.travel) : 0px;
+    init => { root.started-at = animation-tick(); }
+    changed text => { root.started-at = animation-tick(); }
+    changed restart-key => { root.started-at = animation-tick(); }
+    label := Text {
+        x: -root.offset;
+        width: max(root.width, self.preferred-width);
+        text: root.text;
+        color: root.text-color;
+        font-size: 12px;
+        font-weight: root.text-weight;
+        vertical-alignment: center;
+    }
+    if label.preferred-width > root.width: Text {
+        x: label.x + label.preferred-width + root.gap;
+        width: label.preferred-width;
+        text: root.text;
+        color: root.text-color;
+        font-size: 12px;
+        font-weight: root.text-weight;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+

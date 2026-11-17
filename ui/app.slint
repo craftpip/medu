@@ -1,6 +1,7 @@
-import { ListView, LineEdit, Switch, ComboBox, Palette } from "std-widgets.slint";
+import { ListView, LineEdit, Switch, ComboBox, Palette, ScrollView } from "std-widgets.slint";
 import { ElasticViewport, ElasticScrollView, ScrollInput } from "common.slint";
 import { MenuOverlay } from "menu.slint";
+import { SidebarMarquee } from "sidebar-marquee.slint";
 import { Theme, Fmt, Nav, Lib, Player, Prefs, Auth, Toast, Ctx, Icons, Card, TrackRow, DownloadJob, NamedId, IconButton, Pill, Bar, Art, Ico, VolumeWheel, Heading, Toggle, FadeIn } from "common.slint";
 import { TrackRowView, HomePage, GridPage, TracksPage, FavoritesPage, HistoryPage, DownloadedPage, DownloadingPage, SearchPage, SimilarPage, DetailPage, ArtistPage, Empty } from "views.slint";
 
@@ -9,25 +10,31 @@ export { DashboardSection } from "common.slint";
 
 export global WindowChrome {
     in property <bool> enabled;
+    in property <bool> linux-style;
+    in property <bool> macos;
     callback action(string);
+    callback quit();
 }
 
 component WindowControls inherits Rectangle {
-    width: 56px;
+    property <length> buttons-width: WindowChrome.linux-style ? 84px : 56px;
+    width: root.buttons-width + 40px;
     height: 28px;
     HorizontalLayout {
+        x: 0;
+        width: root.buttons-width;
         alignment: center;
-        spacing: 8px;
+        spacing: WindowChrome.linux-style ? 2px : 8px;
         for button in [
             { action: "close", color: #ff5f57, label: "×" },
             { action: "minimize", color: #febc2e, label: "−" },
             { action: "maximize", color: #28c840, label: "+" }
         ]: Rectangle {
-            width: 12px;
-            height: 12px;
-            border-radius: 6px;
-            background: button.color;
-            Text {
+            width: WindowChrome.linux-style ? 26px : 12px;
+            height: WindowChrome.linux-style ? 26px : 12px;
+            border-radius: WindowChrome.linux-style ? 13px : 6px;
+            background: WindowChrome.linux-style ? (touch.has-hover ? Theme.hover : transparent) : button.color;
+            if !WindowChrome.linux-style: Text {
                 text: button.label;
                 color: #000000a0;
                 font-size: 11px;
@@ -37,17 +44,62 @@ component WindowControls inherits Rectangle {
                 opacity: touch.has-hover ? 1 : 0;
                 animate opacity { duration: 100ms; }
             }
+            if WindowChrome.linux-style: Image {
+                width: 16px;
+                height: 16px;
+                source: button.action == "close" ? @image-url("icons/window-close.svg") : button.action == "minimize" ? @image-url("icons/window-minimize.svg") : @image-url("icons/window-maximize.svg");
+                colorize: Theme.text;
+            }
             touch := TouchArea {
                 clicked => { WindowChrome.action(button.action); }
             }
         }
     }
+    Image {
+        x: root.buttons-width + 8px;
+        y: (parent.height - self.height) / 2;
+        width: 32px;
+        height: 32px;
+        source: @image-url("icons/logo-mark.svg");
+        colorize: Theme.text;
+        image-fit: contain;
+        accessible-role: none;
+    }
+}
+
+// Linux windows have no native frame, so the shadow border doubles as resize handles.
+component ResizeGrip inherits TouchArea {
+    in property <string> direction;
+    pointer-event(event) => {
+        if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+            WindowChrome.action("resize-" + root.direction);
+        }
+    }
+}
+
+component ResizeEdges inherits Rectangle {
+    in property <length> grip;
+    property <length> corner: root.grip + 8px;
+    ResizeGrip { direction: "n"; mouse-cursor: MouseCursor.n-resize; x: root.corner; y: 0; width: root.width - 2 * root.corner; height: root.grip; }
+    ResizeGrip { direction: "s"; mouse-cursor: MouseCursor.s-resize; x: root.corner; y: root.height - root.grip; width: root.width - 2 * root.corner; height: root.grip; }
+    ResizeGrip { direction: "w"; mouse-cursor: MouseCursor.w-resize; x: 0; y: root.corner; width: root.grip; height: root.height - 2 * root.corner; }
+    ResizeGrip { direction: "e"; mouse-cursor: MouseCursor.e-resize; x: root.width - root.grip; y: root.corner; width: root.grip; height: root.height - 2 * root.corner; }
+    ResizeGrip { direction: "nw"; mouse-cursor: MouseCursor.nw-resize; x: 0; y: 0; width: root.corner; height: root.corner; }
+    ResizeGrip { direction: "ne"; mouse-cursor: MouseCursor.ne-resize; x: root.width - root.corner; y: 0; width: root.corner; height: root.corner; }
+    ResizeGrip { direction: "sw"; mouse-cursor: MouseCursor.sw-resize; x: 0; y: root.height - root.corner; width: root.corner; height: root.corner; }
+    ResizeGrip { direction: "se"; mouse-cursor: MouseCursor.se-resize; x: root.width - root.corner; y: root.height - root.corner; width: root.corner; height: root.corner; }
 }
 
 component WindowHeader inherits Rectangle {
     in property <length> controls-left: 18px;
     height: 52px;
-    TouchArea {
+    if WindowChrome.linux-style: WindowMoveArea {
+        width: parent.width;
+        height: 52px;
+    }
+    if !WindowChrome.linux-style: TouchArea {
+        width: parent.width;
+        height: 52px;
         pointer-event(event) => {
             if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
                 WindowChrome.action("drag");
@@ -107,7 +159,7 @@ component Sidebar inherits Rectangle {
     width: 196px;
     background: Theme.sidebar;
     property <bool> controls: Prefs.sidebar-controls && self.height >= 500px;
-    property <length> art-size: min(196px, self.height - 318px - (Lib.jobs.length > 0 || Nav.page == 13 ? 64px : 0px) - (controls ? 100px : 0px) - 54px);
+    property <length> art-size: min(196px, self.height - 318px - (Lib.jobs.length > 0 || Nav.page == 13 ? 64px : 0px) - (controls ? 100px : 0px) - 54px - (Player.has-track ? 44px : 0px));
     Rectangle {
         x: parent.width - 1px;
         width: 1px;
@@ -117,12 +169,19 @@ component Sidebar inherits Rectangle {
     VerticalLayout {
         padding-top: WindowChrome.enabled ? 0px : 12px;
         if WindowChrome.enabled: WindowHeader { }
-        VerticalLayout {
+        ScrollView {
+            vertical-stretch: 1;
+            min-height: 0px;
+            content-width: self.visible-width;
+            content-height: nav-list.preferred-height;
+        nav-list := VerticalLayout {
+            width: parent.visible-width;
+            alignment: start;
             padding-left: 10px;
             padding-right: 10px;
             spacing: 2px;
             NavItem {
-                text: "Home Screen";
+                text: "Home";
                 icon: Icons.home;
                 selected: Nav.page == 0;
                 clicked => {
@@ -224,9 +283,6 @@ component Sidebar inherits Rectangle {
                 }
             }
         }
-
-        Rectangle {
-            vertical-stretch: 1;
         }
 
         Rectangle {
@@ -265,6 +321,23 @@ component Sidebar inherits Rectangle {
                         height: 34px;
                     }
                 }
+            }
+        }
+
+        if root.art-size >= 72px && Player.has-track: VerticalLayout {
+            vertical-stretch: 0;
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-bottom: 8px;
+            SidebarMarquee {
+                text: Player.title;
+                restart-key: Player.track-id;
+                text-weight: 600;
+            }
+            SidebarMarquee {
+                text: Player.artist;
+                restart-key: Player.track-id;
+                text-color: Theme.text-dim;
             }
         }
 
@@ -448,13 +521,72 @@ component ToolButton inherits Rectangle {
     }
 }
 
+component SearchField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    out property <bool> has-focus: input.has-focus;
+    callback edited(string);
+    callback accepted(string);
+    callback cancelled();
+    public function focus-input() { input.focus(); }
+    height: 34px;
+    border-radius: 17px;
+    background: hover.has-hover ? Theme.raised.brighter(10%) : Theme.raised;
+    border-width: input.has-focus ? 1px : 0px;
+    border-color: Theme.accent;
+    accessible-role: text-input;
+    accessible-label: "Search";
+    accessible-value <=> input.text;
+    hover := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
+    Image {
+        x: 11px;
+        width: 15px;
+        height: 15px;
+        source: Icons.search;
+        colorize: Theme.text-faint;
+    }
+    if input.text == "": Text {
+        x: 34px;
+        width: parent.width - 44px;
+        text: "Search";
+        color: Theme.text-faint;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    input := TextInput {
+        x: 34px;
+        accessible-role: none;
+        width: parent.width - 44px;
+        height: parent.height;
+        color: Theme.text;
+        font-size: 13px;
+        single-line: true;
+        vertical-alignment: center;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.on-accent;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.cancelled();
+                return accept;
+            }
+            return reject;
+        }
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
+    }
+}
+
 component Toolbar inherits Rectangle {
     in property <bool> inspector-open;
     callback toggle-inspector();
     // Enter in the search box hands the keyboard back to the shortcuts.
     callback search-done();
+    callback search-cancelled();
     height: 52px;
-    property <[string]> titles: ["Home Screen", "Albums", "Artists", "Tracks", "Playlists", "Favorites", "History", "Downloaded", "Search", "", "", "", "Settings", "Downloading", "Similar Tracks"];
+    property <[string]> titles: ["Home", "Albums", "Artists", "Tracks", "Playlists", "Favorites", "History", "Downloaded", "Search", "", "", "", "Settings", "Downloading", "Similar Tracks"];
     property <bool> detail: Nav.page == 9 || Nav.page == 10 || Nav.page == 11;
     HorizontalLayout {
         // Positioned by hand so the toolbar never dictates the window's width.
@@ -529,7 +661,8 @@ component Toolbar inherits Rectangle {
             font-weight: 700;
             vertical-alignment: center;
             overflow: elide;
-            if WindowChrome.enabled: TouchArea {
+            if WindowChrome.enabled && WindowChrome.linux-style: WindowMoveArea { }
+            if WindowChrome.enabled && !WindowChrome.linux-style: TouchArea {
                 pointer-event(event) => {
                     if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
                         WindowChrome.action("drag");
@@ -608,10 +741,8 @@ component Toolbar inherits Rectangle {
 
         VerticalLayout {
             alignment: center;
-            search := LineEdit {
+            search := SearchField {
                 width: max(90px, min(214px, root.width - (root.detail ? 330px : 250px)));
-                height: 32px;
-                placeholder-text: "Search";
                 text <=> Nav.query;
                 edited(text) => {
                     Nav.search(text);
@@ -620,12 +751,16 @@ component Toolbar inherits Rectangle {
                     Nav.search(text);
                     root.search-done();
                 }
+                cancelled => { root.search-cancelled(); }
             }
         }
     }
 
     public function focus-search() {
-        search.focus();
+        search.focus-input();
+    }
+    public function release-search-outside(x: length, y: length) -> bool {
+        return search.has-focus && (x < search.absolute-position.x || x >= search.absolute-position.x + search.width || y < search.absolute-position.y || y >= search.absolute-position.y + search.height);
     }
 }
 
@@ -1072,7 +1207,7 @@ component SettingsPage inherits Rectangle {
         { name: "Behavior", icon: Icons.behavior },
         { name: "Downloads", icon: Icons.downloading },
         { name: "About", icon: Icons.info },
-        { name: "Home Screen", icon: Icons.home },
+        { name: "Home", icon: Icons.home },
     ];
     HorizontalLayout {
         x: 0px;
@@ -1106,7 +1241,7 @@ component SettingsPage inherits Rectangle {
                 padding-bottom: 24px;
                 spacing: 20px;
                 if root.tab == 5: Group {
-                    title: "Home Screen";
+                    title: "Home";
                     footer: "Choose which sections appear on the home screen. Use the arrows to change their order.";
                     for section[i] in Prefs.dashboard-sections: SettingRow {
                         title: section.title;
@@ -1498,7 +1633,7 @@ component LoginView inherits Rectangle {
                 HorizontalLayout {
                     alignment: center;
                     Image {
-                        source: @image-url("icons/app.svg");
+                        source: Theme.dark ? @image-url("icons/app-light.svg") : @image-url("icons/app.svg");
                         width: 60px;
                         height: 60px;
                     }
@@ -1907,7 +2042,7 @@ export component AppWindow inherits Window {
     default-font-family: app-font-family;
     default-font-weight: app-font-weight;
     title: Player.has-track ? Player.title + " — " + Player.artist : "MĒDU";
-    icon: @image-url("icons/app.svg");
+    icon: Theme.dark ? @image-url("icons/app-light.svg") : @image-url("icons/app.svg");
     preferred-width: 1180px;
     preferred-height: 760px;
     // Mini mode shrinks this same window to the compact player, so it stays where it is on screen.
@@ -1920,22 +2055,64 @@ export component AppWindow inherits Window {
     // The side panels give way when the window gets too narrow for them.
     property <bool> show-sidebar: Nav.sidebar-open && self.width >= 600px;
     property <bool> show-inspector: Player.panel != 0 && self.width - (show-sidebar ? 196px : 0px) >= 292px + 330px;
+    property <length> shadow-margin: WindowChrome.linux-style && !root.full-screen && !root.maximized ? 20px : 0px;
     init => {
         Theme.apply(Prefs.theme);
     }
     public function apply-theme() {
         Theme.apply(Prefs.theme);
     }
+    property <length> search-click-x;
+    property <length> search-click-y;
+    property <int> search-click-sequence;
+    public function release-search-on-click(x: length, y: length) {
+        root.search-click-x = x;
+        root.search-click-y = y;
+        root.search-click-sequence += 1;
+    }
+    if root.shadow-margin > 0px: Rectangle {
+        x: root.shadow-margin;
+        y: root.shadow-margin;
+        width: parent.width - 2 * root.shadow-margin;
+        height: parent.height - 2 * root.shadow-margin;
+        border-radius: 12px;
+        background: Theme.bg;
+        drop-shadow-blur: 20px;
+        drop-shadow-offset-y: 3px;
+        drop-shadow-color: #00000099;
+    }
     Rectangle {
+        x: root.shadow-margin;
+        y: root.shadow-margin;
+        width: parent.width - 2 * root.shadow-margin;
+        height: parent.height - 2 * root.shadow-margin;
         background: Theme.bg;
         border-radius: WindowChrome.enabled && !root.full-screen && !root.maximized ? 12px : 0px;
         clip: true;
+    FocusScope {
+        // Only intercepts Ctrl/Cmd+Q on its way to the focused child; it must
+        // never become the focus target itself or every other shortcut dies.
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(e) => {
+            if (e.text == "q" || e.text == "Q") && !e.modifiers.alt && !e.modifiers.shift && (WindowChrome.macos ? e.modifiers.meta && !e.modifiers.control : e.modifiers.control && !e.modifiers.meta) {
+                WindowChrome.quit();
+                return accept;
+            }
+            return reject;
+        }
     if !Auth.signed-in: LoginView {
         if WindowChrome.enabled: WindowHeader { }
     }
     if Auth.signed-in && root.mini-mode: MiniView {
     }
     if Auth.signed-in && !root.mini-mode: keys := FocusScope {
+        property <int> search-click-sequence: root.search-click-sequence;
+        changed search-click-sequence => {
+            if top.release-search-outside(root.search-click-x, root.search-click-y) {
+                self.focus();
+            }
+        }
         // Take the keyboard back when a context menu (and its search field) closes.
         property <int> menu-kind: Ctx.kind;
         changed menu-kind => {
@@ -2016,6 +2193,12 @@ export component AppWindow inherits Window {
                         }
                         search-done => {
                             keys.focus();
+                        }
+                        search-cancelled => {
+                            keys.focus();
+                            if Nav.query == "" && Nav.page == 8 {
+                                Nav.back();
+                            }
                         }
                     }
 
@@ -2109,6 +2292,12 @@ export component AppWindow inherits Window {
         main-window: !root.mini-mode;
     }
     }
+    }
+    if root.shadow-margin > 0px: ResizeEdges {
+        width: parent.width;
+        height: parent.height;
+        grip: root.shadow-margin + 4px;
+    }
 }
 
 // Stand-alone player window: artwork, progress and the queue.
@@ -2120,7 +2309,7 @@ export component MiniWindow inherits Window {
     default-font-weight: app-font-weight;
     in property <int> theme;
     title: Player.has-track ? Player.title : "MĒDU";
-    icon: @image-url("icons/app.svg");
+    icon: Theme.dark ? @image-url("icons/app-light.svg") : @image-url("icons/app.svg");
     always-on-top: true;
     preferred-width: 360px;
     preferred-height: 600px;
@@ -2128,19 +2317,53 @@ export component MiniWindow inherits Window {
     min-height: 190px;
     background: WindowChrome.enabled ? transparent : Theme.panel;
     default-font-size: 13px;
+    property <length> shadow-margin: WindowChrome.linux-style && !root.full-screen && !root.maximized ? 20px : 0px;
     public function apply-theme() {
         Theme.apply(root.theme);
     }
+    if root.shadow-margin > 0px: Rectangle {
+        x: root.shadow-margin;
+        y: root.shadow-margin;
+        width: parent.width - 2 * root.shadow-margin;
+        height: parent.height - 2 * root.shadow-margin;
+        border-radius: 12px;
+        background: Theme.panel;
+        drop-shadow-blur: 20px;
+        drop-shadow-offset-y: 3px;
+        drop-shadow-color: #00000099;
+    }
     Rectangle {
+        x: root.shadow-margin;
+        y: root.shadow-margin;
+        width: parent.width - 2 * root.shadow-margin;
+        height: parent.height - 2 * root.shadow-margin;
         background: Theme.panel;
         border-radius: WindowChrome.enabled && !root.full-screen && !root.maximized ? 12px : 0px;
         clip: true;
+    FocusScope {
+        // Only intercepts Ctrl/Cmd+Q on its way to the focused child; it must
+        // never become the focus target itself or every other shortcut dies.
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(e) => {
+            if (e.text == "q" || e.text == "Q") && !e.modifiers.alt && !e.modifiers.shift && (WindowChrome.macos ? e.modifiers.meta && !e.modifiers.control : e.modifiers.control && !e.modifiers.meta) {
+                WindowChrome.quit();
+                return accept;
+            }
+            return reject;
+        }
     MiniView {
     }
 
     MenuOverlay {
         main-window: false;
     }
+    }
+    }
+    if root.shadow-margin > 0px: ResizeEdges {
+        width: parent.width;
+        height: parent.height;
+        grip: root.shadow-margin + 4px;
     }
 }
 
@@ -2154,7 +2377,7 @@ export component Tray inherits SystemTrayIcon {
     callback previous();
     callback favorite();
     callback quit();
-    icon: @image-url("icons/app.svg");
+    icon: Theme.dark ? @image-url("icons/app-light.svg") : @image-url("icons/app.svg");
     tooltip: now-playing == "" ? "MĒDU" : now-playing;
     title: "MĒDU";
     clicked => {

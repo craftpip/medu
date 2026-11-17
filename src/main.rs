@@ -7,6 +7,8 @@ mod config;
 mod downloads;
 mod jellyfin;
 mod playback;
+#[cfg(target_os = "linux")]
+mod single_instance;
 
 slint::include_modules!();
 
@@ -27,12 +29,24 @@ const EQ_PRESETS: [[f32; 10]; 5] = [
 ];
 
 fn main() -> Result<(), slint::PlatformError> {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_os = "linux")]
+    let instance = match single_instance::start() {
+        Ok(Some(instance)) => Some(instance),
+        Ok(None) => return Ok(()),
+        // Without a session bus, run anyway rather than refusing to start.
+        Err(error) => {
+            eprintln!("Cannot coordinate MĒDU instances: {error}");
+            None
+        }
+    };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         slint::BackendSelector::new()
             .backend_name("winit".into())
             .select()?;
     }
+    #[cfg(target_os = "linux")]
+    slint::set_xdg_app_id("cadenza")?;
 
     let paths = config::Paths::new();
     let cfg = config::Config::load(&paths);
@@ -46,8 +60,18 @@ fn main() -> Result<(), slint::PlatformError> {
         mini.set_app_font_family(".AppleSystemUIFont".into());
         ui.set_app_font_weight(500);
         mini.set_app_font_weight(500);
+        ui.global::<WindowChrome>().set_macos(true);
+        mini.global::<WindowChrome>().set_macos(true);
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
         ui.global::<WindowChrome>().set_enabled(true);
         mini.global::<WindowChrome>().set_enabled(true);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        ui.global::<WindowChrome>().set_linux_style(true);
+        mini.global::<WindowChrome>().set_linux_style(true);
     }
     let engine = audio::Engine::new(playback::forward_engine_event);
     engine.set_volume(cfg.volume);
@@ -81,6 +105,10 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     app.ui.show()?;
+    #[cfg(target_os = "linux")]
+    if let Some(instance) = &instance {
+        instance.ready();
+    }
     if let Ok(script) = std::env::var("CADENZA_SCRIPT") {
         run_script(&app, script);
     }
@@ -644,7 +672,52 @@ fn settings_changed(app: &Rc<App>) {
 }
 
 fn wire_windows(app: &Rc<App>) {
-    #[cfg(target_os = "macos")]
+    app.ui.global::<WindowChrome>().on_quit(|| with_app(|app| app.quit()));
+    app.mini.global::<WindowChrome>().on_quit(|| with_app(|app| app.quit()));
+    #[cfg(target_os = "linux")]
+    {
+        use slint::winit_030::{winit::{event::{ElementState, MouseButton, WindowEvent}, keyboard::{Key, NamedKey}}, EventResult, WinitWindowAccessor};
+        let weak = app.ui.as_weak();
+        let mut cursor = None;
+        app.ui.window().on_winit_window_event(move |window, event| {
+            match event {
+                WindowEvent::CursorMoved { position, .. } => cursor = Some(*position),
+                WindowEvent::CursorLeft { .. } => cursor = None,
+                WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat => {
+                    let direction = match event.logical_key {
+                        Key::Named(NamedKey::BrowserBack) => Some(false),
+                        Key::Named(NamedKey::BrowserForward) => Some(true),
+                        _ => None,
+                    };
+                    if let (Some(forward), Some(ui)) = (direction, weak.upgrade()) {
+                        let nav = ui.global::<Nav>();
+                        if forward { nav.invoke_forward(); } else { nav.invoke_back(); }
+                        return EventResult::PreventDefault;
+                    }
+                }
+                WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Back | MouseButton::Forward, .. } => {
+                    if let Some(ui) = weak.upgrade() {
+                        let nav = ui.global::<Nav>();
+                        if matches!(event, WindowEvent::MouseInput { button: MouseButton::Forward, .. }) {
+                            nav.invoke_forward();
+                        } else {
+                            nav.invoke_back();
+                        }
+                        return EventResult::PreventDefault;
+                    }
+                }
+                WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                    if let (Some(position), Some(ui)) = (cursor, weak.upgrade()) {
+                        let scale = window.scale_factor() as f64;
+                        ui.invoke_release_search_on_click((position.x / scale) as f32, (position.y / scale) as f32);
+                    }
+                }
+                _ => {}
+            }
+            EventResult::Propagate
+        });
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         app.ui.global::<WindowChrome>().on_action(|action| {
             with_app(|app| handle_window_action(app, false, action.as_str()));
@@ -652,6 +725,9 @@ fn wire_windows(app: &Rc<App>) {
         app.mini.global::<WindowChrome>().on_action(|action| {
             with_app(|app| handle_window_action(app, true, action.as_str()));
         });
+    }
+    #[cfg(target_os = "macos")]
+    {
         app.ui.global::<ScrollInput>().set_native(true);
         app.mini.global::<ScrollInput>().set_native(true);
         let weak = app.ui.as_weak();
@@ -746,7 +822,7 @@ fn observe_native_scroll(
     });
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn handle_window_action(app: &App, mini: bool, action: &str) {
     use slint::winit_030::WinitWindowAccessor;
 
@@ -763,8 +839,31 @@ fn handle_window_action(app: &App, mini: bool, action: &str) {
         "drag" => { let _ = window.drag_window(); }
         "minimize" => window.set_minimized(true),
         "maximize" => window.set_maximized(!window.is_maximized()),
-        _ => {}
+        resize => {
+            use slint::winit_030::winit::window::ResizeDirection::*;
+            let direction = match resize.strip_prefix("resize-") {
+                Some("n") => North, Some("s") => South, Some("e") => East, Some("w") => West,
+                Some("ne") => NorthEast, Some("nw") => NorthWest, Some("se") => SouthEast, Some("sw") => SouthWest,
+                _ => return,
+            };
+            let _ = window.drag_resize_window(direction);
+        }
     });
+    if action.starts_with("resize-") {
+        // The compositor now owns the pointer, so Slint never sees the button
+        // release and the grip would keep the mouse grab: every later click
+        // would start another resize. End the press ourselves once this event
+        // has finished dispatching.
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            with_app(|app| {
+                use slint::platform::{PointerEventButton, WindowEvent};
+                let window = if mini { app.mini.window() } else { app.ui.window() };
+                let position = slint::LogicalPosition::new(0., 0.);
+                window.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+                window.dispatch_event(WindowEvent::PointerExited);
+            });
+        });
+    }
 }
 
 fn setup_media_controls(app: &Rc<App>) {

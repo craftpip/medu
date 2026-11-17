@@ -771,6 +771,9 @@ dependencies = [
  "tokio",
  "urlencoding",
  "uuid",
+ "wayland-client",
+ "wayland-protocols",
+ "zbus 5.19.0",
 ]
 
 [[package]]
