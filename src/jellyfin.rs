@@ -4,7 +4,7 @@ use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 
-pub const CLIENT_NAME: &str = "Cadenza";
+pub const CLIENT_NAME: &str = "MĒDU";
 pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn nd<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
@@ -37,6 +37,7 @@ pub struct UserData {
     pub is_favorite: bool,
     #[serde(deserialize_with = "nd")]
     pub play_count: i64,
+    pub last_played_date: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -76,6 +77,9 @@ pub struct Item {
     #[serde(deserialize_with = "nd")]
     pub genres: Vec<String>,
     pub container: Option<String>,
+    pub date_created: Option<String>,
+    pub date_last_media_added: Option<String>,
+    pub etag: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -384,7 +388,7 @@ impl Client {
 
     pub async fn playlists(&self) -> Result<Vec<Item>> {
         let r = self
-            .items(&[("includeItemTypes", "Playlist"), ("sortBy", "SortName"), ("fields", ITEM_FIELDS)])
+            .items(&[("includeItemTypes", "Playlist"), ("sortBy", "SortName"), ("fields", "ChildCount,Genres,DateCreated,DateLastMediaAdded,Etag")])
             .await?;
         // Only audio playlists (or empty ones) belong in a music player.
         Ok(r.items)

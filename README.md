@@ -1,4 +1,4 @@
-# Cadenza
+# MĒDU
 
 A native Jellyfin music player for Linux and Windows, written in Rust with a
 [Slint](https://slint.dev) interface. No web view, no Electron.
@@ -27,7 +27,7 @@ Linux needs a Rust toolchain plus the ALSA, fontconfig and Wayland/X11 developme
 
     cargo run --release            # run
     scripts/install-linux.sh       # install for the current user
-    scripts/build-windows.sh       # cross-compile dist/Cadenza.exe
+    scripts/build-windows.sh       # cross-compile dist/MĒDU.exe
 
 ## Shortcuts
 

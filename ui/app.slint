@@ -1,9 +1,64 @@
-import { ListView, ScrollView, LineEdit, Switch, ComboBox, Palette } from "std-widgets.slint";
+import { ListView, LineEdit, Switch, ComboBox, Palette } from "std-widgets.slint";
+import { ElasticViewport, ElasticScrollView, ScrollInput } from "common.slint";
 import { MenuOverlay } from "menu.slint";
 import { Theme, Fmt, Nav, Lib, Player, Prefs, Auth, Toast, Ctx, Icons, Card, TrackRow, DownloadJob, NamedId, IconButton, Pill, Bar, Art, Ico, VolumeWheel, Heading, Toggle, FadeIn } from "common.slint";
 import { TrackRowView, HomePage, GridPage, TracksPage, FavoritesPage, HistoryPage, DownloadedPage, DownloadingPage, SearchPage, SimilarPage, DetailPage, ArtistPage, Empty } from "views.slint";
 
-export { Theme, Nav, Lib, Player, Prefs, Auth, Toast, Ctx, Card, TrackRow, DownloadJob, NamedId }
+export { Theme, Nav, Lib, Player, Prefs, Auth, Toast, Ctx, Card, TrackRow, DownloadJob, NamedId, ScrollInput }
+export { DashboardSection } from "common.slint";
+
+export global WindowChrome {
+    in property <bool> enabled;
+    callback action(string);
+}
+
+component WindowControls inherits Rectangle {
+    width: 56px;
+    height: 28px;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        for button in [
+            { action: "close", color: #ff5f57, label: "×" },
+            { action: "minimize", color: #febc2e, label: "−" },
+            { action: "maximize", color: #28c840, label: "+" }
+        ]: Rectangle {
+            width: 12px;
+            height: 12px;
+            border-radius: 6px;
+            background: button.color;
+            Text {
+                text: button.label;
+                color: #000000a0;
+                font-size: 11px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                opacity: touch.has-hover ? 1 : 0;
+                animate opacity { duration: 100ms; }
+            }
+            touch := TouchArea {
+                clicked => { WindowChrome.action(button.action); }
+            }
+        }
+    }
+}
+
+component WindowHeader inherits Rectangle {
+    in property <length> controls-left: 18px;
+    height: 52px;
+    TouchArea {
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                WindowChrome.action("drag");
+            }
+        }
+    }
+    WindowControls {
+        x: root.controls-left;
+        y: (parent.height - self.height) / 2;
+    }
+}
 
 component NavItem inherits Rectangle {
     in property <string> text;
@@ -52,7 +107,7 @@ component Sidebar inherits Rectangle {
     width: 196px;
     background: Theme.sidebar;
     property <bool> controls: Prefs.sidebar-controls && self.height >= 500px;
-    property <length> art-size: min(196px, self.height - 318px - (Lib.jobs.length > 0 || Nav.page == 13 ? 64px : 0px) - (controls ? 100px : 0px) - 88px);
+    property <length> art-size: min(196px, self.height - 318px - (Lib.jobs.length > 0 || Nav.page == 13 ? 64px : 0px) - (controls ? 100px : 0px) - 54px);
     Rectangle {
         x: parent.width - 1px;
         width: 1px;
@@ -60,13 +115,14 @@ component Sidebar inherits Rectangle {
     }
 
     VerticalLayout {
-        padding-top: 12px;
+        padding-top: WindowChrome.enabled ? 0px : 12px;
+        if WindowChrome.enabled: WindowHeader { }
         VerticalLayout {
             padding-left: 10px;
             padding-right: 10px;
             spacing: 2px;
             NavItem {
-                text: "Home";
+                text: "Home Screen";
                 icon: Icons.home;
                 selected: Nav.page == 0;
                 clicked => {
@@ -309,42 +365,6 @@ component Sidebar inherits Rectangle {
             background: Theme.border;
         }
 
-        HorizontalLayout {
-            height: 34px;
-            padding-left: 14px;
-            padding-right: 10px;
-            spacing: 8px;
-            Ico {
-                source: Icons.offline;
-                tint: Theme.text-dim;
-                size: 13px;
-            }
-
-            Text {
-                horizontal-stretch: 1;
-                text: "Force Offline";
-                color: Theme.text-dim;
-                font-size: 11px;
-                font-weight: 700;
-                vertical-alignment: center;
-            }
-
-            VerticalLayout {
-                alignment: center;
-                Toggle {
-                    checked <=> Prefs.offline;
-                    toggled => {
-                        Prefs.changed();
-                    }
-                }
-            }
-        }
-
-        Rectangle {
-            height: 1px;
-            background: Theme.border;
-        }
-
         account := Rectangle {
             height: 48px;
             Rectangle {
@@ -353,7 +373,7 @@ component Sidebar inherits Rectangle {
 
             acc := TouchArea {
                 clicked => {
-                    Ctx.show(4, account.absolute-position.x + 10px, account.absolute-position.y - 190px);
+                    Ctx.show(4, account.absolute-position.x + 10px, account.absolute-position.y - 232px);
                 }
             }
 
@@ -434,15 +454,19 @@ component Toolbar inherits Rectangle {
     // Enter in the search box hands the keyboard back to the shortcuts.
     callback search-done();
     height: 52px;
-    property <[string]> titles: ["Home", "Albums", "Artists", "Tracks", "Playlists", "Favorites", "History", "Downloaded", "Search", "", "", "", "Settings", "Downloading", "Similar Tracks"];
+    property <[string]> titles: ["Home Screen", "Albums", "Artists", "Tracks", "Playlists", "Favorites", "History", "Downloaded", "Search", "", "", "", "Settings", "Downloading", "Similar Tracks"];
     property <bool> detail: Nav.page == 9 || Nav.page == 10 || Nav.page == 11;
     HorizontalLayout {
         // Positioned by hand so the toolbar never dictates the window's width.
         x: 0px;
         width: root.width;
-        padding-left: 12px;
+        padding-left: WindowChrome.enabled && !Nav.sidebar-open ? 18px : 12px;
         padding-right: 12px;
         spacing: 10px;
+        if WindowChrome.enabled && !Nav.sidebar-open: VerticalLayout {
+            alignment: center;
+            WindowControls { }
+        }
         VerticalLayout {
             alignment: center;
             ToolButton {
@@ -505,6 +529,23 @@ component Toolbar inherits Rectangle {
             font-weight: 700;
             vertical-alignment: center;
             overflow: elide;
+            if WindowChrome.enabled: TouchArea {
+                pointer-event(event) => {
+                    if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                        WindowChrome.action("drag");
+                    }
+                }
+            }
+        }
+
+        if Nav.page == 11: VerticalLayout {
+            alignment: center;
+            Pill {
+                height: 34px;
+                text: Lib.playlist-sort-desc ? "Desc" : "Asc";
+                icon: Lib.playlist-sort-desc ? Icons.sort-desc : Icons.sort-asc;
+                clicked => { Lib.toggle-playlist-order(); }
+            }
         }
 
         if root.detail: VerticalLayout {
@@ -681,10 +722,14 @@ component QueueList inherits Rectangle {
         if root.rows.length > 0: Rectangle {
             vertical-stretch: 1;
             clip: true;
-            ListView {
+            ElasticViewport {
                 y: root.offset;
                 height: parent.height;
                 opacity: root.glide;
+                content-y: queue-scroll.content-y;
+                content-height: queue-scroll.content-height;
+                viewport-height: queue-scroll.visible-height;
+              queue-scroll := ListView {
                 for t[i] in root.rows: HorizontalLayout {
                     padding-left: 14px;
                     padding-right: 14px;
@@ -696,6 +741,7 @@ component QueueList inherits Rectangle {
                         opacity: Player.show-history ? 0.75 : 1;
                     }
                 }
+              }
             }
         }
     }
@@ -1026,6 +1072,7 @@ component SettingsPage inherits Rectangle {
         { name: "Behavior", icon: Icons.behavior },
         { name: "Downloads", icon: Icons.downloading },
         { name: "About", icon: Icons.info },
+        { name: "Home Screen", icon: Icons.home },
     ];
     HorizontalLayout {
         x: 0px;
@@ -1045,7 +1092,7 @@ component SettingsPage inherits Rectangle {
             }
         }
 
-        sv := ScrollView {
+        sv := ElasticScrollView {
             min-width: 0px;
             horizontal-stretch: 1;
             content-width: self.visible-width;
@@ -1058,9 +1105,38 @@ component SettingsPage inherits Rectangle {
                 padding-top: 10px;
                 padding-bottom: 24px;
                 spacing: 20px;
+                if root.tab == 5: Group {
+                    title: "Home Screen";
+                    footer: "Choose which sections appear on the home screen. Use the arrows to change their order.";
+                    for section[i] in Prefs.dashboard-sections: SettingRow {
+                        title: section.title;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ToolButton {
+                                icon: Icons.sort-asc;
+                                enabled: i > 0;
+                                clicked => { Prefs.dashboard-move(i, -1); }
+                            }
+                            ToolButton {
+                                icon: Icons.sort-desc;
+                                enabled: i < Prefs.dashboard-sections.length - 1;
+                                clicked => { Prefs.dashboard-move(i, 1); }
+                            }
+                            Switch {
+                                checked: section.shown;
+                                toggled => { Prefs.dashboard-toggle(i); }
+                            }
+                        }
+                    }
+                    Pill {
+                        text: "Reset home screen";
+                        has-icon: false;
+                        clicked => { Prefs.dashboard-reset(); }
+                    }
+                }
                 if root.tab == 0: Group {
                     title: "Library";
-                    footer: "Choose which Jellyfin music library Cadenza shows. All Libraries combines every library on the server. Playlists are always shown.";
+                    footer: "Choose which Jellyfin music library MĒDU shows. All Libraries combines every library on the server. Playlists are always shown.";
                     SettingRow {
                         title: "Music Library";
                         ComboBox {
@@ -1286,7 +1362,7 @@ component SettingsPage inherits Rectangle {
                     }
                 }
                 if root.tab == 4: Group {
-                    title: "Cadenza";
+                    title: "MĒDU";
                     footer: "Playback (as on YouTube): Space or K play/pause · J / L back / forward 10 s · ← / → 5 s · ↑ / ↓ volume · M mute · 0–9 jump to 0–90 % · Home restart · End or Shift+N next · Shift+P previous · F full screen · I player window · / search.\nApp: Ctrl+F search · Ctrl+R refresh · Ctrl+Shift+S queue · Ctrl+Shift+O force offline · Ctrl+[ and Ctrl+] back/forward · Ctrl+P player window.";
                     SettingRow {
                         title: "Version";
@@ -1431,7 +1507,7 @@ component LoginView inherits Rectangle {
                 VerticalLayout {
                     spacing: 5px;
                     Text {
-                        text: "Welcome to Cadenza";
+                        text: "Welcome to MĒDU";
                         color: Theme.text;
                         font-size: 20px;
                         font-weight: 800;
@@ -1598,7 +1674,11 @@ component MiniView inherits Rectangle {
         }
         VerticalLayout {
             padding: 14px;
+            padding-top: WindowChrome.enabled ? 0px : 14px;
             spacing: 10px;
+            if WindowChrome.enabled: WindowHeader {
+                controls-left: 4px;
+            }
             HorizontalLayout {
                 height: 100px;
                 spacing: 14px;
@@ -1821,7 +1901,12 @@ QueueMenuButton {
 }
 
 export component AppWindow inherits Window {
-    title: Player.has-track ? Player.title + " — " + Player.artist : "Cadenza";
+    in property <string> app-font-family;
+    in property <int> app-font-weight: 400;
+    no-frame: WindowChrome.enabled;
+    default-font-family: app-font-family;
+    default-font-weight: app-font-weight;
+    title: Player.has-track ? Player.title + " — " + Player.artist : "MĒDU";
     icon: @image-url("icons/app.svg");
     preferred-width: 1180px;
     preferred-height: 760px;
@@ -1830,7 +1915,7 @@ export component AppWindow inherits Window {
     // Never narrower than the sidebar needs, so it cannot be squeezed out of view.
     min-width: mini-mode ? 280px : 600px;
     min-height: mini-mode ? 190px : 420px;
-    background: Theme.bg;
+    background: WindowChrome.enabled ? transparent : Theme.bg;
     default-font-size: 13px;
     // The side panels give way when the window gets too narrow for them.
     property <bool> show-sidebar: Nav.sidebar-open && self.width >= 600px;
@@ -1841,8 +1926,15 @@ export component AppWindow inherits Window {
     public function apply-theme() {
         Theme.apply(Prefs.theme);
     }
-    if !Auth.signed-in: LoginView { }
-    if Auth.signed-in && root.mini-mode: MiniView { }
+    Rectangle {
+        background: Theme.bg;
+        border-radius: WindowChrome.enabled && !root.full-screen && !root.maximized ? 12px : 0px;
+        clip: true;
+    if !Auth.signed-in: LoginView {
+        if WindowChrome.enabled: WindowHeader { }
+    }
+    if Auth.signed-in && root.mini-mode: MiniView {
+    }
     if Auth.signed-in && !root.mini-mode: keys := FocusScope {
         // Take the keyboard back when a context menu (and its search field) closes.
         property <int> menu-kind: Ctx.kind;
@@ -1933,7 +2025,7 @@ export component AppWindow inherits Window {
                         property <bool> local: Nav.page == 7 || Nav.page == 12 || Nav.page == 13;
                         if Prefs.offline && !self.local: Empty {
                             icon: Icons.offline;
-                            text: "Force Offline is on.\nOpen Downloaded to play your saved music, or switch it off in the sidebar.";
+                            text: "Force Offline is on.\nOpen Downloaded to play your saved music, or switch it off in your account menu.";
                         }
                         if !Prefs.offline && Nav.page == 0: FadeIn {
                             HomePage { }
@@ -2016,27 +2108,39 @@ export component AppWindow inherits Window {
     MenuOverlay {
         main-window: !root.mini-mode;
     }
+    }
 }
 
 // Stand-alone player window: artwork, progress and the queue.
 export component MiniWindow inherits Window {
+    in property <string> app-font-family;
+    in property <int> app-font-weight: 400;
+    no-frame: WindowChrome.enabled;
+    default-font-family: app-font-family;
+    default-font-weight: app-font-weight;
     in property <int> theme;
-    title: Player.has-track ? Player.title : "Cadenza";
+    title: Player.has-track ? Player.title : "MĒDU";
     icon: @image-url("icons/app.svg");
     always-on-top: true;
     preferred-width: 360px;
     preferred-height: 600px;
     min-width: 280px;
     min-height: 190px;
-    background: Theme.panel;
+    background: WindowChrome.enabled ? transparent : Theme.panel;
     default-font-size: 13px;
     public function apply-theme() {
         Theme.apply(root.theme);
     }
-    MiniView { }
+    Rectangle {
+        background: Theme.panel;
+        border-radius: WindowChrome.enabled && !root.full-screen && !root.maximized ? 12px : 0px;
+        clip: true;
+    MiniView {
+    }
 
     MenuOverlay {
         main-window: false;
+    }
     }
 }
 
@@ -2051,8 +2155,8 @@ export component Tray inherits SystemTrayIcon {
     callback favorite();
     callback quit();
     icon: @image-url("icons/app.svg");
-    tooltip: now-playing == "" ? "Cadenza" : now-playing;
-    title: "Cadenza";
+    tooltip: now-playing == "" ? "MĒDU" : now-playing;
+    title: "MĒDU";
     clicked => {
         root.show-window();
     }

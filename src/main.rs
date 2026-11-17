@@ -27,12 +27,28 @@ const EQ_PRESETS: [[f32; 10]; 5] = [
 ];
 
 fn main() -> Result<(), slint::PlatformError> {
+    #[cfg(target_os = "macos")]
+    {
+        slint::BackendSelector::new()
+            .backend_name("winit".into())
+            .select()?;
+    }
+
     let paths = config::Paths::new();
     let cfg = config::Config::load(&paths);
     config::trim_stream_cache(&paths, 600 * 1024 * 1024);
 
     let ui = AppWindow::new()?;
     let mini = MiniWindow::new()?;
+    #[cfg(target_os = "macos")]
+    {
+        ui.set_app_font_family(".AppleSystemUIFont".into());
+        mini.set_app_font_family(".AppleSystemUIFont".into());
+        ui.set_app_font_weight(500);
+        mini.set_app_font_weight(500);
+        ui.global::<WindowChrome>().set_enabled(true);
+        mini.global::<WindowChrome>().set_enabled(true);
+    }
     let engine = audio::Engine::new(playback::forward_engine_event);
     engine.set_volume(cfg.volume);
     engine.set_eq(cfg.eq.clone());
@@ -103,6 +119,8 @@ fn apply_settings_to_ui(app: &Rc<App>) {
         auth.set_server(s.server.as_str().into());
         auth.set_user(s.user_name.as_str().into());
     }
+    drop(cfg);
+    app.sync_dashboard();
 }
 
 /// Everything that happens once we hold a valid session.
@@ -186,17 +204,23 @@ async fn card_tracks(app: &Rc<App>, card: &Card) -> Option<Vec<Track>> {
     let c = app.online()?;
     let id = card.id.to_string();
     let kind = card.kind;
-    app.fetch(async move {
+    let playlist_id = id.clone();
+    let mut tracks = app.fetch(async move {
         match kind {
             1 => c.artist_all_tracks(&id).await,
             2 => c.playlist_tracks(&id).await,
             _ => c.album_tracks(&id).await,
         }
     })
-    .await
+    .await?;
+    if kind == 2 {
+        app.sort_playlist_tracks(&playlist_id, &mut tracks);
+    }
+    Some(tracks)
 }
 
 fn wire_library(lib: Lib) {
+    lib.on_toggle_playlist_order(|| with_app(|app| app.toggle_playlist_order()));
     lib.on_need_image(|id| with_app(|app| app.need_image(id.to_string())));
     lib.on_matches(|name, query| name.to_lowercase().contains(&query.trim().to_lowercase()));
 
@@ -209,6 +233,11 @@ fn wire_library(lib: Lib) {
                 return;
             }
             let tracks = app.lists.borrow().get(list as usize).cloned().unwrap_or_default();
+            if list == app::L_DETAIL && !tracks.is_empty() {
+                if let Route::Playlist(id) = app.route() {
+                    app.record_playlist_activity(&id, true);
+                }
+            }
             app.play_tracks(tracks, index.max(0) as usize, false);
         })
     });
@@ -250,6 +279,26 @@ fn wire_library(lib: Lib) {
                     let name = format!("{} mix", track.title);
                     create_playlist(app, name, vec![track.id]);
                 }
+                "delete" => {
+                    let Some(c) = app.online() else { return };
+                    let id = track.id.clone();
+                    app.task(|app| async move {
+                        let deleted_id = id.clone();
+                        if app.fetch(async move { c.delete_item(&id).await }).await.is_some() {
+                            // Remove queued copies through the normal queue action so the
+                            // playing index and saved queue remain consistent.
+                            let positions: Vec<usize> = app.q.borrow().tracks.iter().enumerate()
+                                .filter_map(|(index, track)| (track.id == deleted_id).then_some(index))
+                                .collect();
+                            for index in positions.into_iter().rev() {
+                                app.queue_action(index, "q-remove");
+                            }
+                            app.loaded.borrow_mut().clear();
+                            app.refresh();
+                            app.toast("Deleted from Jellyfin");
+                        }
+                    });
+                }
                 "remove-from-playlist" => {
                     let Route::Playlist(pid) = app.route() else { return };
                     let Some(entry) = track.playlist_item_id else { return };
@@ -257,6 +306,7 @@ fn wire_library(lib: Lib) {
                     app.task(|app| async move {
                         let pid2 = pid.clone();
                         if app.fetch(async move { c.remove_from_playlist(&pid2, &[entry]).await }).await.is_some() {
+                            app.record_playlist_activity(&pid, false);
                             app.toast("Removed from playlist");
                             app.load_detail(pid, true);
                         }
@@ -266,7 +316,9 @@ fn wire_library(lib: Lib) {
                     let pid = a["playlist:".len()..].to_string();
                     let Some(c) = app.online() else { return };
                     app.task(|app| async move {
+                        let playlist_id = pid.clone();
                         if app.fetch(async move { c.add_to_playlist(&pid, &[track.id]).await }).await.is_some() {
+                            app.record_playlist_activity(&playlist_id, false);
                             app.toast("Added to playlist");
                             app.load_playlists();
                         }
@@ -312,6 +364,9 @@ fn wire_library(lib: Lib) {
                 _ => {
                     app.task(|app| async move {
                         let Some(tracks) = card_tracks(&app, &card).await else { return };
+                        if card.kind == 2 && !tracks.is_empty() && matches!(action.as_str(), "play" | "shuffle") {
+                            app.record_playlist_activity(card.id.as_str(), true);
+                        }
                         match action.as_str() {
                             "play" => app.play_tracks(tracks, 0, false),
                             "shuffle" => app.play_tracks(tracks, 0, true),
@@ -340,6 +395,11 @@ fn wire_library(lib: Lib) {
     lib.on_play_all(|list, shuffle| {
         with_app(|app| {
             let tracks = app.lists.borrow().get(list as usize).cloned().unwrap_or_default();
+            if list == app::L_DETAIL && !tracks.is_empty() {
+                if let Route::Playlist(id) = app.route() {
+                    app.record_playlist_activity(&id, true);
+                }
+            }
             app.play_tracks(tracks, 0, shuffle);
         })
     });
@@ -351,7 +411,8 @@ fn create_playlist(app: &Rc<App>, name: String, ids: Vec<String>) {
     let Some(c) = app.online() else { return };
     app.task(|app| async move {
         let n = name.clone();
-        if app.fetch(async move { c.create_playlist(&n, &ids).await }).await.is_some() {
+        if let Some(id) = app.fetch(async move { c.create_playlist(&n, &ids).await }).await {
+            app.record_playlist_activity(&id, false);
             app.toast(format!("Created playlist “{name}”"));
             app.load_playlists();
         }
@@ -418,6 +479,14 @@ fn toggle_current_favorite(app: &Rc<App>) {
 }
 
 fn wire_settings(app: &Rc<App>) {
+    let dashboard = app.ui.global::<Prefs>();
+    dashboard.on_dashboard_toggle(|index| with_app(|app| app.change_dashboard(index, None)));
+    dashboard.on_dashboard_move(|index, direction| with_app(|app| app.change_dashboard(index, Some(direction))));
+    dashboard.on_dashboard_reset(|| with_app(|app| {
+        app.cfg.borrow_mut().dashboard_sections = config::default_dashboard();
+        app.sync_dashboard();
+        app.save();
+    }));
     let prefs = app.ui.global::<Prefs>();
     prefs.on_changed(|| with_app(settings_changed));
     prefs.on_set_band(|i, v| {
@@ -575,6 +644,29 @@ fn settings_changed(app: &Rc<App>) {
 }
 
 fn wire_windows(app: &Rc<App>) {
+    #[cfg(target_os = "macos")]
+    {
+        app.ui.global::<WindowChrome>().on_action(|action| {
+            with_app(|app| handle_window_action(app, false, action.as_str()));
+        });
+        app.mini.global::<WindowChrome>().on_action(|action| {
+            with_app(|app| handle_window_action(app, true, action.as_str()));
+        });
+        app.ui.global::<ScrollInput>().set_native(true);
+        app.mini.global::<ScrollInput>().set_native(true);
+        let weak = app.ui.as_weak();
+        observe_native_scroll(app.ui.window(), move |x, y, delta, released| {
+            if let Some(ui) = weak.upgrade() {
+                publish_scroll(ui.global::<ScrollInput>(), x, y, delta, released);
+            }
+        });
+        let weak = app.mini.as_weak();
+        observe_native_scroll(app.mini.window(), move |x, y, delta, released| {
+            if let Some(ui) = weak.upgrade() {
+                publish_scroll(ui.global::<ScrollInput>(), x, y, delta, released);
+            }
+        });
+    }
     app.ui.window().on_close_requested(|| {
         let mut keep = false;
         with_app(|app| {
@@ -602,6 +694,79 @@ fn wire_windows(app: &Rc<App>) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn publish_scroll(input: ScrollInput, x: f32, y: f32, delta: f32, released: bool) {
+    input.set_pointer_x(x);
+    input.set_pointer_y(y);
+    input.set_delta_y(delta);
+    input.set_released(released);
+    input.set_sequence(input.get_sequence().wrapping_add(1));
+}
+
+#[cfg(target_os = "macos")]
+fn observe_native_scroll(
+    window: &slint::Window,
+    mut publish: impl FnMut(f32, f32, f32, bool) + 'static,
+) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSEventPhase};
+    use slint::winit_030::{
+        winit::event::{MouseScrollDelta, TouchPhase, WindowEvent},
+        EventResult, WinitWindowAccessor,
+    };
+
+    let mut cursor = None;
+    window.on_winit_window_event(move |window, event| {
+        match event {
+            WindowEvent::CursorMoved { position, .. } => cursor = Some(*position),
+            WindowEvent::CursorLeft { .. } => cursor = None,
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                if let Some(cursor) = cursor {
+                    let scale = window.scale_factor() as f64;
+                    let delta_y = match delta {
+                        MouseScrollDelta::PixelDelta(position) => (position.y / scale) as f32,
+                        MouseScrollDelta::LineDelta(_, y) => y * 40.0,
+                    };
+                    // AppKit delivers momentum after finger-up as more wheel events.
+                    // It must keep normal scrolling, but must not pull an edge open again.
+                    let momentum = MainThreadMarker::new()
+                        .and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent())
+                        .is_some_and(|event| event.momentumPhase() != NSEventPhase::None);
+                    publish(
+                        (cursor.x / scale) as f32,
+                        (cursor.y / scale) as f32,
+                        delta_y,
+                        momentum || matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled),
+                    );
+                }
+            }
+            _ => {}
+        }
+        EventResult::Propagate
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn handle_window_action(app: &App, mini: bool, action: &str) {
+    use slint::winit_030::WinitWindowAccessor;
+
+    let window = if mini { app.mini.window() } else { app.ui.window() };
+    if action == "close" {
+        if mini || (app.cfg.borrow().close_to_tray && app.tray.borrow().is_some()) {
+            let _ = window.hide();
+        } else {
+            app.quit();
+        }
+        return;
+    }
+    window.with_winit_window(|window| match action {
+        "drag" => { let _ = window.drag_window(); }
+        "minimize" => window.set_minimized(true),
+        "maximize" => window.set_maximized(!window.is_maximized()),
+        _ => {}
+    });
+}
+
 fn setup_media_controls(app: &Rc<App>) {
     #[cfg(not(windows))]
     let hwnd = None;
@@ -618,7 +783,7 @@ fn setup_media_controls(app: &Rc<App>) {
     if hwnd.is_none() {
         return;
     }
-    let config = souvlaki::PlatformConfig { dbus_name: "cadenza", display_name: "Cadenza", hwnd };
+    let config = souvlaki::PlatformConfig { dbus_name: "cadenza", display_name: jellyfin::CLIENT_NAME, hwnd };
     match souvlaki::MediaControls::new(config) {
         Ok(mut controls) => {
             let attached = controls.attach(|ev| {

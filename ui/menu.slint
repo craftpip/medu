@@ -1,18 +1,26 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Nav, Lib, Player, Prefs, Ctx, Icons } from "common.slint";
+import { Theme, Nav, Lib, Player, Prefs, Ctx, Icons, Toggle } from "common.slint";
 
 component MenuRow inherits Rectangle {
     in property <string> text;
     in property <bool> submenu;
     in property <bool> back;
     in property <bool> danger;
+    in property <bool> checkable;
+    in-out property <bool> checked;
     callback clicked();
-    height: 27px;
+    callback toggled();
+    height: checkable ? 34px : 27px;
     border-radius: 6px;
-    background: ta.has-hover ? Theme.accent : transparent;
+    background: ta.has-hover ? (checkable ? Theme.hover : Theme.accent) : transparent;
     ta := TouchArea {
         clicked => {
-            root.clicked();
+            if (root.checkable) {
+                root.checked = !root.checked;
+                root.toggled();
+            } else {
+                root.clicked();
+            }
         }
     }
 
@@ -32,13 +40,20 @@ component MenuRow inherits Rectangle {
         Text {
             horizontal-stretch: 1;
             text: root.text;
-            color: ta.has-hover ? Theme.on-accent : root.danger ? Theme.danger : Theme.text;
+            color: ta.has-hover && !root.checkable ? Theme.on-accent : root.danger ? Theme.danger : Theme.text;
             font-size: 12px;
             font-weight: root.back ? 700 : 500;
             vertical-alignment: center;
             overflow: elide;
         }
 
+        if root.checkable: VerticalLayout {
+            alignment: center;
+            Toggle {
+                checked <=> root.checked;
+                toggled => { root.toggled(); }
+            }
+        }
         if root.submenu: Rectangle {
             width: 12px;
             Image {
@@ -113,12 +128,12 @@ component MenuLine inherits Rectangle {
         x: 8px;
         width: parent.width - 16px;
         height: 1px;
-        background: Theme.border;
+        background: Theme.dark ? #ffffff26 : #00000020;
     }
 }
 
-// The app's one context menu. It is drawn over the window, themed like the rest of
-// the app, and scrolls inside itself when it is taller than the space available.
+// The app's one context menu, raised above the page with its own surface and outline.
+// It scrolls inside itself when it is taller than the space available.
 export component MenuOverlay inherits Rectangle {
     in property <bool> main-window: true;
     if Ctx.kind != 0: TouchArea {
@@ -143,11 +158,11 @@ export component MenuOverlay inherits Rectangle {
         y: max(8px, min(Ctx.y, root.height - self.height - 8px));
         border-radius: 10px;
         border-width: 1px;
-        border-color: Theme.border;
+        border-color: Theme.menu-border;
         background: Theme.menu;
-        drop-shadow-blur: 28px;
-        drop-shadow-offset-y: 10px;
-        drop-shadow-color: Theme.dark ? #000000a0 : #00000040;
+        drop-shadow-blur: 32px;
+        drop-shadow-offset-y: 12px;
+        drop-shadow-color: Theme.menu-shadow;
         opacity: 0;
         init => {
             self.opacity = 1;
@@ -250,6 +265,14 @@ export component MenuOverlay inherits Rectangle {
                     danger: true;
                     clicked => {
                         Lib.track-action(Ctx.list, Ctx.index, "remove-from-playlist");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: "Delete from Jellyfin";
+                    danger: true;
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "delete");
                         Ctx.close();
                     }
                 }
@@ -405,6 +428,13 @@ export component MenuOverlay inherits Rectangle {
                     }
                 }
                 // ---------------- account
+                if Ctx.kind == 4: MenuRow {
+                    text: "Force Offline";
+                    checkable: true;
+                    checked <=> Prefs.offline;
+                    toggled => { Prefs.changed(); }
+                }
+                if Ctx.kind == 4: MenuLine { }
                 if Ctx.kind == 4: VerticalLayout {
                     for t in [{ name: "History", p: 6 }, { name: "Favorites", p: 5 }, { name: "Downloaded", p: 7 }, { name: "Downloading", p: 13 }]: MenuRow {
                         text: t.name;

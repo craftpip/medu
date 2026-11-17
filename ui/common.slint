@@ -1,4 +1,87 @@
-import { Palette } from "std-widgets.slint";
+import { Palette, ListView, ScrollView } from "std-widgets.slint";
+
+// Native scroll events are observed before Flickable captures a trackpad gesture.
+export global ScrollInput {
+    in property <bool> native;
+    in property <length> pointer-x;
+    in property <length> pointer-y;
+    in property <length> delta-y;
+    in property <bool> released;
+    in property <int> sequence;
+}
+
+export component ElasticViewport inherits TouchArea {
+    in property <length> content-y;
+    in property <length> content-height;
+    in property <length> viewport-height: self.height;
+    out property <length> pull;
+    property <bool> returning;
+    property <int> scroll-sequence: ScrollInput.sequence;
+    changed scroll-sequence => {
+        if (ScrollInput.native && Ctx.kind == 0
+            && ScrollInput.pointer-x >= self.absolute-position.x
+            && ScrollInput.pointer-x < self.absolute-position.x + self.width
+            && ScrollInput.pointer-y >= self.absolute-position.y
+            && ScrollInput.pointer-y < self.absolute-position.y + self.height) {
+            if (ScrollInput.released) {
+                root.release();
+            } else if (content-height > viewport-height
+                && ((ScrollInput.delta-y > 0px && content-y >= -0.5px)
+                    || (ScrollInput.delta-y < 0px && content-y <= viewport-height - content-height + 0.5px))) {
+                root.stretch(ScrollInput.delta-y);
+            } else if (pull != 0px) {
+                root.release();
+            }
+        }
+    }
+    public function stretch(delta: length) {
+        root.returning = false;
+        root.pull = clamp(root.pull + delta * 0.18 / (1 + abs(root.pull / 24px)), -28px, 28px);
+        settle.start();
+        settle.restart();
+    }
+    public function release() {
+        settle.stop();
+        root.returning = true;
+        root.pull = 0px;
+    }
+    animate pull {
+        duration: returning ? 180ms : 25ms;
+        easing: ease-out;
+    }
+    scroll-event(event) => {
+        if (ScrollInput.native || event.delta-y == 0) {
+            return reject;
+        }
+        root.stretch(event.delta-y);
+        return accept;
+    }
+    settle := Timer {
+        running: false;
+        interval: 80ms;
+        triggered => {
+            root.release();
+        }
+    }
+    Rectangle {
+        clip: true;
+        Rectangle {
+            y: root.pull;
+            width: root.width;
+            height: root.height;
+            @children
+        }
+    }
+}
+
+export component ElasticScrollView inherits ElasticViewport {
+    out property <length> visible-width <=> scroller.visible-width;
+    in-out property <length> content-width <=> scroller.content-width;
+    content-y: scroller.content-y;
+    content-height: scroller.content-height;
+    viewport-height: scroller.visible-height;
+    scroller := ScrollView { @children }
+}
 
 export struct Card {
     id: string,
@@ -39,6 +122,12 @@ export struct NamedId {
     name: string,
 }
 
+export struct DashboardSection {
+    id: string,
+    title: string,
+    shown: bool,
+}
+
 export global Theme {
     in-out property <int> accent-index: 0;
     out property <[color]> accents: [#f5bd41, #f59a3c, #f0655d, #ee6aa7, #b47ee8, #7f86f0, #4f9ef2, #45c1d6, #4fd0a8, #62c96a];
@@ -50,7 +139,9 @@ export global Theme {
     out property <color> bg: dark ? #2a2827 : #f6f5f3;
     out property <color> sidebar: dark ? #232120 : #eceae7;
     out property <color> panel: dark ? #2e2c2b : #f0eeeb;
-    out property <color> menu: dark ? #383635 : #ffffff;
+    out property <color> menu: dark ? #45413f : #ffffff;
+    out property <color> menu-border: dark ? #ffffff45 : #00000038;
+    out property <color> menu-shadow: dark ? #000000d0 : #00000060;
     out property <color> raised: dark ? #3b3937 : #e3e0dc;
     out property <color> hover: dark ? #ffffff10 : #0000000c;
     out property <color> press: dark ? #ffffff1e : #00000018;
@@ -92,6 +183,8 @@ export global Nav {
 }
 
 export global Lib {
+    in property <[Card]> home-played-playlists;
+    in property <[Card]> home-updated-playlists;
     in property <[Card]> home-latest;
     in property <[Card]> home-random;
     in property <[Card]> home-new;
@@ -123,12 +216,14 @@ export global Lib {
     in property <string> detail-meta;
     in property <string> detail-overview;
     in property <bool> detail-favorite;
+    in property <bool> playlist-sort-desc: true;
+    callback toggle-playlist-order();
     in property <string> tracks-status;
     in property <string> downloads-status;
     callback need-image(string);
     callback play-list(int, int);
     // actions: play, next, queue, mix, favorite, download, playlist:<id>, new-playlist,
-    // album, artist, remove-from-playlist, q-remove, q-up, q-down, q-jump
+    // album, artist, remove-from-playlist, delete, q-remove, q-up, q-down, q-jump
     callback track-action(int, int, string);
     // actions: play, shuffle, next, queue, mix, download, favorite, delete
     callback card-action(Card, string);
@@ -251,6 +346,11 @@ export global Player {
 }
 
 export global Prefs {
+    in property <[DashboardSection]> dashboard-sections;
+    in property <[DashboardSection]> dashboard-visible;
+    callback dashboard-toggle(int);
+    callback dashboard-move(int, int);
+    callback dashboard-reset();
     in-out property <int> theme;
     in-out property <int> quality;
     in-out property <bool> normalize: true;
@@ -359,6 +459,8 @@ export global Icons {
     out property <image> more: @image-url("icons/ellipsis.svg");
     out property <image> close: @image-url("icons/x.svg");
     out property <image> plus: @image-url("icons/plus.svg");
+    out property <image> sort-asc: @image-url("icons/arrow-up.svg");
+    out property <image> sort-desc: @image-url("icons/arrow-down.svg");
     out property <image> radio: @image-url("icons/radio.svg");
     out property <image> trash: @image-url("icons/trash-2.svg");
     out property <image> check: @image-url("icons/check.svg");
@@ -531,7 +633,11 @@ export component Bar inherits Rectangle {
     }
 
     Rectangle {
-        visible: root.knob && (ta.has-hover || root.dragging);
+        opacity: root.knob && (ta.has-hover || root.dragging) ? 1 : 0;
+        animate opacity {
+            duration: 150ms;
+            easing: ease-out;
+        }
         width: 12px;
         height: 12px;
         border-radius: 6px;

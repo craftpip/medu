@@ -62,6 +62,8 @@ pub struct Detail {
 }
 
 pub struct CardModels {
+    pub home_played_playlists: Rc<VecModel<Card>>,
+    pub home_updated_playlists: Rc<VecModel<Card>>,
     pub home_latest: Rc<VecModel<Card>>,
     pub home_random: Rc<VecModel<Card>>,
     pub home_new: Rc<VecModel<Card>>,
@@ -76,8 +78,10 @@ pub struct CardModels {
 }
 
 impl CardModels {
-    fn all(&self) -> [&Rc<VecModel<Card>>; 11] {
+    fn all(&self) -> [&Rc<VecModel<Card>>; 13] {
         [
+            &self.home_played_playlists,
+            &self.home_updated_playlists,
             &self.home_new,
             &self.home_artists,
             &self.home_latest,
@@ -106,6 +110,7 @@ pub struct App {
     pub lists: RefCell<Vec<Vec<Track>>>,
     pub list_models: Vec<Rc<VecModel<TrackRow>>>,
     pub cards: CardModels,
+    playlist_items: RefCell<Vec<Item>>,
     pub images: RefCell<HashMap<String, Image>>,
     image_order: RefCell<VecDeque<String>>,
     image_pending: RefCell<HashSet<String>>,
@@ -125,6 +130,117 @@ pub struct App {
     pub shift_timer: slint::Timer,
     /// Queue position last shown, to tell which way the list should slide.
     pub shown_index: Cell<Option<usize>>,
+}
+
+fn activity_time() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+fn server_time(date: Option<&str>) -> u64 {
+    date.and_then(|date| chrono::DateTime::parse_from_rfc3339(date).ok())
+        .map(|date| date.timestamp_millis().max(0) as u64).unwrap_or(0)
+}
+
+fn playlist_shelf_items(items: &[Item], activity: &HashMap<String, config::PlaylistActivity>) -> (Vec<Item>, Vec<Item>) {
+    let mut played = Vec::new();
+    let mut updated = Vec::new();
+    for item in items {
+        let local = activity.get(&item.id);
+        let last_played = local.map(|entry| entry.last_played).unwrap_or(0)
+            .max(server_time(item.user_data.as_ref().and_then(|data| data.last_played_date.as_deref())));
+        let last_updated = local.map(|entry| entry.last_updated).unwrap_or(0)
+            .max(server_time(item.date_created.as_deref()))
+            .max(server_time(item.date_last_media_added.as_deref()));
+        if last_played > 0 {
+            played.push((last_played, item.clone()));
+        }
+        if last_updated > 0 {
+            updated.push((last_updated, item.clone()));
+        }
+    }
+    played.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+    updated.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+    (played.into_iter().take(24).map(|(_, item)| item).collect(),
+     updated.into_iter().take(24).map(|(_, item)| item).collect())
+}
+
+#[cfg(test)]
+mod dashboard_tests {
+    use super::*;
+
+    #[test]
+    fn dashboard_playlist_shelves_merge_server_dates_and_local_activity() {
+        let items: Vec<Item> = serde_json::from_str(r#"[
+            {"Id":"a", "DateCreated":"2026-01-01T00:00:00Z"},
+            {"Id":"b", "DateCreated":"2026-01-02T00:00:00Z",
+             "DateLastMediaAdded":"2026-01-03T00:00:00Z",
+             "UserData":{"LastPlayedDate":"2026-01-04T00:00:00Z"}},
+            {"Id":"c", "DateCreated":"2026-01-02T00:00:00Z"},
+            {"Id":"unknown", "DateCreated":null, "UserData":null}
+        ]"#).unwrap();
+        let mut activity = HashMap::new();
+        activity.insert("c".into(), config::PlaylistActivity {
+            last_played: server_time(Some("2026-01-05T00:00:00Z")),
+            last_updated: server_time(Some("2026-01-06T00:00:00Z")),
+            ..Default::default()
+        });
+        activity.insert("deleted".into(), config::PlaylistActivity {
+            last_played: u64::MAX,
+            ..Default::default()
+        });
+        let (played, updated) = playlist_shelf_items(&items, &activity);
+        assert_eq!(played.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["c", "b"]);
+        assert_eq!(updated.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn dashboard_dates_handle_timezones_and_missing_metadata() {
+        assert_eq!(server_time(Some("2026-01-01T01:00:00+01:00")), server_time(Some("2026-01-01T00:00:00Z")));
+        assert_eq!(server_time(Some("invalid")), 0);
+        assert_eq!(server_time(None), 0);
+    }
+}
+
+fn order_playlist_tracks(tracks: &mut [Track], descending: bool) {
+    // Jellyfin's playlist sequence is ascending; descending reverses that sequence.
+    if descending {
+        tracks.reverse();
+    }
+}
+
+#[cfg(test)]
+mod playlist_order_tests {
+    use super::*;
+
+    #[test]
+    fn playlist_order_survives_config_reload_and_defaults_to_descending() {
+        let mut config: Config = serde_json::from_str("{}").unwrap();
+        config.playlist_sort_desc.insert("first".into(), false);
+        config.playlist_sort_desc.insert("second".into(), true);
+        let saved = serde_json::to_string(&config).unwrap();
+        let restored: Config = serde_json::from_str(&saved).unwrap();
+        assert!(!restored.playlist_sort_desc["first"]);
+        assert!(restored.playlist_sort_desc["second"]);
+        assert!(restored.playlist_sort_desc.get("new-playlist").copied().unwrap_or(true));
+    }
+
+    #[test]
+    fn playlist_order_preserves_or_reverses_the_original_sequence() {
+        let original = vec![
+            Track { title: "Zulu".into(), id: "z".into(), playlist_item_id: Some("entry-z".into()), ..Default::default() },
+            Track { title: "alpha".into(), id: "a".into(), playlist_item_id: Some("entry-a".into()), ..Default::default() },
+            Track { title: "Mango".into(), id: "m".into(), playlist_item_id: Some("entry-m".into()), ..Default::default() },
+        ];
+        let mut tracks = original.clone();
+        order_playlist_tracks(&mut tracks, false);
+        assert_eq!(tracks, original, "Asc must preserve Jellyfin's sequence, not sort titles");
+
+        order_playlist_tracks(&mut tracks, true);
+        let reversed: Vec<_> = original.iter().rev().cloned().collect();
+        assert_eq!(tracks, reversed, "Desc must reverse the exact original entries");
+        tracks.reverse();
+        assert_eq!(tracks, original, "toggling back must restore the original sequence");
+    }
 }
 
 pub fn fmt_duration(secs: f64) -> String {
@@ -148,6 +264,8 @@ impl App {
         let list_models: Vec<Rc<VecModel<TrackRow>>> = (0..LIST_COUNT).map(|_| Rc::new(VecModel::default())).collect();
         let m = || Rc::new(VecModel::<Card>::default());
         let cards = CardModels {
+            home_played_playlists: m(),
+            home_updated_playlists: m(),
             home_latest: m(),
             home_random: m(),
             home_new: m(),
@@ -161,6 +279,8 @@ impl App {
             artist_albums: m(),
         };
         let lib = ui.global::<Lib>();
+        lib.set_home_played_playlists(ModelRc::from(cards.home_played_playlists.clone()));
+        lib.set_home_updated_playlists(ModelRc::from(cards.home_updated_playlists.clone()));
         lib.set_home_latest(ModelRc::from(cards.home_latest.clone()));
         lib.set_home_random(ModelRc::from(cards.home_random.clone()));
         lib.set_home_new(ModelRc::from(cards.home_new.clone()));
@@ -205,6 +325,7 @@ impl App {
             lists: RefCell::new(vec![Vec::new(); LIST_COUNT]),
             list_models,
             cards,
+            playlist_items: RefCell::new(Vec::new()),
             images: RefCell::new(HashMap::new()),
             image_order: RefCell::new(VecDeque::new()),
             image_pending: RefCell::new(HashSet::new()),
@@ -613,6 +734,7 @@ impl App {
         if !self.loaded.borrow_mut().insert(0) {
             return;
         }
+        self.load_playlists();
         self.task(|app| async move {
             let (c1, c2, c3, c4, c5) = (c.clone(), c.clone(), c.clone(), c.clone(), c.clone());
             let latest = app.fetch(async move { c1.latest_albums(24).await });
@@ -727,16 +849,110 @@ impl App {
 
     pub fn load_playlists(self: &Rc<Self>) {
         let Some(c) = self.online() else { return };
+        let scope = self.playlist_scope();
         self.task(|app| async move {
             if let Some(items) = app.fetch(async move { c.playlists().await }).await {
+                if app.playlist_scope() != scope {
+                    return;
+                }
+                {
+                    let mut cfg = app.cfg.borrow_mut();
+                    let activity = cfg.playlist_activity.entry(scope).or_default();
+                    let now = activity_time();
+                    for item in &items {
+                        if let Some(etag) = &item.etag {
+                            let entry = activity.entry(item.id.clone()).or_default();
+                            if !entry.etag.is_empty() && entry.etag != *etag {
+                                entry.last_updated = now;
+                            }
+                            entry.etag = etag.clone();
+                        }
+                    }
+                }
                 app.set_cards(&app.cards.playlists, &items);
                 let names: Vec<NamedId> = items
                     .iter()
                     .map(|i| NamedId { id: i.id.as_str().into(), name: i.name.as_str().into() })
                     .collect();
                 app.ui.global::<Lib>().set_playlist_names(ModelRc::from(Rc::new(VecModel::from(names))));
+                *app.playlist_items.borrow_mut() = items;
+                app.refresh_playlist_shelves();
+                app.save();
             }
         });
+    }
+
+    fn playlist_scope(&self) -> String {
+        self.cfg.borrow().session.as_ref()
+            .map(|session| format!("{}|{}", session.server.trim_end_matches('/'), session.user_id))
+            .unwrap_or_default()
+    }
+
+    pub fn record_playlist_activity(&self, id: &str, played: bool) {
+        if id.is_empty() {
+            return;
+        }
+        let scope = self.playlist_scope();
+        if scope.is_empty() {
+            return;
+        }
+        {
+            let mut cfg = self.cfg.borrow_mut();
+            let entry = cfg.playlist_activity.entry(scope).or_default().entry(id.into()).or_default();
+            if played {
+                entry.last_played = activity_time();
+            } else {
+                entry.last_updated = activity_time();
+            }
+        }
+        self.refresh_playlist_shelves();
+        self.save();
+    }
+
+    fn refresh_playlist_shelves(&self) {
+        let scope = self.playlist_scope();
+        let cfg = self.cfg.borrow();
+        let empty = HashMap::new();
+        let activity = cfg.playlist_activity.get(&scope).unwrap_or(&empty);
+        let items = self.playlist_items.borrow();
+        let (played, updated) = playlist_shelf_items(&items, activity);
+        self.set_cards(&self.cards.home_played_playlists, &played);
+        self.set_cards(&self.cards.home_updated_playlists, &updated);
+    }
+
+    pub fn sync_dashboard(&self) {
+        let mut cfg = self.cfg.borrow_mut();
+        cfg.normalize_dashboard();
+        let sections: Vec<DashboardSection> = cfg.dashboard_sections.iter().map(|section| DashboardSection {
+            id: section.id.as_str().into(),
+            title: config::DASHBOARD_SECTIONS.iter().find(|(id, _)| *id == section.id).unwrap().1.into(),
+            shown: section.shown,
+        }).collect();
+        let visible: Vec<_> = sections.iter().filter(|section| section.shown).cloned().collect();
+        let prefs = self.ui.global::<Prefs>();
+        prefs.set_dashboard_sections(ModelRc::from(Rc::new(VecModel::from(sections))));
+        prefs.set_dashboard_visible(ModelRc::from(Rc::new(VecModel::from(visible))));
+    }
+
+    pub fn change_dashboard(&self, index: i32, direction: Option<i32>) {
+        {
+            let mut cfg = self.cfg.borrow_mut();
+            let index = index.max(0) as usize;
+            if index >= cfg.dashboard_sections.len() {
+                return;
+            }
+            if let Some(direction) = direction {
+                let target = index as i32 + direction;
+                if target < 0 || target as usize >= cfg.dashboard_sections.len() {
+                    return;
+                }
+                cfg.dashboard_sections.swap(index, target as usize);
+            } else {
+                cfg.dashboard_sections[index].shown = !cfg.dashboard_sections[index].shown;
+            }
+        }
+        self.sync_dashboard();
+        self.save();
     }
 
     pub fn load_favorites(self: &Rc<Self>) {
@@ -787,8 +1003,30 @@ impl App {
         });
     }
 
+    pub fn sort_playlist_tracks(&self, id: &str, tracks: &mut [Track]) {
+        let descending = self.cfg.borrow().playlist_sort_desc.get(id).copied().unwrap_or(true);
+        order_playlist_tracks(tracks, descending);
+    }
+
+    pub fn toggle_playlist_order(&self) {
+        let Route::Playlist(id) = self.route() else { return };
+        let descending = !self.cfg.borrow().playlist_sort_desc.get(&id).copied().unwrap_or(true);
+        self.cfg.borrow_mut().playlist_sort_desc.insert(id.clone(), descending);
+        self.ui.global::<Lib>().set_playlist_sort_desc(descending);
+        self.mini.global::<Lib>().set_playlist_sort_desc(descending);
+        let mut tracks = self.lists.borrow()[L_DETAIL as usize].clone();
+        tracks.reverse();
+        self.set_list(L_DETAIL, tracks, false);
+        self.save();
+    }
+
     pub fn load_detail(self: &Rc<Self>, id: String, playlist: bool) {
         let lib = self.ui.global::<Lib>();
+        if playlist {
+            let descending = self.cfg.borrow().playlist_sort_desc.get(&id).copied().unwrap_or(true);
+            lib.set_playlist_sort_desc(descending);
+            self.mini.global::<Lib>().set_playlist_sort_desc(descending);
+        }
         if lib.get_detail().id != id.as_str() {
             // Show what we already know immediately, then fill in the rest.
             let known = self
@@ -816,7 +1054,10 @@ impl App {
                     return;
                 }
                 let lib = app.ui.global::<Lib>();
-                if let Some(tracks) = tracks {
+                if let Some(mut tracks) = tracks {
+                    if playlist {
+                        app.sort_playlist_tracks(&id, &mut tracks);
+                    }
                     let total: f64 = tracks.iter().map(|t| t.duration).sum();
                     let mut meta = Vec::new();
                     if let Some(Ok(i)) = &item {
@@ -915,6 +1156,7 @@ impl App {
 
     /// Forget everything loaded from the server (after sign-in/out or leaving offline mode).
     pub fn reset_library(&self) {
+        self.playlist_items.borrow_mut().clear();
         self.loaded.borrow_mut().clear();
         for m in self.cards.all() {
             m.set_vec(Vec::new());

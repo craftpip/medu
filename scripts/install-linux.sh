@@ -9,11 +9,11 @@ mkdir -p "$HOME/.local/share/applications"
 cat > "$HOME/.local/share/applications/cadenza.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=Cadenza
+Name=MĒDU
 Comment=Jellyfin music player
 Exec=$HOME/.local/bin/cadenza
 Icon=cadenza
 Categories=AudioVideo;Audio;Player;
 StartupWMClass=cadenza
 DESKTOP
-echo "Installed. Launch Cadenza from your application menu or run: cadenza"
+echo "Installed. Launch MĒDU from your application menu or run: cadenza"

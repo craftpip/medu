@@ -1,17 +1,17 @@
 # Discrete feature reference and parity
 
-Cadenza follows the layout, behaviour and feature set of [Discrete](https://discrete.app/)
+MĒDU follows the layout, behaviour and feature set of [Discrete](https://discrete.app/)
 (a Jellyfin music player for iPhone, iPad and Mac) on Linux and Windows. This file records
 what Discrete has, taken from its site and Mac screenshots (November 2026), and where
-Cadenza stands on each point.
+MĒDU stands on each point.
 
 Status: ✅ done · 🟡 partly / different · ❌ not yet · ➖ not applicable on Linux/Windows
 
-Cadenza does not use Discrete's name, icon or artwork; those belong to its author.
+MĒDU does not use Discrete's name, icon or artwork; those belong to its author.
 
 ## Window layout (Mac app)
 
-| Discrete | Cadenza |
+| Discrete | MĒDU |
 | --- | --- |
 | Sidebar: Home; **Library** – Playlists, Albums, Artists, Tracks; **Shortcuts** – History, Favorites, Downloaded; **Activity** – Downloading (while active) | ✅ same order and grouping |
 | Now-playing artwork at the bottom of the sidebar | ✅ |
@@ -28,7 +28,7 @@ Cadenza does not use Discrete's name, icon or artwork; those belong to its autho
 
 ## Pages
 
-| Discrete | Cadenza |
+| Discrete | MĒDU |
 | --- | --- |
 | Home: Suggestions, New Releases, Recently Added, Try This Out, New Artists | ✅ |
 | Albums / Artists / Playlists grids | ✅ virtualised, adapt to width |
@@ -46,7 +46,7 @@ Cadenza does not use Discrete's name, icon or artwork; those belong to its autho
 
 ## Playback
 
-| Discrete | Cadenza |
+| Discrete | MĒDU |
 | --- | --- |
 | Streaming and offline playback | ✅ |
 | Shuffle; repeat off → one → all → off | ✅ |
@@ -66,7 +66,7 @@ Cadenza does not use Discrete's name, icon or artwork; those belong to its autho
 
 ## Queue
 
-| Discrete | Cadenza |
+| Discrete | MĒDU |
 | --- | --- |
 | Insert into Queue, Append to Queue, Play Now | ✅ |
 | Drag to reorder upcoming tracks | 🟡 Move Up / Move Down in the row menu |
@@ -77,17 +77,17 @@ Cadenza does not use Discrete's name, icon or artwork; those belong to its autho
 ## Track menu
 
 Discrete's order: album, artist · Favorite · Add to Playlist… · Similar Tracks · Insert into
-Queue · Append to Queue · Play Now · Play Station · Download. ✅ Cadenza uses the same order,
+Queue · Append to Queue · Play Now · Play Station · Download. ✅ MĒDU uses the same order,
 plus Remove from Playlist and the queue moves where they apply.
 
 ## Lyrics
 
-Discrete shows synced and plain lyrics from Jellyfin. ❌ Cadenza had this and it was removed
+Discrete shows synced and plain lyrics from Jellyfin. ❌ MĒDU had this and it was removed
 on request (November 2026); the player window and inspector show the queue only.
 
 ## Player window
 
-| Discrete | Cadenza |
+| Discrete | MĒDU |
 | --- | --- |
 | Separate Player window (Cmd-P) with art, title, progress with elapsed / remaining | ✅ Ctrl+P |
 | Shows lyrics or the queue | 🟡 queue only |
@@ -97,7 +97,7 @@ on request (November 2026); the player window and inspector show the queue only.
 
 ## Downloads
 
-| Discrete | Cadenza |
+| Discrete | MĒDU |
 | --- | --- |
 | Download tracks, albums, playlists with artwork and metadata | ✅ |
 | Force Offline mode | ✅ |
@@ -107,7 +107,7 @@ on request (November 2026); the player window and inspector show the queue only.
 
 ## Streaming settings
 
-| Discrete | Cadenza |
+| Discrete | MĒDU |
 | --- | --- |
 | Transcoding Off (original) / Auto / Custom (codec, bitrate, sampling, adaptive) | 🟡 Off, 320, 192 or 128 kbps |
 | Separate settings for cellular and Wi-Fi/Ethernet | ➖ |
@@ -115,11 +115,11 @@ on request (November 2026); the player window and inspector show the queue only.
 ## Settings sections
 
 Discrete: Audio, Interface, Behavior, Downloads, Advanced, About.
-Cadenza: Audio, Interface, Behavior, Downloads, About (✅ except Advanced).
+MĒDU: Audio, Interface, Behavior, Downloads, About (✅ except Advanced).
 
 ## Keyboard shortcuts
 
-| Discrete (Mac) | Cadenza |
+| Discrete (Mac) | MĒDU |
 | --- | --- |
 | Space – play / pause | ✅ |
 | Cmd-F – search | ✅ Ctrl+F |
@@ -130,14 +130,14 @@ Cadenza: Audio, Interface, Behavior, Downloads, About (✅ except Advanced).
 | Cmd-[ / Cmd-] – back / forward | ✅ Ctrl+[ / Ctrl+] (also Alt+← / Alt+→) |
 | Cmd-P – Player window | ✅ Ctrl+P |
 
-Cadenza also has YouTube-style playback keys, which Discrete does not: Space or K play/pause,
+MĒDU also has YouTube-style playback keys, which Discrete does not: Space or K play/pause,
 J / L ∓10 s, ← / → ∓5 s, ↑ / ↓ volume, M mute, 0–9 jump to 0–90 %, Home restart, End or
 Shift+N next, Shift+P previous, F full screen, I player window, / search. YouTube's speed
 (< >), frame-step (, .), captions (C) and theatre (T) keys have no equivalent here.
 
 ## Accounts and servers
 
-| Discrete | Cadenza |
+| Discrete | MĒDU |
 | --- | --- |
 | Jellyfin only; server address with port and base path, username and password | ✅ |
 | Quick Connect (roadmap v0.8) | ❌ |
@@ -146,7 +146,7 @@ Shift+N next, Shift+P previous, F full screen, I player window, / search. YouTub
 
 ## Other
 
-| Discrete | Cadenza |
+| Discrete | MĒDU |
 | --- | --- |
 | Colour scheme Auto / Light / Dark | ✅ |
 | Accent colours (Pro on iOS) | ✅ |
