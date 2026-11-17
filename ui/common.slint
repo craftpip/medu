@@ -131,7 +131,9 @@ export struct DashboardSection {
 export global Theme {
     in-out property <int> accent-index: 0;
     out property <[color]> accents: [#f5bd41, #f59a3c, #f0655d, #ee6aa7, #b47ee8, #7f86f0, #4f9ef2, #45c1d6, #4fd0a8, #62c96a];
-    out property <bool> dark: Palette.color-scheme != ColorScheme.light;
+    // "System" (unknown) must resolve exactly as the std widgets do, or they draw
+    // light controls (e.g. scrollbars) on a dark app. Fluent's dark background is #1C1C1C.
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark || (Palette.color-scheme != ColorScheme.light && Palette.background == #1C1C1C);
     out property <color> accent: accents[mod(accent-index, 10)];
     out property <color> on-accent: #2a2112;
     // Accent for text and icons: darkened on light backgrounds so it stays readable.

@@ -147,8 +147,14 @@ impl Engine {
 struct Callback {
     cons: rtrb::Consumer<f32>,
     out: Arc<Out>,
+    /// Playback envelope, independent of the user's volume setting.
     gain: f32,
     step: f32,
+    volume_gain: f32,
+    volume_step: f32,
+    last_l: f32,
+    last_r: f32,
+    underrun_fade: f32,
 }
 
 impl Callback {
@@ -161,10 +167,12 @@ impl Callback {
             }
             self.out.consumed.fetch_add(n as u64, Ordering::AcqRel);
             self.gain = 0.0;
+            self.underrun_fade = 0.0;
             self.out.flush.store(false, Ordering::Release);
         }
         let paused = self.out.paused.load(Ordering::Relaxed) || self.out.hold.load(Ordering::Relaxed);
-        let target = if paused { 0.0 } else { f32::from_bits(self.out.volume.load(Ordering::Relaxed)) };
+        let target = if paused { 0.0 } else { 1.0 };
+        let volume = f32::from_bits(self.out.volume.load(Ordering::Relaxed));
         let mut taken = 0u64;
         for frame in data.chunks_mut(ch) {
             let (mut l, mut r) = (0.0f32, 0.0f32);
@@ -179,8 +187,29 @@ impl Callback {
                 } else if self.gain > target {
                     self.gain = (self.gain - self.step).max(target);
                 }
-                l *= self.gain;
-                r *= self.gain;
+                if self.volume_gain < volume {
+                    self.volume_gain = (self.volume_gain + self.volume_step).min(volume);
+                } else if self.volume_gain > volume {
+                    self.volume_gain = (self.volume_gain - self.volume_step).max(volume);
+                }
+                l *= self.gain * self.volume_gain;
+                r *= self.gain * self.volume_gain;
+                self.last_l = l;
+                self.last_r = r;
+                self.underrun_fade = 1.0;
+            } else if paused && !fading {
+                self.underrun_fade = 0.0;
+                self.gain = 0.0;
+            } else if self.underrun_fade > 0.0 {
+                // Fade the last output frame to silence if decoding falls behind,
+                // then fade fresh audio in when it becomes available again.
+                l = self.last_l * self.underrun_fade;
+                r = self.last_r * self.underrun_fade;
+                self.underrun_fade = (self.underrun_fade - self.volume_step).max(0.0);
+                self.gain = 0.0;
+            } else if paused {
+                self.underrun_fade = 0.0;
+                self.gain = 0.0;
             }
             if ch == 1 {
                 frame[0] = T::from_sample((l + r) * 0.5);
@@ -198,6 +227,16 @@ impl Callback {
     }
 }
 
+impl Callback {
+    fn new(cons: rtrb::Consumer<f32>, out: Arc<Out>, rate: u32) -> Self {
+        Self {
+            cons, out, gain: 0.0, step: 1.0 / (0.12 * rate as f32),
+            volume_gain: 1.0, volume_step: 1.0 / (0.02 * rate as f32),
+            last_l: 0.0, last_r: 0.0, underrun_fade: 0.0,
+        }
+    }
+}
+
 struct Output {
     stream: Option<cpal::Stream>,
     /// The stream is stopped while nothing plays, so the sound card can sleep.
@@ -210,8 +249,8 @@ fn build_output(out: &Arc<Out>) -> Result<Output> {
     if std::env::var_os("CADENZA_NULL_AUDIO").is_some() {
         // Test mode: a thread stands in for the sound card.
         let rate = 48_000u32;
-        let (prod, cons) = rtrb::RingBuffer::<f32>::new(rate as usize);
-        let mut cb = Callback { cons, out: out.clone(), gain: 0.0, step: 1.0 / (0.02 * rate as f32) };
+        let (prod, cons) = rtrb::RingBuffer::<f32>::new(rate as usize * 4);
+        let mut cb = Callback::new(cons, out.clone(), rate);
         std::thread::spawn(move || {
             let mut buf = vec![0f32; 960];
             loop {
@@ -227,9 +266,9 @@ fn build_output(out: &Arc<Out>) -> Result<Output> {
     let rate = supported.sample_rate().0;
     let ch = supported.channels() as usize;
     let config: cpal::StreamConfig = supported.config();
-    // Half a second of stereo audio.
-    let (prod, cons) = rtrb::RingBuffer::<f32>::new(rate as usize);
-    let mut cb = Callback { cons, out: out.clone(), gain: 0.0, step: 1.0 / (0.02 * rate as f32) };
+    // Two seconds of stereo audio gives the decoder room to absorb CPU stalls.
+    let (prod, cons) = rtrb::RingBuffer::<f32>::new(rate as usize * 4);
+    let mut cb = Callback::new(cons, out.clone(), rate);
     let o = out.clone();
     let err = move |e| {
         eprintln!("audio stream error: {e}");
@@ -771,7 +810,7 @@ impl Worker {
             // ---- nothing to do right now: wait for the buffer to drain or a command
             // Never sleep right after decoding: the buffer must be filled faster than it drains.
             if blocked || !worked {
-                // The ring buffer holds half a second, so there is no need to wake often.
+                // Wake periodically to refill the ring buffer and handle commands.
                 let nap = if paused { 150 } else { 25 };
                 match self.rx.recv_timeout(Duration::from_millis(nap)) {
                     Ok(c) => stash = Some(c),
@@ -790,5 +829,73 @@ impl Worker {
             std::thread::sleep(Duration::from_millis(1));
         }
         *pushed = (*pushed).max(self.out.consumed.load(Ordering::Acquire));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pause_and_resume_fades_have_consistent_duration_at_different_volumes() {
+        for volume in [0.125f32, 0.8] {
+            let out = Arc::new(Out {
+                volume: AtomicU32::new(volume.to_bits()),
+                paused: AtomicBool::new(true),
+                hold: AtomicBool::new(false),
+                flush: AtomicBool::new(false),
+                broken: AtomicBool::new(false),
+                consumed: AtomicU64::new(0),
+            });
+            let (mut producer, cons) = rtrb::RingBuffer::new(1024);
+            for _ in 0..800 { producer.push(1.0).unwrap(); }
+            // At 1 kHz, a 120 ms fade spans 120 stereo frames.
+            let mut callback = Callback::new(cons, out.clone(), 1000);
+            callback.gain = 1.0;
+            callback.volume_gain = volume;
+            let mut half = [0.0f32; 120];
+            callback.fill(&mut half, 2);
+            assert!((half[118] - volume * 0.5).abs() < 0.005);
+            callback.fill(&mut half, 2);
+            assert!(half[118].abs() < 0.005);
+            let paused_at = out.consumed.load(Ordering::Acquire);
+            callback.fill(&mut half, 2);
+            assert!(half.iter().all(|sample| *sample == 0.0));
+            assert_eq!(out.consumed.load(Ordering::Acquire), paused_at, "paused playback must not advance");
+            out.paused.store(false, Ordering::Release);
+            callback.fill(&mut half, 2);
+            assert!((half[118] - volume * 0.5).abs() < 0.005);
+            callback.fill(&mut half, 2);
+            assert!((half[118] - volume).abs() < 0.005);
+        }
+    }
+
+    #[test]
+    fn underrun_fades_to_silence_and_new_audio_fades_in() {
+        let out = Arc::new(Out {
+            volume: AtomicU32::new(1.0f32.to_bits()),
+            paused: AtomicBool::new(false),
+            hold: AtomicBool::new(false),
+            flush: AtomicBool::new(false),
+            broken: AtomicBool::new(false),
+            consumed: AtomicU64::new(0),
+        });
+        let (mut producer, cons) = rtrb::RingBuffer::new(16);
+        producer.push(1.0).unwrap();
+        producer.push(-1.0).unwrap();
+        let mut callback = Callback { cons, out: out.clone(), gain: 1.0, step: 0.25, volume_gain: 1.0, volume_step: 0.25, last_l: 0.0, last_r: 0.0, underrun_fade: 0.0 };
+        let mut samples = [0.0f32; 12];
+        callback.fill(&mut samples, 2);
+        assert_eq!(samples, [1.0, -1.0, 1.0, -1.0, 0.75, -0.75, 0.5, -0.5, 0.25, -0.25, 0.0, 0.0]);
+        assert_eq!(out.consumed.load(Ordering::Relaxed), 1);
+        producer.push(1.0).unwrap();
+        producer.push(-1.0).unwrap();
+        let mut resumed = [0.0f32; 2];
+        callback.fill(&mut resumed, 2);
+        assert_eq!(resumed, [0.25, -0.25]);
+        assert_eq!(out.consumed.load(Ordering::Relaxed), 2);
+        out.flush.store(true, Ordering::Release);
+        callback.fill(&mut resumed, 2);
+        assert_eq!(resumed, [0.0, 0.0]);
     }
 }

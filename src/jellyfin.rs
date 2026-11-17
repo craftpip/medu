@@ -197,18 +197,52 @@ pub fn normalize_server(input: &str) -> String {
     }
 }
 
+/// Jellyfin URL-decodes each Authorization value, so percent-encoding keeps the
+/// header ASCII (HTTP headers are not reliably UTF-8) and names like "MĒDU" intact.
+fn auth_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 fn auth_header(device_id: &str, token: Option<&str>) -> String {
     let device = std::env::var("HOSTNAME")
         .or_else(|_| std::env::var("COMPUTERNAME"))
-        .unwrap_or_else(|_| "Desktop".into())
-        .replace('"', "");
+        .unwrap_or_else(|_| "Desktop".into());
+    auth_header_for(&device, device_id, token)
+}
+
+fn auth_header_for(device: &str, device_id: &str, token: Option<&str>) -> String {
     let mut h = format!(
-        "MediaBrowser Client=\"{CLIENT_NAME}\", Device=\"{device}\", DeviceId=\"{device_id}\", Version=\"{CLIENT_VERSION}\""
+        "MediaBrowser Client=\"{}\", Device=\"{}\", DeviceId=\"{}\", Version=\"{}\"",
+        auth_value(CLIENT_NAME), auth_value(device), auth_value(device_id), auth_value(CLIENT_VERSION)
     );
     if let Some(t) = token {
-        h.push_str(&format!(", Token=\"{t}\""));
+        h.push_str(&format!(", Token=\"{}\"", auth_value(t)));
     }
     h
+}
+
+#[cfg(test)]
+mod auth_header_tests {
+    use super::*;
+
+    #[test]
+    fn auth_header_is_ascii_and_round_trips_unicode_names() {
+        let header = auth_header_for("Bonï's \"PC\"", "abc-123", Some("0123abcd"));
+        assert!(header.is_ascii(), "{header}");
+        assert!(reqwest::header::HeaderValue::from_str(&header).is_ok());
+        assert!(header.contains("Client=\"M%C4%92DU\""), "{header}");
+        assert!(header.contains("Device=\"Bon%C3%AF%27s%20%22PC%22\""), "{header}");
+        assert!(header.contains("DeviceId=\"abc-123\""));
+        assert!(header.ends_with(", Token=\"0123abcd\""));
+    }
 }
 
 const ITEM_FIELDS: &str = "ChildCount,Genres";
