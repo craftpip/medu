@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod artwork;
 mod audio;
 mod config;
 mod downloads;
@@ -971,6 +972,13 @@ fn run_script(app: &Rc<App>, script: String) {
                 "next" => app.next(),
                 "toggle" => app.toggle(),
                 "seek" => app.seek(arg.parse().unwrap_or(0.0)),
+                // chrome:macos|linux previews another platform's title bar.
+                "chrome" => {
+                    for chrome in [app.ui.global::<WindowChrome>(), app.mini.global::<WindowChrome>()] {
+                        chrome.set_macos(arg == "macos");
+                        chrome.set_linux_style(arg == "linux");
+                    }
+                }
                 "theme" => {
                     app.ui.global::<Prefs>().set_theme(arg.parse().unwrap_or(0));
                     app.ui.invoke_apply_theme();

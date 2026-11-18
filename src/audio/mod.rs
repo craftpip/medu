@@ -5,6 +5,8 @@
 
 pub mod dsp;
 pub mod stream;
+#[cfg(target_os = "linux")]
+mod realtime;
 
 use anyhow::{anyhow, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -265,24 +267,100 @@ fn build_output(out: &Arc<Out>) -> Result<Output> {
     let supported = device.default_output_config()?;
     let rate = supported.sample_rate().0;
     let ch = supported.channels() as usize;
-    let config: cpal::StreamConfig = supported.config();
+    let mut config: cpal::StreamConfig = supported.config();
     // Two seconds of stereo audio gives the decoder room to absorb CPU stalls.
     let (prod, cons) = rtrb::RingBuffer::<f32>::new(rate as usize * 4);
-    let mut cb = Callback::new(cons, out.clone(), rate);
-    let o = out.clone();
-    let err = move |e| {
-        eprintln!("audio stream error: {e}");
-        o.broken.store(true, Ordering::SeqCst);
-    };
-    let stream = match supported.sample_format() {
-        cpal::SampleFormat::F32 => device.build_output_stream(&config, move |d: &mut [f32], _| cb.fill(d, ch), err, None)?,
-        cpal::SampleFormat::I16 => device.build_output_stream(&config, move |d: &mut [i16], _| cb.fill(d, ch), err, None)?,
-        cpal::SampleFormat::U16 => device.build_output_stream(&config, move |d: &mut [u16], _| cb.fill(d, ch), err, None)?,
-        cpal::SampleFormat::I32 => device.build_output_stream(&config, move |d: &mut [i32], _| cb.fill(d, ch), err, None)?,
-        f => return Err(anyhow!("Unsupported output sample format {f:?}")),
+    let cb = Callback::new(cons, out.clone(), rate);
+    // The device's own buffer is what a stalled callback thread drains; the default
+    // (~100 ms) is too short to ride out a saturated CPU, so ask for 200 ms.
+    let wanted = output_buffer_frames(rate, supported.buffer_size());
+    if let Some(frames) = wanted {
+        config.buffer_size = cpal::BufferSize::Fixed(frames);
+    }
+    let stream = match open_stream(&device, &config, supported.sample_format(), ch, cb, out) {
+        Ok(stream) => stream,
+        Err((error, cb)) if wanted.is_some() => {
+            eprintln!("audio: {error}; retrying with the default buffer size");
+            config.buffer_size = cpal::BufferSize::Default;
+            open_stream(&device, &config, supported.sample_format(), ch, cb, out).map_err(|(e, _)| e)?
+        }
+        Err((error, _)) => return Err(error),
     };
     stream.play()?;
     Ok(Output { stream: Some(stream), suspended: false, prod, rate })
+}
+
+const OUTPUT_BUFFER_SECS: f64 = 0.2;
+
+fn output_buffer_frames(rate: u32, supported: &cpal::SupportedBufferSize) -> Option<u32> {
+    let frames = (rate as f64 * OUTPUT_BUFFER_SECS) as u32;
+    match *supported {
+        cpal::SupportedBufferSize::Range { min, max } => Some(frames.clamp(min, max)),
+        cpal::SupportedBufferSize::Unknown => Some(frames),
+    }
+}
+
+/// Build the output stream; on failure hand the callback back so the caller can retry.
+fn open_stream(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    format: cpal::SampleFormat,
+    ch: usize,
+    cb: Callback,
+    out: &Arc<Out>,
+) -> std::result::Result<cpal::Stream, (anyhow::Error, Callback)> {
+    // Shared so a failed build can return the callback (and its ring buffer) intact.
+    let shared = Arc::new(std::sync::Mutex::new(Some(cb)));
+    #[cfg(target_os = "linux")]
+    let rt = realtime::Promoter::default();
+    macro_rules! build {
+        ($t:ty) => {{
+            let shared = shared.clone();
+            let mut cb: Option<Callback> = None;
+            #[cfg(target_os = "linux")]
+            let rt = rt.clone();
+            let o = out.clone();
+            device.build_output_stream(
+                config,
+                move |d: &mut [$t], _| {
+                    #[cfg(target_os = "linux")]
+                    rt.mark();
+                    if cb.is_none() {
+                        cb = shared.lock().unwrap().take();
+                    }
+                    if let Some(cb) = cb.as_mut() {
+                        cb.fill(d, ch);
+                    }
+                },
+                move |e| {
+                    eprintln!("audio stream error: {e}");
+                    o.broken.store(true, Ordering::SeqCst);
+                },
+                None,
+            )
+        }};
+    }
+    let built = match format {
+        cpal::SampleFormat::F32 => build!(f32),
+        cpal::SampleFormat::I16 => build!(i16),
+        cpal::SampleFormat::U16 => build!(u16),
+        cpal::SampleFormat::I32 => build!(i32),
+        f => {
+            let cb = shared.lock().unwrap().take().expect("callback unused");
+            return Err((anyhow!("Unsupported output sample format {f:?}"), cb));
+        }
+    };
+    match built {
+        Ok(stream) => {
+            #[cfg(target_os = "linux")]
+            rt.spawn();
+            Ok(stream)
+        }
+        Err(error) => {
+            let cb = shared.lock().unwrap().take().expect("a stream that failed to build never ran");
+            Err((error.into(), cb))
+        }
+    }
 }
 
 // ---------------------------------------------------------------- decoding
@@ -868,6 +946,35 @@ mod tests {
             callback.fill(&mut half, 2);
             assert!((half[118] - volume).abs() < 0.005);
         }
+    }
+
+    /// Opens the real default output device: `cargo test -- --ignored real_output`.
+    #[test]
+    #[ignore]
+    fn real_output_accepts_the_larger_buffer() {
+        let out = Arc::new(Out {
+            volume: AtomicU32::new(0f32.to_bits()),
+            paused: AtomicBool::new(true),
+            hold: AtomicBool::new(false),
+            flush: AtomicBool::new(false),
+            broken: AtomicBool::new(false),
+            consumed: AtomicU64::new(0),
+        });
+        let device = cpal::default_host().default_output_device().expect("an output device");
+        let supported = device.default_output_config().unwrap();
+        let frames = output_buffer_frames(supported.sample_rate().0, supported.buffer_size()).unwrap();
+        let mut config: cpal::StreamConfig = supported.config();
+        config.buffer_size = cpal::BufferSize::Fixed(frames);
+        let (_prod, cons) = rtrb::RingBuffer::<f32>::new(1024);
+        let cb = Callback::new(cons, out.clone(), supported.sample_rate().0);
+        let stream = open_stream(&device, &config, supported.sample_format(), supported.channels() as usize, cb, &out)
+            .map_err(|(e, _)| e)
+            .expect("device must accept the requested buffer");
+        stream.play().unwrap();
+        let hold = std::env::var("CADENZA_HOLD_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(0.3);
+        std::thread::sleep(Duration::from_secs_f64(hold));
+        assert!(!out.broken.load(Ordering::SeqCst));
+        println!("buffer {frames} frames at {} Hz (supported {:?})", supported.sample_rate().0, supported.buffer_size());
     }
 
     #[test]

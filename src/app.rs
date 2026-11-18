@@ -116,6 +116,8 @@ pub struct App {
     image_pending: RefCell<HashSet<String>>,
     /// Covers the server could not provide; not asked for again this session.
     image_missing: RefCell<HashSet<String>>,
+    /// Playlists whose server image is a 2×2 collage that needs its tiles squared.
+    collage_images: RefCell<HashSet<String>>,
     image_gate: Arc<tokio::sync::Semaphore>,
     pub history: RefCell<Vec<Route>>,
     pub history_pos: Cell<usize>,
@@ -330,6 +332,7 @@ impl App {
             image_order: RefCell::new(VecDeque::new()),
             image_pending: RefCell::new(HashSet::new()),
             image_missing: RefCell::new(HashSet::new()),
+            collage_images: RefCell::new(HashSet::new()),
             image_gate: Arc::new(tokio::sync::Semaphore::new(8)),
             history: RefCell::new(vec![Route::Page(0)]),
             history_pos: Cell::new(0),
@@ -443,6 +446,9 @@ impl App {
             _ => (0, i.album_artist.clone()),
         };
         let image_id = if i.image_tags.contains_key("Primary") { i.id.clone() } else { String::new() };
+        if kind == 2 && !image_id.is_empty() {
+            self.collage_images.borrow_mut().insert(image_id.clone());
+        }
         let image = self.images.borrow().get(&image_id).cloned();
         Card {
             id: i.id.as_str().into(),
@@ -542,6 +548,7 @@ impl App {
         let path = self.image_path(&id);
         let client = self.online();
         let gate = self.image_gate.clone();
+        let collage = self.collage_images.borrow().contains(&id);
         self.task(|app| async move {
             let key = id.clone();
             let pixels = app
@@ -557,7 +564,17 @@ impl App {
                         }
                     };
                     tokio::task::spawn_blocking(move || {
-                        let img = image::load_from_memory(&bytes).ok()?.into_rgba8();
+                        let mut img = image::load_from_memory(&bytes).ok()?.into_rgba8();
+                        // Covers are shown square everywhere; store the squared copy so
+                        // the desktop's media controls (which read the file) match.
+                        if let Some(square) = crate::artwork::squared(&img, collage) {
+                            img = square;
+                            let mut jpeg = Vec::new();
+                            let rgb = image::DynamicImage::ImageRgba8(img.clone()).into_rgb8();
+                            if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90).encode_image(&rgb).is_ok() {
+                                let _ = std::fs::write(&path, jpeg);
+                            }
+                        }
                         Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(img.as_raw(), img.width(), img.height()))
                     })
                     .await

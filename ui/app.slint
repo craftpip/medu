@@ -18,11 +18,16 @@ export global WindowChrome {
 
 component WindowControls inherits Rectangle {
     property <length> buttons-width: WindowChrome.linux-style ? 84px : 56px;
-    width: root.buttons-width + 40px;
+    property <length> button-size: WindowChrome.linux-style ? 26px : 12px;
+    width: root.buttons-width + 48px;
     height: 28px;
+    // A row places fixed-height items at its top, so centre the row itself
+    // to keep the buttons level with the logo.
     HorizontalLayout {
         x: 0;
+        y: (root.height - root.button-size) / 2;
         width: root.buttons-width;
+        height: root.button-size;
         alignment: center;
         spacing: WindowChrome.linux-style ? 2px : 8px;
         for button in [
@@ -30,8 +35,8 @@ component WindowControls inherits Rectangle {
             { action: "minimize", color: #febc2e, label: "−" },
             { action: "maximize", color: #28c840, label: "+" }
         ]: Rectangle {
-            width: WindowChrome.linux-style ? 26px : 12px;
-            height: WindowChrome.linux-style ? 26px : 12px;
+            width: root.button-size;
+            height: root.button-size;
             border-radius: WindowChrome.linux-style ? 13px : 6px;
             background: WindowChrome.linux-style ? (touch.has-hover ? Theme.hover : transparent) : button.color;
             if !WindowChrome.linux-style: Text {
@@ -57,9 +62,10 @@ component WindowControls inherits Rectangle {
     }
     Image {
         x: root.buttons-width + 8px;
-        y: (parent.height - self.height) / 2;
-        width: 32px;
-        height: 32px;
+        // The waveform's ink sits ~1px above the middle of its square.
+        y: (parent.height - self.height) / 2 + 1px;
+        width: 40px;
+        height: 40px;
         source: @image-url("icons/logo-mark.svg");
         colorize: Theme.text;
         image-fit: contain;
