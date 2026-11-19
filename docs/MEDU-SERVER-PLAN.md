@@ -1,12 +1,14 @@
 # MĒDU Server support: plan
 
-Status: planned, not implemented. Implement once AudioMuse has analysed the
-library (local acoustic analysis is already complete, so Similar/Radio can be
-built and tested against real data any time).
+Status: implemented (`src/medu.rs`). Radio, Similar, Like/Not for me and For you
+were tested against the real gateway. Vibe search is wired but untested until
+AudioMuse is configured on the server (it answers 503 now, so the section stays
+hidden). Differences from the plan below: the queue header shows just "Radio"
+(the seed title did not fit), and "Play all" on the For you shelf was not added.
 
 ## Connection: no new setting
 
-MĒDU Server (`cadenza-backend`) is a Jellyfin-compatible gateway. The user signs
+MĒDU Server (`medu-server`) is a Jellyfin-compatible gateway. The user signs
 in with the gateway address (e.g. `http://10.69.1.164:8097`) in the existing
 **Server** field; login, browsing, artwork and streaming pass through unchanged.
 

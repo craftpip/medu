@@ -1,0 +1,477 @@
+// MĒDU Echo: stream this computer's sound to your other devices (src/echo/).
+import { ComboBox, CheckBox } from "std-widgets.slint";
+import { Theme, Icons, IconButton, Pill, Toggle, Bar, Ico } from "common.slint";
+
+// A device in the "Stream sound" picker.
+export struct EchoTarget {
+    id: string,
+    name: string,
+    status: string,
+    checked: bool,
+    enabled: bool,
+}
+
+// A stream playing here (or asking to), for the receive banner.
+export struct EchoLive {
+    stream: string,
+    title: string,
+    status: string,
+    level: float,
+    volume: float,
+    muted: bool,
+    asking: bool,
+    relayed: bool,
+}
+
+// One receiver of the stream we send.
+export struct EchoReceiverRow {
+    name: string,
+    status: string,
+}
+
+export global Echo {
+    // Connected to a MĒDU Server with Echo.
+    in property <bool> available;
+    // This computer can capture its sound (else `unsupported-text` says why).
+    in property <bool> can-send;
+    in property <string> unsupported-text;
+
+    // Settings
+    in-out property <bool> mono;
+    // 0 = Everything, 1 = Everything except MĒDU's music, 2 = Ask each time
+    in-out property <int> default-source;
+    in-out property <bool> repeat: true;
+    // 0 = Automatically, 1 = Ask first, 2 = Off
+    in-out property <int> accept;
+    // 0 = Lowest delay, 1 = Balanced, 2 = Smooth
+    in-out property <int> delay: 1;
+    in-out property <float> volume: 1;
+    in-out property <int> output-index;
+    in property <[string]> output-names: ["Same as the music"];
+    callback changed();
+
+    // Picker
+    in property <[EchoTarget]> targets;
+    in property <bool> all-checked: true;
+    in property <bool> loading;
+    // 0 = Everything, 1 = Everything except MĒDU's music, 2 = One app
+    in-out property <int> what;
+    in property <[string]> apps;
+    in-out property <int> app-index;
+    callback open-picker();
+    callback toggle-target(int);
+    callback all-devices();
+    callback start();
+    callback stop();
+    // Ctrl+Shift+L: start with the last targets, or stop.
+    callback shortcut();
+
+    // While streaming
+    in property <bool> streaming;
+    in property <string> strip-text;
+    in property <float> send-level;
+    in property <[EchoReceiverRow]> receivers;
+
+    // Receiving
+    in property <[EchoLive]> live;
+    callback leave(string);
+    callback listen(string);
+    callback ignore(string);
+    callback set-volume(string, float);
+    callback toggle-mute(string);
+}
+
+component EchoGroup inherits VerticalLayout {
+    in property <string> title;
+    in property <string> footer;
+    spacing: 8px;
+    if root.title != "": Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 700;
+    }
+    Rectangle {
+        border-radius: 10px;
+        background: Theme.panel;
+        VerticalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            spacing: 12px;
+            @children
+        }
+    }
+
+    if root.footer != "": Text {
+        text: root.footer;
+        color: Theme.text-dim;
+        font-size: 11px;
+        wrap: word-wrap;
+    }
+}
+
+component EchoRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> note;
+    spacing: 16px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 3px;
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+
+        if root.note != "": Text {
+            text: root.note;
+            color: Theme.text-dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        @children
+    }
+}
+
+// Settings → MĒDU Echo.
+export component EchoSettings inherits VerticalLayout {
+    spacing: 20px;
+    if Echo.can-send: EchoGroup {
+        title: "Sending";
+        footer: "Plays this computer's sound (a video, a game, any app) on your other devices, mixed over their music. Changes restart a live stream.";
+        EchoRow {
+            title: "Quality";
+            note: "Uncompressed, for the lowest delay: about 3.2 Mbit/s per device.";
+            Text {
+                text: "Lossless (PCM)";
+                color: Theme.text-dim;
+                font-size: 13px;
+            }
+        }
+
+        EchoRow {
+            title: "Channels";
+            ComboBox {
+                width: 150px;
+                model: ["Stereo", "Mono"];
+                current-index: Echo.mono ? 1 : 0;
+                selected => {
+                    Echo.mono = self.current-index == 1;
+                    Echo.changed();
+                }
+            }
+        }
+
+        EchoRow {
+            title: "Packet Repeat";
+            note: "Sends every packet twice, so a lost one doesn't click. Off halves the bandwidth.";
+            Toggle {
+                checked <=> Echo.repeat;
+                toggled => {
+                    Echo.changed();
+                }
+            }
+        }
+    }
+    if !Echo.can-send: EchoGroup {
+        title: "Sending";
+        Text {
+            text: Echo.unsupported-text;
+            color: Theme.text-dim;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+    }
+    EchoGroup {
+        title: "Receiving";
+        footer: Echo.available ? "" : "MĒDU Echo needs a MĒDU Server.";
+        EchoRow {
+            title: "Play Echo From My Other Computers";
+            ComboBox {
+                width: 150px;
+                model: ["Automatically", "Ask first", "Off"];
+                current-index <=> Echo.accept;
+                selected => {
+                    Echo.changed();
+                }
+            }
+        }
+
+        EchoRow {
+            title: "Delay vs. Smoothness";
+            note: "Smooth waits longer, for weak Wi-Fi.";
+            ComboBox {
+                width: 150px;
+                model: ["Lowest delay", "Balanced", "Smooth"];
+                current-index <=> Echo.delay;
+                selected => {
+                    Echo.changed();
+                }
+            }
+        }
+
+        EchoRow {
+            title: "Echo Volume";
+            note: "Separate from the music volume.";
+            Bar {
+                width: 150px;
+                height: 14px;
+                value: Echo.volume;
+                maximum: 1;
+                released(v) => {
+                    Echo.volume = v;
+                    Echo.changed();
+                }
+            }
+        }
+
+        EchoRow {
+            title: "Output Device";
+            ComboBox {
+                width: 230px;
+                model: Echo.output-names;
+                current-index <=> Echo.output-index;
+                selected => {
+                    Echo.changed();
+                }
+            }
+        }
+    }
+}
+
+component Level inherits Rectangle {
+    in property <float> value;
+    in property <color> fill: Theme.accent;
+    height: 3px;
+    border-radius: 1.5px;
+    background: Theme.track;
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.value * 1.4, 0, 1);
+        border-radius: parent.border-radius;
+        background: root.fill;
+        animate width { duration: 120ms; }
+    }
+}
+
+// "Stream sound": opens the picker; accent while streaming.
+export component EchoButton inherits IconButton {
+    icon: @image-url("icons/speaker.svg");
+    active: Echo.streaming;
+    clicked => {
+        Echo.open-picker();
+        popup.show();
+    }
+    popup := PopupWindow {
+        // The button sits at the right of the sidebar: open towards the window.
+        x: -200px;
+        y: -self.height - 8px;
+        width: 290px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.menu;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.menu-border;
+            drop-shadow-blur: 14px;
+            drop-shadow-color: Theme.menu-shadow;
+        }
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            Text {
+                text: Echo.streaming ? "Streaming this computer's sound" : "Stream this computer's sound to";
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 700;
+            }
+            if Echo.streaming: VerticalLayout {
+                spacing: 4px;
+                for r in Echo.receivers: HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: r.name;
+                        color: Theme.text;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: r.status;
+                        color: Theme.text-dim;
+                        font-size: 12px;
+                    }
+                }
+                Pill {
+                    text: "Stop";
+                    icon: Icons.close;
+                    clicked => {
+                        Echo.stop();
+                        popup.close();
+                    }
+                }
+            }
+            if !Echo.streaming: VerticalLayout {
+                spacing: 6px;
+                if Echo.loading && Echo.targets.length == 0: Text {
+                    text: "Looking for your devices…";
+                    color: Theme.text-dim;
+                    font-size: 12px;
+                }
+                if !Echo.loading && Echo.targets.length == 0: Text {
+                    text: "None of your other devices is online with MĒDU.";
+                    color: Theme.text-dim;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                if Echo.targets.length > 1: CheckBox {
+                    text: "All my devices";
+                    checked: Echo.all-checked;
+                    toggled => {
+                        Echo.all-devices();
+                    }
+                }
+                for t[i] in Echo.targets: CheckBox {
+                    text: t.enabled ? t.name : t.name + " (" + t.status + ")";
+                    checked: t.checked;
+                    enabled: t.enabled;
+                    toggled => {
+                        Echo.toggle-target(i);
+                    }
+                }
+                if Echo.targets.length > 4: Text {
+                    text: "More than 4 devices can strain 2.4 GHz Wi-Fi.";
+                    color: Theme.text-dim;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+                Pill {
+                    text: "Start";
+                    primary: true;
+                    icon: @image-url("icons/speaker.svg");
+                    clicked => {
+                        Echo.start();
+                        popup.close();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The streaming strip and the receive banners: quiet lines above the artwork.
+component Dot inherits VerticalLayout {
+    alignment: center;
+    Rectangle {
+        width: 7px;
+        height: 7px;
+        border-radius: 3.5px;
+        background: Theme.danger;
+    }
+}
+
+export component EchoPanel inherits VerticalLayout {
+    spacing: 4px;
+    if Echo.streaming: HorizontalLayout {
+        height: 20px;
+        spacing: 6px;
+        Dot { }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: Echo.strip-text;
+                color: Theme.text-dim;
+                font-size: 11px;
+                overflow: elide;
+            }
+            Level {
+                height: 2px;
+                value: Echo.send-level;
+            }
+        }
+        IconButton {
+            width: 20px;
+            icon: Icons.close;
+            size: 11px;
+            clicked => {
+                Echo.stop();
+            }
+        }
+    }
+    for l in Echo.live: VerticalLayout {
+        spacing: 2px;
+        HorizontalLayout {
+            height: 20px;
+            spacing: 6px;
+            Dot { }
+            Text {
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                text: l.asking ? l.title : l.title + " · " + l.status;
+                color: Theme.text-dim;
+                font-size: 11px;
+                overflow: elide;
+            }
+            if l.asking: Pill {
+                height: 20px;
+                text: "Listen";
+                primary: true;
+                has-icon: false;
+                clicked => {
+                    Echo.listen(l.stream);
+                }
+            }
+            if !l.asking: IconButton {
+                width: 20px;
+                icon: l.muted ? Icons.mute : Icons.volume;
+                size: 11px;
+                clicked => {
+                    Echo.toggle-mute(l.stream);
+                }
+            }
+            IconButton {
+                width: 20px;
+                icon: Icons.close;
+                size: 11px;
+                clicked => {
+                    if l.asking {
+                        Echo.ignore(l.stream);
+                    } else {
+                        Echo.leave(l.stream);
+                    }
+                }
+            }
+        }
+        if !l.asking: HorizontalLayout {
+            padding-left: 13px;
+            spacing: 6px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Level {
+                    height: 2px;
+                    value: l.level;
+                }
+            }
+            Bar {
+                width: 70px;
+                height: 12px;
+                value: l.volume;
+                maximum: 1;
+                moved(v) => {
+                    Echo.set-volume(l.stream, v);
+                }
+            }
+        }
+    }
+}

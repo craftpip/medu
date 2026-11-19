@@ -39,7 +39,11 @@ pub const L_TOP: i32 = 8;
 pub const L_RECENT: i32 = 9;
 /// Tracks of the queue that already played, most recent first.
 pub const L_QHISTORY: i32 = 10;
-const LIST_COUNT: usize = 11;
+/// Just the current track, for the now-playing context menu.
+pub const L_NOW: i32 = 11;
+/// Songs on the Radio page; each one starts a radio.
+pub const L_RADIO: i32 = 12;
+const LIST_COUNT: usize = 13;
 
 const IMAGE_SIZE: u32 = 256;
 const IMAGE_MEMORY_LIMIT: usize = 260;
@@ -116,8 +120,9 @@ pub struct App {
     image_pending: RefCell<HashSet<String>>,
     /// Covers the server could not provide; not asked for again this session.
     image_missing: RefCell<HashSet<String>>,
-    /// Playlists whose server image is a 2×2 collage that needs its tiles squared.
-    collage_images: RefCell<HashSet<String>>,
+    /// Playlists (id → etag) whose cover we build from their tracks' covers, since
+    /// Jellyfin's own 2×2 collages squeeze non-square covers into their tiles.
+    collage_images: RefCell<HashMap<String, String>>,
     image_gate: Arc<tokio::sync::Semaphore>,
     pub history: RefCell<Vec<Route>>,
     pub history_pos: Cell<usize>,
@@ -132,6 +137,47 @@ pub struct App {
     pub shift_timer: slint::Timer,
     /// Queue position last shown, to tell which way the list should slide.
     pub shown_index: Cell<Option<usize>>,
+    /// The endless MĒDU Server radio feeding the queue, if one is playing.
+    pub radio: RefCell<Option<crate::playback::Radio>>,
+    /// Plain search results, kept so vibe matches can be put above them later.
+    search_tracks: RefCell<Vec<Track>>,
+    /// Bumped per suggestions load, so a slower earlier load cannot win.
+    suggestions_gen: Cell<u64>,
+    /// The socket that lets the user's other devices control this one (`remote.rs`).
+    pub remote_task: RefCell<Option<tokio::task::JoinHandle<()>>>,
+    /// Volume to restore when unmuted; set while muted.
+    pub muted_volume: Cell<Option<f32>>,
+    pub report_timer: slint::Timer,
+    /// MĒDU Party (`party.rs`): the device in control when it isn't this computer.
+    pub target: RefCell<Option<crate::party::Target>>,
+    pub remote_view: RefCell<crate::party::RemoteView>,
+    pub devices: RefCell<Vec<crate::party::Device>>,
+    pub party_timer: slint::Timer,
+    pub party_open: Cell<bool>,
+    pub party_busy: Cell<bool>,
+    /// Track ids waiting for a device ("Play on…"), and the tracks themselves.
+    pub party_send: RefCell<Option<Vec<String>>>,
+    pub party_send_tracks: RefCell<Vec<Track>>,
+    pub party_volume: Cell<Option<u8>>,
+    pub party_volume_timer: slint::Timer,
+    /// Until then, keep the target the user just picked while the server catches up.
+    pub party_hold: Cell<Option<std::time::Instant>>,
+    pub party_socket: RefCell<Option<tokio::task::JoinHandle<()>>>,
+    pub party_socket_up: Arc<std::sync::atomic::AtomicBool>,
+    /// The active device's queue while following it, and what it was fetched for.
+    pub remote_queue: RefCell<(Vec<Track>, Option<usize>)>,
+    pub remote_queue_key: RefCell<String>,
+    pub remote_queue_indexes: RefCell<Vec<usize>>,
+    /// Track id → the item whose cover shows it, looked up for tracks playing elsewhere
+    /// (the device list names the album's cover even when the track has its own).
+    pub remote_art: RefCell<HashMap<String, String>>,
+    /// Track id → artist id, from the same lookup.
+    pub remote_artist: RefCell<HashMap<String, String>>,
+    /// Track id → the full track, looked up for tracks playing elsewhere.
+    pub remote_tracks: RefCell<HashMap<String, Track>>,
+    /// The account last-playback this computer last took into its own queue.
+    pub adopted_key: RefCell<String>,
+    pub remote_art_pending: RefCell<HashSet<String>>,
 }
 
 fn activity_time() -> u64 {
@@ -305,6 +351,7 @@ impl App {
         lib.set_artist_tracks(lm(L_ARTIST));
         lib.set_home_top(lm(L_TOP));
         lib.set_home_recent(lm(L_RECENT));
+        lib.set_radio_tracks(lm(L_RADIO));
         // The player window shows the same queue.
         lib.set_queue_history(lm(L_QHISTORY));
         mini.global::<Lib>().set_queue(lm(L_QUEUE));
@@ -332,7 +379,7 @@ impl App {
             image_order: RefCell::new(VecDeque::new()),
             image_pending: RefCell::new(HashSet::new()),
             image_missing: RefCell::new(HashSet::new()),
-            collage_images: RefCell::new(HashSet::new()),
+            collage_images: RefCell::new(HashMap::new()),
             image_gate: Arc::new(tokio::sync::Semaphore::new(8)),
             history: RefCell::new(vec![Route::Page(0)]),
             history_pos: Cell::new(0),
@@ -346,6 +393,33 @@ impl App {
             tick_timer: slint::Timer::default(),
             shift_timer: slint::Timer::default(),
             shown_index: Cell::new(None),
+            radio: RefCell::new(None),
+            search_tracks: RefCell::new(Vec::new()),
+            suggestions_gen: Cell::new(0),
+            remote_task: RefCell::new(None),
+            muted_volume: Cell::new(None),
+            report_timer: slint::Timer::default(),
+            target: RefCell::new(None),
+            remote_view: RefCell::new(Default::default()),
+            devices: RefCell::new(Vec::new()),
+            party_timer: slint::Timer::default(),
+            party_open: Cell::new(false),
+            party_busy: Cell::new(false),
+            party_send: RefCell::new(None),
+            party_send_tracks: RefCell::new(Vec::new()),
+            party_volume: Cell::new(None),
+            party_volume_timer: slint::Timer::default(),
+            party_hold: Cell::new(None),
+            party_socket: RefCell::new(None),
+            party_socket_up: Default::default(),
+            remote_queue: RefCell::new((Vec::new(), None)),
+            remote_queue_key: RefCell::new(String::new()),
+            remote_queue_indexes: RefCell::new(Vec::new()),
+            remote_art: RefCell::new(HashMap::new()),
+            remote_artist: RefCell::new(HashMap::new()),
+            remote_tracks: RefCell::new(HashMap::new()),
+            adopted_key: RefCell::new(String::new()),
+            remote_art_pending: RefCell::new(HashSet::new()),
             paths,
         })
     }
@@ -445,9 +519,9 @@ impl App {
             ),
             _ => (0, i.album_artist.clone()),
         };
-        let image_id = if i.image_tags.contains_key("Primary") { i.id.clone() } else { String::new() };
-        if kind == 2 && !image_id.is_empty() {
-            self.collage_images.borrow_mut().insert(image_id.clone());
+        let image_id = if kind == 2 || i.image_tags.contains_key("Primary") { i.id.clone() } else { String::new() };
+        if kind == 2 {
+            self.collage_images.borrow_mut().insert(image_id.clone(), i.etag.clone().unwrap_or_default());
         }
         let image = self.images.borrow().get(&image_id).cloned();
         Card {
@@ -486,6 +560,46 @@ impl App {
             .collect();
         self.list_models[list as usize].set_vec(rows);
         self.lists.borrow_mut()[list as usize] = tracks;
+    }
+
+    /// Fill a list from consecutive sections, each headed by its title ("" for none).
+    pub fn set_list_sections(&self, list: i32, sections: Vec<(String, Vec<Track>)>) {
+        let mut rows = Vec::new();
+        let mut tracks = Vec::new();
+        for (title, section) in sections {
+            for (i, t) in section.into_iter().enumerate() {
+                let header = if i == 0 { title.as_str() } else { "" };
+                rows.push(self.track_row(&t, &(tracks.len() + 1).to_string(), header));
+                tracks.push(t);
+            }
+        }
+        self.list_models[list as usize].set_vec(rows);
+        self.lists.borrow_mut()[list as usize] = tracks;
+    }
+
+    /// Drop every copy of a track from a list, keeping section headers in place.
+    pub fn remove_from_list(&self, list: i32, id: &str) {
+        let model = &self.list_models[list as usize];
+        let mut lists = self.lists.borrow_mut();
+        let tracks = &mut lists[list as usize];
+        let mut i = tracks.len();
+        while i > 0 {
+            i -= 1;
+            if tracks[i].id != id || i >= model.row_count() {
+                continue;
+            }
+            let header = model.row_data(i).map(|r| r.header).unwrap_or_default();
+            tracks.remove(i);
+            model.remove(i);
+            if !header.is_empty() && i < model.row_count() {
+                if let Some(mut next) = model.row_data(i) {
+                    if next.header.is_empty() {
+                        next.header = header;
+                        model.set_row_data(i, next);
+                    }
+                }
+            }
+        }
     }
 
     pub fn list_track(&self, list: i32, index: i32) -> Option<Track> {
@@ -545,10 +659,14 @@ impl App {
         if self.image_missing.borrow().contains(&id) || !self.image_pending.borrow_mut().insert(id.clone()) {
             return;
         }
-        let path = self.image_path(&id);
         let client = self.online();
         let gate = self.image_gate.clone();
-        let collage = self.collage_images.borrow().contains(&id);
+        let mosaic_etag = self.collage_images.borrow().get(&id).cloned();
+        if let Some(etag) = mosaic_etag {
+            self.need_mosaic(id, etag, client, gate);
+            return;
+        }
+        let path = self.image_path(&id);
         self.task(|app| async move {
             let key = id.clone();
             let pixels = app
@@ -567,7 +685,7 @@ impl App {
                         let mut img = image::load_from_memory(&bytes).ok()?.into_rgba8();
                         // Covers are shown square everywhere; store the squared copy so
                         // the desktop's media controls (which read the file) match.
-                        if let Some(square) = crate::artwork::squared(&img, collage) {
+                        if let Some(square) = crate::artwork::squared(&img, false) {
                             img = square;
                             let mut jpeg = Vec::new();
                             let rgb = image::DynamicImage::ImageRgba8(img.clone()).into_rgb8();
@@ -582,26 +700,78 @@ impl App {
                 })
                 .await
                 .flatten();
-            app.image_pending.borrow_mut().remove(&key);
-            if pixels.is_none() && !app.offline() {
-                app.image_missing.borrow_mut().insert(key.clone());
-            }
-            if let Some(px) = pixels {
-                let img = Image::from_rgba8(px);
-                app.images.borrow_mut().insert(key.clone(), img.clone());
-                app.apply_image(&key, Some(img));
-                // Bound memory use: forget the least recently loaded covers.
-                let evicted = {
-                    let mut order = app.image_order.borrow_mut();
-                    order.push_back(key);
-                    (order.len() > IMAGE_MEMORY_LIMIT).then(|| order.pop_front()).flatten()
-                };
-                if let Some(old) = evicted {
-                    app.images.borrow_mut().remove(&old);
-                    app.apply_image(&old, None);
-                }
-            }
+            app.image_loaded(key, pixels);
         });
+    }
+
+    /// Build (or load the cached) playlist cover from its tracks' covers.
+    fn need_mosaic(self: &Rc<Self>, id: String, etag: String, client: Option<Client>, gate: Arc<tokio::sync::Semaphore>) {
+        // The etag changes with the playlist, so an edited playlist gets a new cover.
+        let tag: String = etag.chars().filter(|c| c.is_ascii_alphanumeric()).take(16).collect();
+        let path = self.paths.images.join(format!("{id}-{tag}.mosaic"));
+        let images = self.paths.images.clone();
+        self.task(|app| async move {
+            let key = id.clone();
+            let pixels = app
+                .bg(async move {
+                    if let Ok(bytes) = tokio::fs::read(&path).await {
+                        return decode_pixels(bytes).await;
+                    }
+                    let client = client?;
+                    let ids = client.playlist_cover_ids(&id).await.ok()?;
+                    let mut covers = Vec::new();
+                    for cover in ids {
+                        let file = images.join(format!("{cover}.img"));
+                        let bytes = match tokio::fs::read(&file).await {
+                            Ok(b) => b,
+                            Err(_) => {
+                                let _permit = gate.acquire().await.ok()?;
+                                let Ok(b) = client.image_bytes(&cover, IMAGE_SIZE).await else { continue };
+                                let _ = tokio::fs::write(&file, &b).await;
+                                b
+                            }
+                        };
+                        covers.push(bytes);
+                    }
+                    let jpeg = tokio::task::spawn_blocking(move || {
+                        let covers: Vec<_> = covers.iter().filter_map(|b| image::load_from_memory(b).ok()).map(|i| i.into_rgba8()).collect();
+                        let img = crate::artwork::mosaic(&covers, IMAGE_SIZE)?;
+                        let mut jpeg = Vec::new();
+                        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
+                            .encode_image(&image::DynamicImage::ImageRgba8(img).into_rgb8())
+                            .ok()?;
+                        Some(jpeg)
+                    })
+                    .await
+                    .ok()??;
+                    let _ = tokio::fs::write(&path, &jpeg).await;
+                    decode_pixels(jpeg).await
+                })
+                .await
+                .flatten();
+            app.image_loaded(key, pixels);
+        });
+    }
+
+    fn image_loaded(&self, key: String, pixels: Option<SharedPixelBuffer<Rgba8Pixel>>) {
+        self.image_pending.borrow_mut().remove(&key);
+        if pixels.is_none() && !self.offline() {
+            self.image_missing.borrow_mut().insert(key.clone());
+        }
+        let Some(px) = pixels else { return };
+        let img = Image::from_rgba8(px);
+        self.images.borrow_mut().insert(key.clone(), img.clone());
+        self.apply_image(&key, Some(img));
+        // Bound memory use: forget the least recently loaded covers.
+        let evicted = {
+            let mut order = self.image_order.borrow_mut();
+            order.push_back(key);
+            (order.len() > IMAGE_MEMORY_LIMIT).then(|| order.pop_front()).flatten()
+        };
+        if let Some(old) = evicted {
+            self.images.borrow_mut().remove(&old);
+            self.apply_image(&old, None);
+        }
     }
 
     /// Put a freshly loaded cover into (or evict it from) every row that shows it.
@@ -644,7 +814,12 @@ impl App {
             d.image = img.clone();
             lib.set_detail(d);
         }
-        let current = self.q.borrow().current().map(|t| t.image_id.clone());
+        // The cover on the player bar: the followed device's track, or this computer's.
+        let current = if self.target.borrow().is_some() {
+            self.remote_image_id()
+        } else {
+            self.q.borrow().current().map(|t| t.image_id.clone())
+        };
         if current.as_deref() == Some(id) {
             self.each_player(|p| {
                 p.set_art(img.clone());
@@ -734,6 +909,7 @@ impl App {
             Route::Page(6) => self.load_history(),
             Route::Page(7) => self.refresh_downloads(),
             Route::Page(12) => self.refresh_cache_info(),
+            Route::Page(15) => self.load_radio(),
             Route::Page(_) => {}
             Route::Search(q) => self.load_search(q),
             Route::Album(id) => self.load_detail(id, false),
@@ -753,10 +929,10 @@ impl App {
         }
         self.load_playlists();
         self.task(|app| async move {
-            let (c1, c2, c3, c4, c5) = (c.clone(), c.clone(), c.clone(), c.clone(), c.clone());
+            app.load_suggestions();
+            let (c1, c2, c4, c5) = (c.clone(), c.clone(), c.clone(), c.clone());
             let latest = app.fetch(async move { c1.latest_albums(24).await });
             let random = app.bg(async move { c2.random_albums(24).await });
-            let suggestions = app.bg(async move { c3.suggestions(12).await });
             let new = app.bg(async move { c4.new_releases(24).await });
             let artists = app.bg(async move { c5.new_artists(24).await });
             match latest.await {
@@ -764,9 +940,6 @@ impl App {
                 None => {
                     app.loaded.borrow_mut().remove(&0);
                 }
-            }
-            if let Some(Ok(t)) = suggestions.await {
-                app.set_list(L_RECENT, t, false);
             }
             if let Some(Ok(items)) = new.await {
                 app.set_cards(&app.cards.home_new, &items);
@@ -780,15 +953,128 @@ impl App {
         });
     }
 
+    /// The Home shelf of suggested tracks: "For you" from a MĒDU Server, else Jellyfin's.
+    pub fn load_suggestions(self: &Rc<Self>) {
+        let Some(c) = self.online() else { return };
+        let generation = self.suggestions_gen.get() + 1;
+        self.suggestions_gen.set(generation);
+        self.task(|app| async move {
+            let result = app
+                .bg(async move {
+                    if c.medu() {
+                        match c.for_you(12).await {
+                            Ok(p) if !p.tracks.is_empty() => return Ok((p.tracks, true)),
+                            Ok(_) => {}
+                            Err(e) => eprintln!("MĒDU Server: For you failed: {e:#}"),
+                        }
+                    }
+                    c.suggestions(12).await.map(|t| (t, false))
+                })
+                .await;
+            if app.suggestions_gen.get() != generation {
+                return;
+            }
+            if let Some(Ok((tracks, for_you))) = result {
+                app.ui.global::<Lib>().set_suggestions_title(if for_you { "For you" } else { "Suggestions" }.into());
+                app.set_list(L_RECENT, tracks, false);
+            }
+        });
+    }
+
     pub fn load_similar(self: &Rc<Self>, id: String) {
         self.set_list(L_TOP, Vec::new(), false);
         let Some(c) = self.online() else { return };
         self.task(|app| async move {
             let id2 = id.clone();
-            if let Some(t) = app.fetch(async move { c.instant_mix(&id2).await }).await {
-                if matches!(app.route(), Route::Similar(i, _) if i == id) {
-                    app.set_list(L_TOP, t, false);
+            let result = app
+                .fetch(async move {
+                    if c.medu() {
+                        match c.similar(&id2, 50).await {
+                            Ok(p) if !p.tracks.is_empty() => {
+                                let by_sound = p.by_sound();
+                                return Ok((p.tracks, Some(by_sound)));
+                            }
+                            Ok(_) => {}
+                            Err(e) => eprintln!("MĒDU Server: similar failed: {e:#}"),
+                        }
+                    }
+                    c.instant_mix(&id2).await.map(|t| (t, None))
+                })
+                .await;
+            let Some((tracks, by_sound)) = result else { return };
+            let Route::Similar(i, title) = app.route() else { return };
+            if i != id {
+                return;
+            }
+            let header = match by_sound {
+                Some(true) => format!("Sounds like “{title}”"),
+                Some(false) => format!("Same genre as “{title}”"),
+                None => String::new(),
+            };
+            app.set_list_sections(L_TOP, vec![(header, tracks)]);
+        });
+    }
+
+    /// The Radio page: songs to start a radio from, picked from your taste,
+    /// favourites and recent plays. Refresh deals a new set.
+    pub fn load_radio(self: &Rc<Self>) {
+        let Some(c) = self.online() else { return };
+        if !self.loaded.borrow_mut().insert(15) {
+            return;
+        }
+        self.task(|app| async move {
+            let result = app
+                .fetch(async move {
+                    use rand::seq::SliceRandom;
+                    let picks = async {
+                        if c.medu() {
+                            if let Ok(p) = c.for_you(12).await {
+                                if !p.tracks.is_empty() {
+                                    return p.tracks;
+                                }
+                            }
+                        }
+                        c.suggestions(12).await.unwrap_or_default()
+                    };
+                    let favorites = async { c.favorite_items("Audio").await.map(|i| i.iter().map(Track::from).collect::<Vec<_>>()).unwrap_or_default() };
+                    let recent = c.recently_played(40);
+                    let (picks, mut favorites, recent) = tokio::join!(picks, favorites, recent);
+                    let mut recent = recent?;
+                    let mut rng = rand::thread_rng();
+                    favorites.shuffle(&mut rng);
+                    recent.shuffle(&mut rng);
+                    anyhow::Ok(radio_sections(c.medu(), picks, favorites, recent))
+                })
+                .await;
+            match result {
+                Some(sections) => app.set_list_sections(L_RADIO, sections),
+                None => {
+                    app.loaded.borrow_mut().remove(&15);
                 }
+            }
+        });
+    }
+
+    /// Ask the server whether it is a MĒDU Server and refresh what depends on it.
+    pub fn probe_medu(self: &Rc<Self>) {
+        let Some(c) = self.online() else { return };
+        self.task(|app| async move {
+            let c2 = c.clone();
+            let Some(found) = app.bg(async move { c2.medu_probe().await }).await else { return };
+            // The client may have been replaced (sign-out, new sign-in) meanwhile.
+            let current = app.client.borrow().as_ref().map(|x| std::sync::Arc::ptr_eq(&x.medu, &c.medu)).unwrap_or(false);
+            if !current {
+                return;
+            }
+            let prefs = app.ui.global::<Prefs>();
+            let changed = prefs.get_medu_server() != found;
+            prefs.set_medu_server(found);
+            app.party_schedule();
+            if found {
+                app.party_refresh();
+            }
+            if changed && app.loaded.borrow().contains(&0) {
+                app.load_suggestions();
             }
         });
     }
@@ -1007,16 +1293,31 @@ impl App {
             return;
         }
         let Some(c) = self.online() else { return };
+        // Descriptions ("calm instrumental piano") also go to the server's vibe search.
+        let vibe = (c.medu() && crate::medu::looks_like_vibe(&query)).then(|| {
+            let (c, q) = (c.clone(), query.trim().to_string());
+            self.bg(async move { c.vibe(&q, 12).await })
+        });
         self.task(|app| async move {
             let q = query.clone();
             let Some((albums, artists, tracks)) = app.fetch(async move { c.search(&q).await }).await else { return };
-            if app.route() != Route::Search(query) {
+            if app.route() != Route::Search(query.clone()) {
                 return;
             }
             let mut items = artists;
             items.extend(albums);
             app.set_cards(&app.cards.search, &items);
+            *app.search_tracks.borrow_mut() = tracks.clone();
             app.set_list(L_SEARCH, tracks, false);
+            let Some(vibe) = vibe else { return };
+            // Not ready (409/503) or failed: the section just stays hidden.
+            let Some(Ok(picks)) = vibe.await else { return };
+            if picks.tracks.is_empty() || app.route() != Route::Search(query.clone()) {
+                return;
+            }
+            let plain = app.search_tracks.borrow().clone();
+            let plain_title = if plain.is_empty() { String::new() } else { "Tracks".to_string() };
+            app.set_list_sections(L_SEARCH, vec![(format!("Sounds like “{}”", query.trim()), picks.tracks), (plain_title, plain)]);
         });
     }
 
@@ -1124,7 +1425,7 @@ impl App {
         self.task(|app| async move {
             let (c1, c2, c3, id1, id2, id3) = (c.clone(), c.clone(), c.clone(), id.clone(), id.clone(), id.clone());
             let item = app.bg(async move { c1.item(&id1).await });
-            let tracks = app.bg(async move { c2.artist_tracks(&id2, 5).await });
+            let tracks = app.bg(async move { c2.artist_all_tracks(&id2).await });
             let albums = app.fetch(async move { c3.artist_albums(&id3).await }).await;
             let (item, tracks) = (item.await, tracks.await);
             if app.route() != Route::Artist(id.clone()) {
@@ -1236,4 +1537,50 @@ pub fn plain_text(html: &str) -> String {
         }
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+async fn decode_pixels(bytes: Vec<u8>) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    tokio::task::spawn_blocking(move || {
+        let img = image::load_from_memory(&bytes).ok()?.into_rgba8();
+        Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(img.as_raw(), img.width(), img.height()))
+    })
+    .await
+    .ok()?
+}
+
+/// The Radio page's sections, each song at most once, eight per section.
+fn radio_sections(medu: bool, picks: Vec<Track>, favorites: Vec<Track>, recent: Vec<Track>) -> Vec<(String, Vec<Track>)> {
+    let mut seen = HashSet::new();
+    let mut take = |tracks: Vec<Track>, n: usize| -> Vec<Track> {
+        tracks.into_iter().filter(|t| seen.insert(t.id.clone())).take(n).collect()
+    };
+    let picks_title = if medu { "Picked for you" } else { "Suggested" };
+    [
+        (picks_title, take(picks, 12)),
+        ("From your favourites", take(favorites, 8)),
+        ("From what you played recently", take(recent, 8)),
+    ]
+    .into_iter()
+    .filter(|(_, t)| !t.is_empty())
+    .map(|(title, t)| (title.to_string(), t))
+    .collect()
+}
+
+#[cfg(test)]
+mod radio_page_tests {
+    use super::*;
+
+    fn t(id: &str) -> Track {
+        Track { id: id.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn sections_skip_repeats_and_empty_groups() {
+        let s = radio_sections(true, vec![t("a"), t("b")], vec![t("b"), t("c")], vec![t("a")]);
+        let ids: Vec<(String, Vec<String>)> = s.into_iter().map(|(h, ts)| (h, ts.into_iter().map(|t| t.id).collect())).collect();
+        assert_eq!(ids, vec![
+            ("Picked for you".to_string(), vec!["a".to_string(), "b".to_string()]),
+            ("From your favourites".to_string(), vec!["c".to_string()]),
+        ]);
+    }
 }

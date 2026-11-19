@@ -211,11 +211,35 @@ fn auth_value(value: &str) -> String {
     out
 }
 
-fn auth_header(device_id: &str, token: Option<&str>) -> String {
-    let device = std::env::var("HOSTNAME")
+static DEVICE_NAME: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+/// The name other devices see for this computer (Settings → Device name).
+pub fn set_device_name(name: &str) {
+    let name = name.trim();
+    let name = if name.is_empty() { default_device_name() } else { name.to_string() };
+    if let Ok(mut n) = DEVICE_NAME.write() {
+        *n = name;
+    }
+}
+
+pub fn device_name() -> String {
+    let n = DEVICE_NAME.read().map(|n| n.clone()).unwrap_or_default();
+    if n.is_empty() { default_device_name() } else { n }
+}
+
+/// The computer's host name; GUI sessions often don't export `$HOSTNAME`.
+pub fn default_device_name() -> String {
+    std::env::var("HOSTNAME")
         .or_else(|_| std::env::var("COMPUTERNAME"))
-        .unwrap_or_else(|_| "Desktop".into());
-    auth_header_for(&device, device_id, token)
+        .ok()
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "Desktop".into())
+}
+
+fn auth_header(device_id: &str, token: Option<&str>) -> String {
+    auth_header_for(&device_name(), device_id, token)
 }
 
 fn auth_header_for(device: &str, device_id: &str, token: Option<&str>) -> String {
@@ -245,6 +269,97 @@ mod auth_header_tests {
     }
 }
 
+/// General commands this player handles when another device controls it.
+const CONTROL_COMMANDS: [&str; 9] = [
+    "SetVolume", "Mute", "Unmute", "ToggleMute", "VolumeUp", "VolumeDown", "SetRepeatMode", "SetShuffleQueue", "DisplayMessage",
+];
+
+/// Everything a playback report tells the server about this player.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayState {
+    pub track_id: String,
+    pub position: f64,
+    pub paused: bool,
+    pub play_session: String,
+    /// 0–100.
+    pub volume: u8,
+    pub muted: bool,
+    /// 0 = off, 1 = all, 2 = one
+    pub repeat: i32,
+    pub shuffle: bool,
+    /// Track ids of the whole queue, and where the current one is.
+    pub queue: Vec<String>,
+    pub queue_index: usize,
+}
+
+/// Longest queue sent with a report, so the body stays well under the server's 64 KB.
+const REPORT_QUEUE_MAX: usize = 500;
+
+/// The JSON body of a playback report. The queue is cut to a window around the
+/// current track; each entry's id is its queue position, which is stable enough.
+pub fn report_body(s: &PlayState) -> serde_json::Value {
+    let len = s.queue.len();
+    let start = s.queue_index.saturating_sub(100).min(len.saturating_sub(REPORT_QUEUE_MAX));
+    let end = (start + REPORT_QUEUE_MAX).min(len);
+    let queue: Vec<serde_json::Value> = (start..end)
+        .map(|i| serde_json::json!({ "Id": s.queue[i], "PlaylistItemId": format!("q{i}") }))
+        .collect();
+    serde_json::json!({
+        "ItemId": s.track_id,
+        "PositionTicks": (s.position.max(0.0) * 10_000_000.0) as i64,
+        "IsPaused": s.paused,
+        "IsMuted": s.muted,
+        "VolumeLevel": s.volume,
+        "CanSeek": true,
+        "PlayMethod": "DirectPlay",
+        "PlaySessionId": s.play_session,
+        "RepeatMode": match s.repeat { 1 => "RepeatAll", 2 => "RepeatOne", _ => "RepeatNone" },
+        "ShuffleMode": if s.shuffle { "Shuffle" } else { "Sorted" },
+        // Newer Jellyfin keeps shuffle as PlaybackOrder and ignores ShuffleMode.
+        "PlaybackOrder": if s.shuffle { "Shuffle" } else { "Default" },
+        "PlaylistItemId": format!("q{}", s.queue_index),
+        "NowPlayingQueue": queue,
+    })
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    #[test]
+    fn report_carries_player_state() {
+        let s = PlayState {
+            track_id: "b".into(), position: 1.5, paused: true, play_session: "p".into(),
+            volume: 70, muted: false, repeat: 1, shuffle: true,
+            queue: vec!["a".into(), "b".into(), "c".into()], queue_index: 1,
+        };
+        let v = report_body(&s);
+        assert_eq!(v["PositionTicks"], 15_000_000);
+        assert_eq!(v["VolumeLevel"], 70);
+        assert_eq!(v["RepeatMode"], "RepeatAll");
+        assert_eq!(v["ShuffleMode"], "Shuffle");
+        assert_eq!(v["PlaybackOrder"], "Shuffle");
+        assert_eq!(v["PlaylistItemId"], "q1");
+        assert_eq!(v["NowPlayingQueue"][1], serde_json::json!({"Id": "b", "PlaylistItemId": "q1"}));
+    }
+
+    #[test]
+    fn long_queues_are_cut_around_the_current_track() {
+        let queue: Vec<String> = (0..2000).map(|i| format!("t{i}")).collect();
+        let s = PlayState { queue: queue.clone(), queue_index: 1500, track_id: "t1500".into(), ..Default::default() };
+        let v = report_body(&s);
+        let q = v["NowPlayingQueue"].as_array().unwrap();
+        assert_eq!(q.len(), 500);
+        assert_eq!(q[0]["Id"], "t1400");
+        assert!(q.iter().any(|e| e["PlaylistItemId"] == "q1500"));
+        assert!(serde_json::to_vec(&v).unwrap().len() < 64 * 1024);
+        // Near the end the window still holds 500 entries.
+        let s = PlayState { queue, queue_index: 1999, ..Default::default() };
+        let q = report_body(&s)["NowPlayingQueue"].as_array().unwrap().clone();
+        assert_eq!((q.len(), q[499]["Id"].as_str()), (500, Some("t1999")));
+    }
+}
+
 const ITEM_FIELDS: &str = "ChildCount,Genres";
 const AUDIO_FIELDS: &str = "ParentId";
 
@@ -254,6 +369,8 @@ pub struct Client {
     pub session: Session,
     /// Limit browsing to this music library; `None` shows every library.
     pub library: Option<String>,
+    /// The server is a MĒDU Server (see `medu.rs`); shared by every clone.
+    pub medu: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Client {
@@ -264,7 +381,7 @@ impl Client {
             .pool_idle_timeout(std::time::Duration::from_secs(15))
             .build()
             .expect("http client");
-        Client { http, session, library: None }
+        Client { http, session, library: None, medu: Default::default() }
     }
 
     pub fn auth(&self) -> String {
@@ -459,6 +576,24 @@ impl Client {
         Ok(r.items.iter().filter(|i| i.kind == "Audio").map(Track::from).collect())
     }
 
+    /// Up to four different covers from the start of a playlist, for its mosaic.
+    pub async fn playlist_cover_ids(&self, playlist_id: &str) -> Result<Vec<String>> {
+        let mut q = self.base_query();
+        q.push(("fields", AUDIO_FIELDS.into()));
+        q.push(("limit", "60".into()));
+        let r: ItemsResult = self.get(&format!("/Playlists/{playlist_id}/Items"), &q).await?;
+        let mut ids: Vec<String> = Vec::new();
+        for t in r.items.iter().map(Track::from) {
+            if !t.image_id.is_empty() && !ids.contains(&t.image_id) {
+                ids.push(t.image_id);
+                if ids.len() == 4 {
+                    break;
+                }
+            }
+        }
+        Ok(ids)
+    }
+
     pub async fn item(&self, id: &str) -> Result<Item> {
         self.get(&format!("/Items/{id}"), &self.base_query()).await
     }
@@ -476,32 +611,18 @@ impl Client {
         Ok(r.items)
     }
 
-    pub async fn artist_tracks(&self, artist_id: &str, limit: usize) -> Result<Vec<Track>> {
-        let l = limit.to_string();
-        let r = self
-            .items(&[
-                ("includeItemTypes", "Audio"),
-                ("artistIds", artist_id),
-                ("sortBy", "PlayCount,SortName"),
-                ("sortOrder", "Descending"),
-                ("fields", AUDIO_FIELDS),
-                ("limit", &l),
-            ])
-            .await?;
-        Ok(r.items.iter().map(Track::from).collect())
-    }
-
+    /// Every song by the artist: newest album first, each album in track order.
     pub async fn artist_all_tracks(&self, artist_id: &str) -> Result<Vec<Track>> {
-        let r = self
-            .items(&[
+        let items = self
+            .items_all(&[
                 ("includeItemTypes", "Audio"),
                 ("artistIds", artist_id),
-                ("sortBy", "Album,ParentIndexNumber,IndexNumber,SortName"),
+                ("sortBy", "ProductionYear,Album,ParentIndexNumber,IndexNumber,SortName"),
+                ("sortOrder", "Descending,Ascending,Ascending,Ascending,Ascending"),
                 ("fields", AUDIO_FIELDS),
-                ("limit", "1000"),
             ])
             .await?;
-        Ok(r.items.iter().map(Track::from).collect())
+        Ok(items.iter().map(Track::from).collect())
     }
 
     pub async fn random_tracks(&self, limit: usize) -> Result<Vec<Track>> {
@@ -679,17 +800,35 @@ impl Client {
     }
 
     /// Playback reporting: `event` is "", "/Progress" or "/Stopped".
-    pub async fn report(&self, event: &str, track_id: &str, position: f64, paused: bool, play_session: &str) -> Result<()> {
-        let body = serde_json::json!({
-            "ItemId": track_id,
-            "PositionTicks": (position * 10_000_000.0) as i64,
-            "IsPaused": paused,
-            "CanSeek": true,
-            "PlayMethod": "DirectPlay",
-            "PlaySessionId": play_session,
-        });
-        self.send(reqwest::Method::POST, &format!("/Sessions/Playing{event}"), &[], Some(body)).await?;
+    pub async fn report(&self, event: &str, state: &PlayState) -> Result<()> {
+        self.send(reqwest::Method::POST, &format!("/Sessions/Playing{event}"), &[], Some(report_body(state))).await?;
         Ok(())
+    }
+
+    /// Tell the server what this device can do, so other devices can control it.
+    pub async fn post_capabilities(&self, controllable: bool) -> Result<()> {
+        let body = serde_json::json!({
+            "PlayableMediaTypes": ["Audio"],
+            "SupportsMediaControl": controllable,
+            "SupportedCommands": if controllable { CONTROL_COMMANDS.to_vec() } else { Vec::new() },
+        });
+        self.send(reqwest::Method::POST, "/Sessions/Capabilities/Full", &[], Some(body)).await?;
+        Ok(())
+    }
+
+    /// Tracks by id, in the order asked for; unknown ids are left out.
+    pub async fn tracks_by_ids(&self, ids: &[String]) -> Result<Vec<Track>> {
+        let mut out = Vec::new();
+        for chunk in ids.chunks(100) {
+            let mut q = self.base_query();
+            q.push(("ids", chunk.join(",")));
+            q.push(("fields", AUDIO_FIELDS.into()));
+            let r: ItemsResult = self.get("/Items", &q).await?;
+            out.extend(r.items.iter().filter(|i| i.kind.is_empty() || i.kind == "Audio").map(Track::from));
+        }
+        let pos = |id: &str| ids.iter().position(|x| x.eq_ignore_ascii_case(id)).unwrap_or(usize::MAX);
+        out.sort_by_key(|t| pos(&t.id));
+        Ok(out)
     }
 
     pub async fn image_bytes(&self, item_id: &str, size: u32) -> Result<Vec<u8>> {

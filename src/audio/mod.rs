@@ -6,7 +6,7 @@
 pub mod dsp;
 pub mod stream;
 #[cfg(target_os = "linux")]
-mod realtime;
+pub(crate) mod realtime;
 
 use anyhow::{anyhow, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
