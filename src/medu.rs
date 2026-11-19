@@ -5,9 +5,11 @@
 //! `/backend/v1`. Everything here is best-effort; callers fall back to plain
 //! Jellyfin behaviour when a call fails or the server is not a MĒDU Server.
 
+use crate::config::PlaylistActivity;
 use crate::jellyfin::{Client, Item, Track};
 use anyhow::Result;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -72,6 +74,41 @@ impl Rating {
             Rating::Neutral => "neutral",
         }
     }
+}
+
+/// When each playlist was last played or changed, keyed by playlist id (times in ms).
+pub type ActivityMap = HashMap<String, PlaylistActivity>;
+
+#[derive(Deserialize)]
+struct ActivityBody {
+    #[serde(default)]
+    activity: ActivityMap,
+}
+
+/// Merge the server's playlist activity into this device's, keeping the newest time of
+/// each kind. Returns the local entries the server is missing or has older times for,
+/// to upload (this is also how activity from before the server was connected, or from
+/// while it was unreachable, gets there). The local etag is kept: it is this device's
+/// last look at the playlist and is only used to notice changes.
+pub fn merge_playlist_activity(local: &mut ActivityMap, remote: &ActivityMap) -> ActivityMap {
+    let upload: ActivityMap = local
+        .iter()
+        .filter(|(_, l)| l.last_played > 0 || l.last_updated > 0)
+        .filter(|(id, l)| match remote.get(*id) {
+            Some(r) => l.last_played > r.last_played || l.last_updated > r.last_updated,
+            None => true,
+        })
+        .map(|(id, l)| (id.clone(), l.clone()))
+        .collect();
+    for (id, r) in remote {
+        let entry = local.entry(id.clone()).or_default();
+        entry.last_played = entry.last_played.max(r.last_played);
+        entry.last_updated = entry.last_updated.max(r.last_updated);
+        if entry.etag.is_empty() {
+            entry.etag = r.etag.clone();
+        }
+    }
+    upload
 }
 
 /// Queries that read like a description of a sound rather than a name.
@@ -162,6 +199,26 @@ impl Client {
         parse_picks(&self.backend(reqwest::Method::POST, &format!("/radio/sessions/{session}/next"), &q, None).await?)
     }
 
+    /// This user's playlist activity from all their devices.
+    pub async fn playlist_activity(&self) -> Result<ActivityMap> {
+        let text = self.backend(reqwest::Method::GET, "/playlists/activity", &[], None).await?;
+        Ok(serde_json::from_str::<ActivityBody>(&text)?.activity)
+    }
+
+    /// Send playlist activity (newest wins on the server); returns the merged activity.
+    pub async fn record_playlist_activity(&self, entries: &ActivityMap) -> Result<ActivityMap> {
+        let mut merged = ActivityMap::new();
+        // The server takes up to 500 per request.
+        let entries: Vec<_> = entries.iter().collect();
+        for chunk in entries.chunks(500) {
+            let batch: ActivityMap = chunk.iter().map(|(id, a)| ((*id).clone(), (*a).clone())).collect();
+            let body = serde_json::json!({ "activity": batch });
+            let text = self.backend(reqwest::Method::POST, "/playlists/activity", &[], Some(body)).await?;
+            merged = serde_json::from_str::<ActivityBody>(&text)?.activity;
+        }
+        Ok(merged)
+    }
+
     pub async fn feedback(&self, id: &str, rating: Rating) -> Result<()> {
         let body = serde_json::json!({ "item_id": id, "rating": rating.as_str() });
         self.backend(reqwest::Method::POST, "/feedback", &[], Some(body)).await?;
@@ -200,6 +257,52 @@ mod tests {
         assert!(p.exhausted);
         assert!(p.tracks.is_empty());
         assert!(!p.by_sound());
+    }
+
+    fn activity(played: u64, updated: u64, etag: &str) -> PlaylistActivity {
+        PlaylistActivity { last_played: played, last_updated: updated, etag: etag.into() }
+    }
+
+    #[test]
+    fn playlist_activity_merge_keeps_newest_and_uploads_what_server_lacks() {
+        let mut local = ActivityMap::new();
+        local.insert("newer-here".into(), activity(500, 0, "a"));
+        local.insert("older-here".into(), activity(100, 50, "b"));
+        local.insert("only-here".into(), activity(0, 70, "c"));
+        local.insert("etag-only".into(), activity(0, 0, "d"));
+        local.insert("same".into(), activity(10, 10, "e"));
+        let mut remote = ActivityMap::new();
+        remote.insert("newer-here".into(), activity(400, 30, "x"));
+        remote.insert("older-here".into(), activity(300, 60, "y"));
+        remote.insert("only-there".into(), activity(900, 0, "z"));
+        remote.insert("same".into(), activity(10, 10, "e"));
+
+        let upload = merge_playlist_activity(&mut local, &remote);
+        let mut ids: Vec<_> = upload.keys().map(String::as_str).collect();
+        ids.sort();
+        assert_eq!(ids, ["newer-here", "only-here"]);
+        assert_eq!(upload["newer-here"], activity(500, 0, "a"), "uploads the local values; the server merges");
+
+        assert_eq!(local["newer-here"], activity(500, 30, "a"));
+        assert_eq!(local["older-here"], activity(300, 60, "b"), "an older device never wins");
+        assert_eq!(local["only-there"], activity(900, 0, "z"));
+        assert_eq!(local["only-here"], activity(0, 70, "c"));
+        assert_eq!(local["etag-only"], activity(0, 0, "d"));
+
+        // Once the server has the merged values, there is nothing more to send.
+        let merged_remote = local.clone();
+        assert!(merge_playlist_activity(&mut local, &merged_remote).is_empty());
+    }
+
+    #[test]
+    fn first_connect_uploads_existing_history_and_parses_server_shape() {
+        let mut local = ActivityMap::new();
+        local.insert("p1".into(), activity(5, 0, ""));
+        let remote = serde_json::from_str::<ActivityBody>(r#"{"activity":{}}"#).unwrap().activity;
+        assert_eq!(merge_playlist_activity(&mut local, &remote).len(), 1);
+        let body = serde_json::from_str::<ActivityBody>(
+            r#"{"activity":{"p2":{"last_played":7,"last_updated":3,"etag":"t"}}}"#).unwrap();
+        assert_eq!(body.activity["p2"], activity(7, 3, "t"));
     }
 
     #[test]

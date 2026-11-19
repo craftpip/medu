@@ -63,7 +63,7 @@ mod dashboard_tests {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlaylistActivity {
     pub last_played: u64,

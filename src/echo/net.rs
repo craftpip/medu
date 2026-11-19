@@ -154,7 +154,8 @@ pub fn audio_body(pcm: &[i16], timestamp: u32) -> (Vec<u8>, u8) {
     (body, 0)
 }
 
-/// Timestamp and interleaved samples of an AUDIO body (empty for silence).
+/// Timestamp and interleaved samples of a PCM AUDIO body (empty for silence).
+#[cfg(test)]
 pub fn parse_audio(p: &Packet) -> Option<(u32, Vec<i16>)> {
     if p.body.len() < 4 {
         return None;

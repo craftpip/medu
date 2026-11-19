@@ -134,9 +134,9 @@ pub struct App {
     toast_timer: slint::Timer,
     pub search_timer: slint::Timer,
     pub tick_timer: slint::Timer,
-    pub shift_timer: slint::Timer,
-    /// Queue position last shown, to tell which way the list should slide.
-    pub shown_index: Cell<Option<usize>>,
+    /// The queue last shown (current track id, upcoming ids), to tell which way the
+    /// Next Up list should slide when the track changes.
+    pub shown_queue: RefCell<(Option<String>, Vec<String>)>,
     /// The endless MĒDU Server radio feeding the queue, if one is playing.
     pub radio: RefCell<Option<crate::playback::Radio>>,
     /// Plain search results, kept so vibe matches can be put above them later.
@@ -391,8 +391,7 @@ impl App {
             toast_timer: slint::Timer::default(),
             search_timer: slint::Timer::default(),
             tick_timer: slint::Timer::default(),
-            shift_timer: slint::Timer::default(),
-            shown_index: Cell::new(None),
+            shown_queue: RefCell::new((None, Vec::new())),
             radio: RefCell::new(None),
             search_tracks: RefCell::new(Vec::new()),
             suggestions_gen: Cell::new(0),
@@ -559,6 +558,27 @@ impl App {
             })
             .collect();
         self.list_models[list as usize].set_vec(rows);
+        self.lists.borrow_mut()[list as usize] = tracks;
+    }
+
+    /// Like `set_list` (no album numbering), but keeps the rows already shown and only
+    /// changes their contents, so the list's rows (and their covers) are not rebuilt.
+    /// Used for the queue lists, which change on every track.
+    pub fn update_list(&self, list: i32, tracks: Vec<Track>) {
+        let model = &self.list_models[list as usize];
+        for (i, t) in tracks.iter().enumerate() {
+            let row = self.track_row(t, &(i + 1).to_string(), "");
+            if i < model.row_count() {
+                if model.row_data(i).as_ref() != Some(&row) {
+                    model.set_row_data(i, row);
+                }
+            } else {
+                model.push(row);
+            }
+        }
+        while model.row_count() > tracks.len() {
+            model.remove(model.row_count() - 1);
+        }
         self.lists.borrow_mut()[list as usize] = tracks;
     }
 
@@ -1072,6 +1092,7 @@ impl App {
             app.party_schedule();
             if found {
                 app.party_refresh();
+                app.sync_playlist_activity();
             }
             if changed && app.loaded.borrow().contains(&0) {
                 app.load_suggestions();
@@ -1181,6 +1202,40 @@ impl App {
                 *app.playlist_items.borrow_mut() = items;
                 app.refresh_playlist_shelves();
                 app.save();
+                app.sync_playlist_activity();
+            }
+        });
+    }
+
+    /// With a MĒDU Server, merge the playlist activity of the user's other devices into
+    /// the local copy (which the shelves already show) and send up what the server lacks:
+    /// on first connect that is the whole local history. Plain Jellyfin: nothing to do.
+    pub fn sync_playlist_activity(self: &Rc<Self>) {
+        let Some(c) = self.online() else { return };
+        let scope = self.playlist_scope();
+        if !c.medu() || scope.is_empty() {
+            return;
+        }
+        self.task(|app| async move {
+            let c2 = c.clone();
+            let remote = match app.bg(async move { c2.playlist_activity().await }).await {
+                Some(Ok(remote)) => remote,
+                Some(Err(e)) => return eprintln!("MĒDU Server: playlist activity failed: {e:#}"),
+                None => return,
+            };
+            if app.playlist_scope() != scope {
+                return;
+            }
+            let upload = {
+                let mut cfg = app.cfg.borrow_mut();
+                crate::medu::merge_playlist_activity(cfg.playlist_activity.entry(scope).or_default(), &remote)
+            };
+            app.refresh_playlist_shelves();
+            app.save();
+            if !upload.is_empty() {
+                if let Some(Err(e)) = app.bg(async move { c.record_playlist_activity(&upload).await }).await {
+                    eprintln!("MĒDU Server: playlist activity upload failed: {e:#}");
+                }
             }
         });
     }
@@ -1199,7 +1254,9 @@ impl App {
         if scope.is_empty() {
             return;
         }
-        {
+        // Looked up before the config is borrowed for writing: online() reads it too.
+        let server = self.online().filter(|c| c.medu());
+        let entry = {
             let mut cfg = self.cfg.borrow_mut();
             let entry = cfg.playlist_activity.entry(scope).or_default().entry(id.into()).or_default();
             if played {
@@ -1207,6 +1264,17 @@ impl App {
             } else {
                 entry.last_updated = activity_time();
             }
+            entry.clone()
+        };
+        // Tell the other devices through MĒDU Server; if this fails, the next
+        // sync_playlist_activity sends it.
+        if let Some(c) = server {
+            let entries = crate::medu::ActivityMap::from([(id.to_string(), entry)]);
+            self.rt.spawn(async move {
+                if let Err(e) = c.record_playlist_activity(&entries).await {
+                    eprintln!("MĒDU Server: playlist activity failed: {e:#}");
+                }
+            });
         }
         self.refresh_playlist_shelves();
         self.save();

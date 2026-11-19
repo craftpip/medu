@@ -119,7 +119,10 @@ export component TrackRowView inherits Rectangle {
     // Always show the play / pause glyph over the artwork (the playing row of the queue).
     in property <bool> badge;
     in property <bool> current: list == 6 || list == 10 ? false : item.id == Player.track-id;
-    property <bool> hovered: ta.has-hover || more.has-hover || lead.has-hover;
+    // Off while the row slides under a still pointer (the queue moving one track).
+    in property <bool> hover-enabled: true;
+    in property <bool> fade-art: true;
+    property <bool> hovered: root.hover-enabled && (ta.has-hover || more.has-hover || lead.has-hover);
     property <length> row-height: show-art ? 56px : 43px;
     property <length> head: item.header != "" ? 34px : 0px;
     height: head + row-height;
@@ -181,6 +184,7 @@ export component TrackRowView inherits Rectangle {
                     height: 40px;
                     source: root.item.image;
                     has-image: root.item.has-image;
+                    fade-in: root.fade-art;
                 }
                 if root.show-art && root.current && !root.hovered: Rectangle {
                     width: 40px;

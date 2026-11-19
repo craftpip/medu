@@ -1197,7 +1197,38 @@ fn run_script(app: &Rc<App>, script: String) {
                     }
                 }
                 "next" => app.next(),
+                "prev" => app.previous(),
                 "toggle" => app.toggle(),
+                "history" => app.ui.global::<Player>().set_show_history(arg == "1"),
+                // wheel:<x>,<y>,<dy> scrolls whatever is under that point.
+                "wheel" => {
+                    let v: Vec<f32> = arg.split(',').filter_map(|x| x.parse().ok()).collect();
+                    if v.len() == 3 {
+                        let position = slint::LogicalPosition::new(v[0], v[1]);
+                        let w = app.ui.window();
+                        w.dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+                        w.dispatch_event(slint::platform::WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: v[2] });
+                    }
+                }
+                // shotn:<count>,<every ms>,<path prefix> saves <prefix>00.png, <prefix>01.png, …
+                "shotn" => {
+                    let mut p = arg.splitn(3, ',');
+                    let count: usize = p.next().and_then(|x| x.parse().ok()).unwrap_or(10);
+                    let every: u64 = p.next().and_then(|x| x.parse().ok()).unwrap_or(40);
+                    let prefix = p.next().unwrap_or("/tmp/shot").to_string();
+                    let start = std::time::Instant::now();
+                    for i in 0..count {
+                        if let Ok(buf) = app.ui.window().take_snapshot() {
+                            if let Some(img) = image::RgbaImage::from_raw(buf.width(), buf.height(), buf.as_bytes().to_vec()) {
+                                let _ = img.save(format!("{prefix}{i:02}.png"));
+                            }
+                        }
+                        println!("SHOTN {i} at {}ms", start.elapsed().as_millis());
+                        let due = start + Duration::from_millis(every * (i as u64 + 1));
+                        let left = due.saturating_duration_since(std::time::Instant::now());
+                        app.bg(async move { tokio::time::sleep(left).await }).await;
+                    }
+                }
                 "seek" => app.seek(arg.parse().unwrap_or(0.0)),
                 // chrome:macos|linux previews another platform's title bar.
                 "chrome" => {

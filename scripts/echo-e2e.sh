@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # End-to-end test of MĒDU Echo, desktop → Android, with numbers and nothing audible.
 #
-#   scripts/echo-e2e.sh [emulator|phone] [udp|relay]
+#   scripts/echo-e2e.sh [emulator|phone] [udp|relay] [lossless|high|standard|saver]
+#
+# The third argument (or ECHO_E2E_QUALITY) is the sender's Quality setting; default lossless.
 #
 # 1. A private null sink (medu_echo_test) and a 10 s, 1 kHz tone at amplitude 0.5 played into it.
 # 2. A scratch test copy of MĒDU ("Echo Test", its own device id, volume 0, Echo receiving off)
@@ -20,6 +22,8 @@ set -uo pipefail
 
 TARGET=${1:-emulator}
 WANT=${2:-udp}
+QUALITY=${3:-${ECHO_E2E_QUALITY:-lossless}}
+case $QUALITY in lossless) Q=0 ;; high) Q=1 ;; standard) Q=2 ;; saver) Q=3 ;; *) echo "quality: lossless|high|standard|saver" >&2; exit 2 ;; esac
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN=${CADENZA_BIN:-$ROOT/target/debug/cadenza}
 USER_CONFIG=${MEDU_CONFIG:-$HOME/.config/cadenza/config.json}
@@ -101,9 +105,9 @@ trap 'exit 130' INT TERM
 
 # ---------------------------------------------------------------- the test copy's config
 mkdir -p "$WORK/home/config"
-( umask 077; python3 - "$USER_CONFIG" "$WORK/home/config/config.json" "$TEST_ID" <<'PY'
+( umask 077; python3 - "$USER_CONFIG" "$WORK/home/config/config.json" "$TEST_ID" "$Q" <<'PY'
 import json, sys
-src, dst, dev = sys.argv[1:]
+src, dst, dev, q = sys.argv[1:]
 c = json.load(open(src))
 c["device_id"] = dev
 c["session"]["device_id"] = dev
@@ -111,14 +115,14 @@ c["device_name"] = "Echo Test"
 c["volume"] = 0.0
 c["queue"] = []; c["queue_index"] = 0; c["position"] = 0.0
 echo = c.setdefault("echo", {})
-echo.update({"accept": 2, "volume": 0.0, "source": 0, "repeat": True, "mono": False})
+echo.update({"accept": 2, "volume": 0.0, "source": 0, "repeat": True, "mono": False, "quality": int(q)})
 json.dump(c, open(dst, "w"))
 PY
 )
 
 RID=$(api echo-id "$RNAME")
 [ -n "$RID" ] || { echo "FAIL: \"$RNAME\" isn't on Echo (is MĒDU running on $SERIAL?)"; exit 1; }
-log "receiver $RNAME = $RID ($SERIAL); test copy = $TEST_ID; want $WANT"
+log "receiver $RNAME = $RID ($SERIAL); test copy = $TEST_ID; want $WANT, quality $QUALITY"
 
 # ---------------------------------------------------------------- silence the receiver
 OLD_VOL=$(adb shell cmd media_session volume --stream 3 --get 2>/dev/null | sed -n 's/.*volume is \([0-9]*\).*/\1/p')
@@ -185,9 +189,9 @@ wait "$APP_PID" 2>/dev/null; APP_PID=""
 sleep 1
 
 # ---------------------------------------------------------------- verdict
-python3 - "$WORK/desktop.txt" "$WORK/logcat.txt" "$STREAM" "$WANT" "$TONE_START" "$TONE_END" "$TARGET" <<'PY'
+python3 - "$WORK/desktop.txt" "$WORK/logcat.txt" "$STREAM" "$WANT" "$TONE_START" "$TONE_END" "$TARGET" "$QUALITY" <<'PY'
 import math, re, sys
-desk, cat, stream, want, t0, t1, target = sys.argv[1:]
+desk, cat, stream, want, t0, t1, target, quality = sys.argv[1:]
 t0, t1 = float(t0), float(t1)
 def kv(line):
     return dict(re.findall(r"(\w+)=([^\s,(){}\]]+)", line))
@@ -197,6 +201,7 @@ if not states:
     print("FAIL: no sender echo-state"); sys.exit(1)
 last = states[-1]
 sent = kv(last.split("send=", 1)[1])
+sent_quality = (re.search(r'quality=\\?"([^"\\]*)', last) or [None, "?"])[1]
 sound_sent, frames_sent = int(sent["sound"]), int(sent["frames"])
 max_sent = float(sent["max_level"])
 rows = re.findall(r"\(udp=(\w+) relayed=(\w+) latency=([^ ]+) rtt=([^ ]+) left=(\w+)\)", last)
@@ -227,7 +232,7 @@ checks = {
     f"path {path} (want {want}; per second during the tone: {','.join(paths) or '-'})": path == want,
 }
 print()
-print(f"== MĒDU Echo e2e: desktop → {target} over {want}, stream {stream}")
+print(f"== MĒDU Echo e2e: desktop → {target} over {want}, quality {quality} (sent as {sent_quality}), stream {stream}")
 print(f"   sender: frames={frames_sent} sound={sound_sent} receiver rows={rows}")
 print(f"   receiver end: " + " ".join(f"{k}={v}" for k, v in end.items() if k != "stream"))
 if lat:

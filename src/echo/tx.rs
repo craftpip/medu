@@ -1,11 +1,12 @@
-//! The Echo sender: capture ring → 5 ms frames → encrypted UDP to each receiver
-//! (plus the AUDIO_REPEAT copy 2.5 ms later), or the server relay for receivers
-//! that couldn't be reached. Mirrors `medu-server/tests/echo_send.py`.
+//! The Echo sender: capture ring → frames (5 ms PCM, or Opus in 5/10/20 ms packets,
+//! see `codec.rs`) → encrypted UDP to each receiver (plus the AUDIO_REPEAT copy
+//! [`REPEAT_DELAY`] later), or the server relay for receivers that couldn't be reached. Mirrors `medu-server/tests/echo_send.py`.
 //!
 //! The network work runs on its own thread with a blocking UDP socket (not tokio),
 //! so scheduler jitter can't delay packets. Only the relay WebSocket is on tokio.
 
-use super::net::{self, Cipher, AUDIO, AUDIO_REPEAT, BYE, FRAME, PING, PONG, PROBE};
+use super::codec::{self, Codec};
+use super::net::{self, Cipher, AUDIO, AUDIO_REPEAT, BYE, PING, PONG, PROBE};
 use crate::jellyfin::Client;
 use futures_util::{SinkExt, StreamExt};
 use std::collections::{HashMap, VecDeque};
@@ -14,6 +15,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+
+/// How long after a frame its AUDIO_REPEAT copy goes out. Wi-Fi loses packets in bursts of
+/// a few ms to tens of ms; a copy 2.5 ms later was lost together with the original (measured:
+/// ~7 % of frames lost on a phone even with repeats). 30 ms apart, one burst rarely takes both.
+/// The receivers' jitter buffers grow to cover this delay only when a repeat actually rescues
+/// a frame (see `jitter::Lateness`), so a clean network keeps its low delay.
+pub const REPEAT_DELAY: Duration = Duration::from_millis(30);
 
 pub enum Cmd {
     Answer { device: String, name: String, candidates: Vec<SocketAddr> },
@@ -55,6 +63,8 @@ pub struct Config {
     pub tag: u32,
     pub repeat: bool,
     pub mono: bool,
+    /// Negotiated already: Opus only when every receiver listed it.
+    pub codec: Codec,
     pub device_id: String,
     /// Testing aid: never use UDP, only the relay (like `echo_send.py --relay`).
     pub relay_only: bool,
@@ -75,7 +85,14 @@ impl Sender {
         let stats = Arc::new(Mutex::new(Stats::default()));
         let relay_task = Arc::new(Mutex::new(None));
         let stream = cfg.stream.clone();
+        let encoder = match cfg.codec {
+            Codec::Opus { bitrate, .. } => Some(codec::Encoder::new(bitrate, if cfg.mono { 1 } else { 2 })?),
+            Codec::Pcm => None,
+        };
+        let samples = cfg.codec.frame_samples() * 2;
         let mut net = Net {
+            encoder,
+            samples,
             cipher: Cipher::new(&cfg.key, cfg.tag, true),
             cfg,
             socket,
@@ -90,7 +107,7 @@ impl Sender {
             relay_task: relay_task.clone(),
             stats: stats.clone(),
             repeats: VecDeque::new(),
-            frame: Vec::with_capacity(FRAME * 2),
+            frame: Vec::with_capacity(samples),
             n: 0,
             sound: 0,
             peak: 0,
@@ -119,6 +136,9 @@ impl Drop for Sender {
 
 struct Net {
     cfg: Config,
+    encoder: Option<codec::Encoder>,
+    /// Interleaved stereo samples per packet from the capture ring.
+    samples: usize,
     cipher: Cipher,
     socket: UdpSocket,
     capture: rtrb::Consumer<i16>,
@@ -133,7 +153,7 @@ struct Net {
     stats: Arc<Mutex<Stats>>,
     repeats: VecDeque<(Instant, Vec<u8>)>,
     frame: Vec<i16>,
-    /// Frames sent so far: the timestamp is n × 240.
+    /// Packets sent so far: the timestamp is n × samples per channel in a packet.
     n: u64,
     sound: u64,
     peak: i32,
@@ -184,14 +204,14 @@ impl Net {
             }
             let now = Instant::now();
             // Capture paused (nothing playing, device switch): keep timestamps on the wall clock.
-            if self.capture.slots() >= FRAME * 2 && now.duration_since(last_data) > Duration::from_millis(100) {
-                let expected = (now.duration_since(t0).as_micros() / 5000) as u64;
+            if self.capture.slots() >= self.samples && now.duration_since(last_data) > Duration::from_millis(100) {
+                let expected = (now.duration_since(t0).as_micros() / (self.cfg.codec.frame_ms() as u128 * 1000)) as u64;
                 self.n = self.n.max(expected);
             }
-            while self.capture.slots() >= FRAME * 2 {
+            while self.capture.slots() >= self.samples {
                 last_data = now;
                 self.frame.clear();
-                if let Ok(chunk) = self.capture.read_chunk(FRAME * 2) {
+                if let Ok(chunk) = self.capture.read_chunk(self.samples) {
                     let (a, b) = chunk.as_slices();
                     self.frame.extend_from_slice(a);
                     self.frame.extend_from_slice(b);
@@ -239,7 +259,24 @@ impl Net {
         let pcm: Vec<i16> = if self.cfg.mono { self.frame.chunks_exact(2).map(|s| ((s[0] as i32 + s[1] as i32) / 2) as i16).collect() } else { self.frame.clone() };
         let peak = pcm.iter().map(|s| (*s as i32).abs()).max().unwrap_or(0);
         self.peak = self.peak.max(peak);
-        let (body, flags) = net::audio_body(&pcm, (self.n * FRAME as u64) as u32);
+        let ts = (self.n * self.cfg.codec.frame_samples() as u64) as u32;
+        let (body, flags) = match &mut self.encoder {
+            // Opus frames are always encoded, silence too (a few bytes), so the receiver's
+            // decoder never misses a frame the encoder's prediction relies on.
+            Some(enc) => match enc.encode(&pcm) {
+                Ok(bytes) => {
+                    let mut body = Vec::with_capacity(4 + bytes.len());
+                    body.extend_from_slice(&ts.to_be_bytes());
+                    body.extend_from_slice(bytes);
+                    (body, 0)
+                }
+                Err(e) => {
+                    eprintln!("echo: opus: {e}");
+                    net::audio_body(&[], ts)
+                }
+            },
+            None => net::audio_body(&pcm, ts),
+        };
         if flags == 0 {
             self.sound += 1;
         }
@@ -247,9 +284,9 @@ impl Net {
         self.udp_all(&packet);
         self.relay(&packet);
         if self.cfg.repeat && self.receivers.values().any(|r| r.addr.is_some()) {
-            // The copy travels 2.5 ms later in its own packet, to survive short bursts of loss.
+            // The copy travels REPEAT_DELAY later in its own packet, to survive bursts of loss.
             let repeat = self.cipher.seal(AUDIO_REPEAT, &body, flags);
-            self.repeats.push_back((now + Duration::from_micros(2500), repeat));
+            self.repeats.push_back((now + REPEAT_DELAY, repeat));
         }
         self.n += 1;
     }
