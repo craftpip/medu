@@ -510,40 +510,46 @@ impl App {
     /// Rebuild the two queue lists the UI shows: what is next, and what already played.
     pub fn refresh_queue(&self) {
         self.report_soon();
-        let (upcoming, history) = if self.target.borrow().is_some() {
-            self.remote_queue_lists()
+        let remote = self.target.borrow().is_some();
+        let (current, upcoming, history) = if remote {
+            let current = {
+                let index = self.remote_display_index();
+                let tracks = &self.remote_queue.borrow().0;
+                index.and_then(|i| tracks.get(i).cloned())
+            };
+            let (upcoming, history) = self.remote_queue_lists();
+            (current, upcoming, history)
         } else {
             let q = self.q.borrow();
             match q.index {
                 Some(i) => {
                     let mut history = q.tracks[..i.min(q.tracks.len())].to_vec();
                     history.reverse();
-                    (q.tracks.get(i + 1..).map(|t| t.to_vec()).unwrap_or_default(), history)
+                    (q.current().cloned(), q.tracks.get(i + 1..).map(|t| t.to_vec()).unwrap_or_default(), history)
                 }
-                None => (q.tracks.clone(), Vec::new()),
+                None => (None, q.tracks.clone(), Vec::new()),
             }
         };
-        let remote = self.target.borrow().is_some();
-        self.set_list(L_QUEUE, upcoming, false);
-        self.set_list(L_QHISTORY, history, false);
-        self.update_remaining();
 
-        if remote {
-            return;
-        }
-        // Slide the list one row when the current track moved forwards or backwards.
-        let index = self.q.borrow().index;
-        let shift = match (self.shown_index.replace(index), index) {
-            (Some(old), Some(new)) if new > old => 1,
-            (Some(old), Some(new)) if new < old => -1,
-            _ => 0,
-        };
-        if shift != 0 {
-            self.each_player(|p| p.set_queue_shift(shift));
-            self.shift_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(30), || {
-                with_app(|app| app.each_player(|p| p.set_queue_shift(0)));
-            });
-        }
+        // Slide the list one row when the current track moved one forwards or backwards
+        // (this computer's queue or the followed device's alike).
+        let shown = (current.as_ref().map(|t| t.id.clone()), upcoming.iter().map(|t| t.id.clone()).collect::<Vec<_>>());
+        let old = self.shown_queue.replace(shown.clone());
+        let shift = queue_shift(&old, &shown);
+        // The row leaving at the top (Next, or Previous in History) is the new current track.
+        let current_row = current.as_ref().map(|t| self.track_row(t, "", ""));
+
+        self.update_list(L_QUEUE, upcoming);
+        self.update_list(L_QHISTORY, history);
+        self.update_remaining();
+        self.each_player(|p| {
+            if let Some(row) = &current_row {
+                p.set_queue_current(row.clone());
+            }
+            if shift != 0 {
+                p.set_queue_moves(p.get_queue_moves().wrapping_add(shift));
+            }
+        });
     }
 
     /// Translate a row of the "Next Up" or "History" list into a queue position.
@@ -1184,3 +1190,61 @@ pub fn forward_engine_event(ev: Event) {
 
 #[allow(dead_code)]
 fn _route_marker(_: Route) {}
+
+/// Which way the Next Up list moved between two shown queues, each given as
+/// (current track id, upcoming ids): 1 = one track forwards, -1 = one back, 0 = anything
+/// else (a jump, a different queue, an edit), which is shown without sliding.
+pub fn queue_shift(old: &(Option<String>, Vec<String>), new: &(Option<String>, Vec<String>)) -> i32 {
+    if old == new {
+        return 0;
+    }
+    let (old_cur, old_up) = old;
+    let (new_cur, new_up) = new;
+    // The shared part must match; the far end may differ (a radio adds, a window moves).
+    let same = |a: &[String], b: &[String]| a.iter().zip(b).all(|(x, y)| x == y);
+    if let (Some(nc), Some(first)) = (new_cur, old_up.first()) {
+        if nc == first && same(&old_up[1..], new_up) {
+            return 1;
+        }
+    }
+    if let (Some(oc), Some(first)) = (old_cur, new_up.first()) {
+        if oc == first && new_cur.is_some() && same(old_up, &new_up[1..]) {
+            return -1;
+        }
+    }
+    0
+}
+
+#[cfg(test)]
+mod shift_tests {
+    use super::queue_shift;
+
+    fn q(cur: &str, up: &[&str]) -> (Option<String>, Vec<String>) {
+        ((!cur.is_empty()).then(|| cur.to_string()), up.iter().map(|s| s.to_string()).collect())
+    }
+
+    #[test]
+    fn next_and_previous_slide() {
+        assert_eq!(queue_shift(&q("a", &["b", "c", "d"]), &q("b", &["c", "d"])), 1);
+        assert_eq!(queue_shift(&q("b", &["c", "d"]), &q("a", &["b", "c", "d"])), -1);
+        // Last upcoming track, and a followed device whose window moves on.
+        assert_eq!(queue_shift(&q("a", &["b"]), &q("b", &[])), 1);
+        assert_eq!(queue_shift(&q("a", &["b", "c"]), &q("b", &["c", "d"])), 1);
+        assert_eq!(queue_shift(&q("b", &["c", "d"]), &q("a", &["b", "c"])), -1);
+        // Previous from an empty Next Up.
+        assert_eq!(queue_shift(&q("b", &[]), &q("a", &["b"])), -1);
+    }
+
+    #[test]
+    fn other_changes_do_not_slide() {
+        // Jumps, other queues, edits, repeat-one and refreshes.
+        assert_eq!(queue_shift(&q("a", &["b", "c", "d"]), &q("c", &["d"])), 0);
+        assert_eq!(queue_shift(&q("a", &["b", "c"]), &q("x", &["y", "z"])), 0);
+        assert_eq!(queue_shift(&q("a", &["b", "c"]), &q("a", &["c"])), 0);
+        assert_eq!(queue_shift(&q("a", &["b", "c"]), &q("a", &["x", "b", "c"])), 0);
+        assert_eq!(queue_shift(&q("a", &["b"]), &q("a", &["b"])), 0);
+        assert_eq!(queue_shift(&q("a", &["a", "a"]), &q("a", &["a", "a"])), 0);
+        assert_eq!(queue_shift(&q("", &[]), &q("a", &["b"])), 0);
+        assert_eq!(queue_shift(&q("a", &["b"]), &q("", &[])), 0);
+    }
+}

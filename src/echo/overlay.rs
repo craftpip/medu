@@ -23,6 +23,8 @@ pub struct Incoming {
 pub struct Shared {
     /// Jitter-buffer target in frames, set by the network thread.
     pub target: AtomicU32,
+    /// 5 ms frames per packet (1 for PCM; 2 or 4 for 10/20 ms Opus): they arrive together.
+    pub burst: AtomicU32,
     /// f32 bits.
     pub gain: AtomicU32,
     pub muted: AtomicBool,
@@ -42,6 +44,7 @@ impl Shared {
     pub fn new(target: u32, gain: f32) -> Arc<Self> {
         Arc::new(Shared {
             target: AtomicU32::new(target),
+            burst: AtomicU32::new(1),
             gain: AtomicU32::new(gain.to_bits()),
             muted: AtomicBool::new(false),
             ending: AtomicBool::new(false),
@@ -85,6 +88,7 @@ impl Render {
             self.playout.push(inc.index, &inc.pcm);
         }
         let target = self.shared.target.load(Ordering::Relaxed) as usize;
+        self.playout.burst = self.shared.burst.load(Ordering::Relaxed) as usize;
         let popped = self.playout.pop(target, &mut self.cur);
         let peak = self.cur.iter().map(|s| (*s as i32).unsigned_abs()).max().unwrap_or(0);
         self.shared.level.store((peak as f32 / 32768.0).to_bits(), Ordering::Relaxed);

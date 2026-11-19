@@ -15,6 +15,7 @@
 //! only needs `echo::init` and a few hooks.
 
 pub mod capture;
+mod codec;
 mod jitter;
 mod net;
 mod overlay;
@@ -41,8 +42,11 @@ pub struct EchoPrefs {
     pub mono: bool,
     /// 0 = Everything, 1 = Everything except MĒDU's music, 2 = Ask each time.
     pub source: i32,
-    /// Send each frame twice (the AUDIO_REPEAT copy 2.5 ms later).
+    /// Send each frame twice (the AUDIO_REPEAT copy `tx::REPEAT_DELAY` later).
     pub repeat: bool,
+    /// Sending quality (`codec::TIERS`): 0 = Lossless (PCM), 1 = High (Opus 256 kbit/s),
+    /// 2 = Standard (Opus 160 kbit/s, 10 ms packets), 3 = Data saver (Opus 96 kbit/s, 20 ms).
+    pub quality: i32,
     /// Play Echo from my other computers: 0 = Automatically, 1 = Ask first, 2 = Off.
     pub accept: i32,
     /// 0 = Lowest delay, 1 = Balanced, 2 = Smooth.
@@ -59,7 +63,7 @@ pub struct EchoPrefs {
 
 impl Default for EchoPrefs {
     fn default() -> Self {
-        EchoPrefs { mono: false, source: 0, repeat: true, accept: 0, delay: 1, volume: 1.0, output: String::new(), last_to: Vec::new(), last_what: 0, last_app: String::new() }
+        EchoPrefs { mono: false, source: 0, repeat: true, quality: 0, accept: 0, delay: 1, volume: 1.0, output: String::new(), last_to: Vec::new(), last_what: 0, last_app: String::new() }
     }
 }
 
@@ -91,6 +95,11 @@ struct Sending {
     names: Vec<String>,
     /// What is being sent, when it isn't everything ("cs2", "everything except MĒDU").
     what: Option<String>,
+    /// "Lossless", "Opus 160 kbit/s", and why when it isn't what the setting asked for.
+    quality: String,
+    /// What was asked for, so a settings change can restart the same stream.
+    to: Option<Vec<String>>,
+    source: capture::Source,
     _capture: capture::Capture,
 }
 
@@ -223,6 +232,7 @@ fn load_prefs(app: &Rc<App>) {
     e.set_mono(p.mono);
     e.set_default_source(p.source.clamp(0, 2));
     e.set_repeat(p.repeat);
+    e.set_quality(p.quality.clamp(0, codec::TIERS.len() as i32 - 1));
     e.set_accept(p.accept.clamp(0, 2));
     e.set_delay(p.delay.clamp(0, 2));
     e.set_volume(p.volume.clamp(0.0, 1.0));
@@ -241,6 +251,7 @@ fn save_prefs(app: &Rc<App>) {
     p.mono = e.get_mono();
     p.source = e.get_default_source();
     p.repeat = e.get_repeat();
+    p.quality = e.get_quality();
     p.accept = e.get_accept();
     p.delay = e.get_delay();
     p.volume = e.get_volume();
@@ -257,18 +268,17 @@ fn save_prefs(app: &Rc<App>) {
     if (p.volume - before.volume).abs() > f32::EPSILON {
         ctl(|c| c.receivers.iter().for_each(|r| r.out.set_gain(p.volume)));
     }
-    // Sending settings take effect on the next stream; restart a live one.
-    let restart = p.mono != before.mono || p.repeat != before.repeat;
-    if restart && ctl(|c| c.sending.is_some()) {
-        stop_sending(app, true);
-        let to = (!p.last_to.is_empty()).then(|| p.last_to.clone());
-        start_sending(app, to, source_for(&p, p.last_what));
+    // Sending settings take effect on the next stream; restart a live one (a new offer, so
+    // the receivers rejoin with the new format: a short gap of about half a second).
+    let restart = p.mono != before.mono || p.repeat != before.repeat || p.quality != before.quality;
+    if restart {
+        restart_sending(app);
     }
 }
 
 fn hello(p: &EchoPrefs) -> String {
     serde_json::json!({
-        "type": "hello", "udp": true, "codecs": ["pcm_s16le"], "rates": [net::RATE], "low_latency": true,
+        "type": "hello", "udp": true, "codecs": ["pcm_s16le", "opus"], "rates": [net::RATE], "low_latency": true,
         "send": capture::supported().is_ok(), "accept": accept_name(p.accept),
     })
     .to_string()
@@ -391,21 +401,24 @@ fn refresh(app: &Rc<App>) {
             // The names the receivers answered with, once they have.
             let answered: Vec<&str> = st.receivers.iter().filter(|r| !r.left && r.name.len() < 36).map(|r| r.name.as_str()).collect();
             let names = if !answered.is_empty() { answered.join(", ") } else if s.names.is_empty() { "your devices".to_string() } else { s.names.join(", ") };
-            let mut text = match &s.what {
+            let text = match &s.what {
                 Some(what) => format!("Streaming {what} to {names}"),
                 None => format!("Streaming to {names}"),
             };
+            // Second line: the quality first, so a narrow sidebar still shows it.
+            let mut detail = s.quality.clone();
             if let Some(ms) = best {
-                text.push_str(&format!(" · {ms:.0} ms"));
+                detail.push_str(&format!(" · {ms:.0} ms"));
             }
-            text.push_str(&format!(" · {}:{:02}", secs / 60, secs % 60));
-            (text, st.level, rows)
+            detail.push_str(&format!(" · {}:{:02}", secs / 60, secs % 60));
+            (text, detail, st.level, rows)
         })
     });
     match sending {
-        Some((text, level, rows)) => {
+        Some((text, detail, level, rows)) => {
             e.set_streaming(true);
             e.set_strip_text(text.into());
+            e.set_strip_detail(detail.into());
             e.set_send_level(level);
             e.set_receivers(model(rows));
         }
@@ -597,6 +610,22 @@ fn source_for(_p: &EchoPrefs, _what: i32) -> capture::Source {
     capture::Source::All
 }
 
+/// The codecs each receiver of a new stream listed in its hello, from `GET /backend/v1/echo`:
+/// the devices in `to` (`None` = all but this one) that don't have Echo turned off.
+fn receiver_codecs(v: &serde_json::Value, own: &str, to: Option<&[String]>) -> Vec<Vec<String>> {
+    v["devices"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or(&[])
+        .iter()
+        .filter(|d| {
+            let id = d["device"].as_str().unwrap_or_default();
+            id != own && d["accept"] != "off" && to.is_none_or(|t| t.iter().any(|x| x == id))
+        })
+        .map(|d| d["codecs"].as_array().map(|c| c.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_else(|| vec!["pcm_s16le".to_string()]))
+        .collect()
+}
+
 async fn delete_stream(c: &Client, stream: &str) -> anyhow::Result<()> {
     c.http().delete(format!("{}/backend/v1/echo/{stream}", c.session.server)).header("Authorization", c.auth()).timeout(Duration::from_secs(5)).send().await?;
     Ok(())
@@ -743,12 +772,17 @@ pub fn start_sending(app: &Rc<App>, to: Option<Vec<String>>, source: capture::So
         Some(ids) => ids.iter().map(|id| ctl(|c| c.targets.iter().find(|t| t.id == *id).map(|t| t.name.clone())).unwrap_or_else(|| id.clone())).collect(),
         None => Vec::new(),
     };
-    let body = serde_json::json!({
+    let channels: u16 = if p.mono { 1 } else { 2 };
+    let wanted = codec::tier(p.quality);
+    let mut body = serde_json::json!({
         "to": to.as_ref().map(|v| serde_json::json!(v)).unwrap_or(serde_json::json!("all")),
         "kind": "system_audio",
         "candidates": net::candidates_json(port),
-        "format": { "codec": "pcm_s16le", "rate": net::RATE, "channels": if p.mono { 1 } else { 2 }, "frame_ms": net::FRAME_MS },
+        "format": codec::Codec::Pcm.format(channels),
     });
+    let own = client.session.device_id.clone();
+    let to2 = to.clone();
+    let (to_again, source_again) = (to.clone(), source.clone());
     ctl(|c| {
         c.starting = true;
         c.early.clear();
@@ -758,6 +792,18 @@ pub fn start_sending(app: &Rc<App>, to: Option<Vec<String>>, source: capture::So
         let c2 = client.clone();
         let result = app
             .bg(async move {
+                // Opus only if every receiver can decode it (the codecs from their hello).
+                let mut codec = wanted;
+                let mut note = "";
+                if wanted != codec::Codec::Pcm {
+                    let r = c2.http().get(format!("{}/backend/v1/echo", c2.session.server)).header("Authorization", c2.auth()).timeout(Duration::from_secs(5)).send().await?;
+                    let v: serde_json::Value = r.error_for_status()?.json().await?;
+                    codec = codec::negotiate(wanted, &receiver_codecs(&v, &own, to2.as_deref()));
+                    if codec == codec::Codec::Pcm {
+                        note = " (a device can't play Opus)";
+                    }
+                }
+                body["format"] = codec.format(channels);
                 // The control socket's hello must land before the POST.
                 for _ in 0..40 {
                     let r = c2.http().post(format!("{}/backend/v1/echo", c2.session.server)).header("Authorization", c2.auth()).json(&body).timeout(Duration::from_secs(5)).send().await?;
@@ -767,14 +813,21 @@ pub fn start_sending(app: &Rc<App>, to: Option<Vec<String>>, source: capture::So
                         tokio::time::sleep(Duration::from_millis(100)).await;
                         continue;
                     }
-                    return anyhow::Ok((status, v));
+                    // A server from before 10/20 ms Opus frames rejects them: use 5 ms frames.
+                    if status == 422 && codec.frame_ms() != net::FRAME_MS {
+                        eprintln!("echo: the server doesn't take {} ms frames; sending 5 ms", codec.frame_ms());
+                        codec = codec.with_5ms();
+                        body["format"] = codec.format(channels);
+                        continue;
+                    }
+                    return anyhow::Ok((status, v, codec, note));
                 }
                 anyhow::bail!("not connected to MĒDU Echo")
             })
             .await;
         ctl(|c| c.starting = false);
         let Some((socket_cons, socket, cap)) = cons.lock().unwrap().take() else { return };
-        let (status, v) = match result {
+        let (status, v, codec, note) = match result {
             Some(Ok(x)) => x,
             Some(Err(e)) => {
                 eprintln!("echo: {e:#}");
@@ -803,6 +856,7 @@ pub fn start_sending(app: &Rc<App>, to: Option<Vec<String>>, source: capture::So
             tag: tag as u32,
             repeat: p.repeat,
             mono: p.mono,
+            codec,
             device_id: client.session.device_id.clone(),
             relay_only: relay_only(),
         };
@@ -823,13 +877,30 @@ pub fn start_sending(app: &Rc<App>, to: Option<Vec<String>>, source: capture::So
             app.toast(format!("{} offline", offline.len()));
         }
         let early = ctl(|c| {
-            c.sending = Some(Sending { sender, names, what, _capture: cap });
+            c.sending = Some(Sending { sender, names, what, quality: format!("{}{note}", codec.label(channels)), to: to_again, source: source_again, _capture: cap });
             std::mem::take(&mut c.early)
         });
         for m in early {
             handle(&app, m);
         }
         refresh(&app);
+    });
+}
+
+/// Stop the live stream and start it again to the same devices with the current settings,
+/// once the server has ended the old one (a new offer: receivers rejoin in about half a second).
+fn restart_sending(app: &Rc<App>) {
+    let Some(s) = ctl(|c| c.sending.take()) else { return };
+    let (stream, to, source) = (s.sender.stream.clone(), s.to.clone(), s.source.clone());
+    drop(s);
+    refresh(app);
+    let Some(c) = app.online() else { return };
+    app.task(|app| async move {
+        app.bg(async move {
+            let _ = delete_stream(&c, &stream).await;
+        })
+        .await;
+        start_sending(&app, to, source);
     });
 }
 
@@ -850,7 +921,8 @@ pub fn stop_sending(app: &Rc<App>, tell_server: bool) {
 // ------------------------------------------------------------------ test script
 
 /// `CADENZA_SCRIPT` commands (see `run_script` in main.rs):
-/// `echo-state`, `echo-start:all|except|app=NAME[@DEVICE+DEVICE]`, `echo-stop`, `echo-leave`, `echo-picker`.
+/// `echo-state`, `echo-start:all|except|app=NAME[@DEVICE+DEVICE]`, `echo-stop`, `echo-leave`, `echo-picker`,
+/// `echo-quality:N`, `echo-popup`, `echo-settings`.
 pub fn script(app: &Rc<App>, cmd: &str, arg: &str) {
     match cmd {
         "echo-state" => {
@@ -880,7 +952,7 @@ pub fn script(app: &Rc<App>, cmd: &str, arg: &str) {
                 let send = c.sending.as_ref().map(|s| {
                     let st = s.sender.stats.lock().unwrap();
                     let rows: Vec<String> = st.receivers.iter().map(|r| format!("{}(udp={} relayed={} latency={:?} rtt={:?} left={})", r.name, r.udp, r.relayed, r.latency_ms.map(|x| (x * 10.0).round() / 10.0), r.rtt_ms.map(|x| (x * 100.0).round() / 100.0), r.left)).collect();
-                    format!("{{stream={} frames={} sound={} level={:.3} max_level={:.3} receivers={rows:?}}}", s.sender.stream, st.frames, st.sound_frames, st.level, st.max_level)
+                    format!("{{stream={} quality={:?} frames={} sound={} level={:.3} max_level={:.3} receivers={rows:?}}}", s.sender.stream, s.quality, st.frames, st.sound_frames, st.level, st.max_level)
                 });
                 (c.up.load(Ordering::Relaxed), recv, send)
             });
@@ -903,6 +975,47 @@ pub fn script(app: &Rc<App>, cmd: &str, arg: &str) {
             }
         }
         "echo-picker" => open_picker(app),
+        // `echo-quality:N` (0–3): the Quality setting, as if chosen in the UI.
+        "echo-quality" => {
+            app.ui.global::<Echo>().set_quality(arg.parse().unwrap_or(0));
+            save_prefs(app);
+        }
+        // `echo-settings`: Settings, on its MĒDU Echo tab (for screenshots).
+        "echo-settings" => {
+            app.ui.global::<Echo>().set_settings_on_echo(true);
+            app.navigate(crate::app::Route::Page(12));
+        }
+        // `echo-popup`: open the "Stream sound" popup (for screenshots).
+        "echo-popup" => {
+            let e = app.ui.global::<Echo>();
+            e.set_popup_request(e.get_popup_request() + 1);
+        }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receiver_codecs_are_those_of_the_targets() {
+        let v = serde_json::json!({"devices": [
+            {"device": "me", "codecs": ["pcm_s16le"]},
+            {"device": "phone", "codecs": ["pcm_s16le", "opus"], "accept": "auto"},
+            {"device": "old", "accept": "auto"},
+            {"device": "off", "codecs": ["pcm_s16le"], "accept": "off"},
+        ]});
+        let all = receiver_codecs(&v, "me", None);
+        assert_eq!(all, vec![vec!["pcm_s16le".to_string(), "opus".to_string()], vec!["pcm_s16le".to_string()]]);
+        assert_eq!(codec::negotiate(codec::tier(2), &all), codec::Codec::Pcm, "an old receiver: everyone gets PCM");
+        let phone = receiver_codecs(&v, "me", Some(&["phone".to_string()]));
+        assert_eq!(codec::negotiate(codec::tier(2), &phone), codec::tier(2));
+    }
+
+    #[test]
+    fn hello_lists_opus() {
+        let h: serde_json::Value = serde_json::from_str(&hello(&EchoPrefs::default())).unwrap();
+        assert_eq!(h["codecs"], serde_json::json!(["pcm_s16le", "opus"]));
     }
 }

@@ -2,6 +2,7 @@
 //! when UDP can't connect within 1 s), decryption, replay checks, the lateness
 //! tracker, and the overlay output. Mirrors the Android receiver (`Echo.kt`).
 
+use super::codec;
 use super::jitter::{self, Lateness, Pcm, SAMPLES};
 use super::net::{self, Cipher, ReplayWindow, AUDIO, AUDIO_REPEAT, BYE, FRAME, PING, PONG, PROBE};
 use super::overlay::{self, Incoming, Overlay};
@@ -80,13 +81,22 @@ pub struct Receiver {
 
 impl Receiver {
     pub fn start(offer: Offer, settings: Settings, client: Client, rt: tokio::runtime::Handle) -> anyhow::Result<Self> {
-        if offer.codec != "pcm_s16le" || offer.rate != net::RATE || offer.frame_ms != net::FRAME_MS {
+        let ok = offer.rate == net::RATE
+            && match offer.codec.as_str() {
+                "pcm_s16le" => offer.frame_ms == net::FRAME_MS,
+                "opus" => matches!(offer.frame_ms, 5 | 10 | 20),
+                _ => false,
+            };
+        if !ok {
             anyhow::bail!("unsupported Echo format {} {} Hz {} ms", offer.codec, offer.rate, offer.frame_ms);
         }
+        let decoder = if offer.codec == "opus" { Some(codec::Decoder::new(offer.channels)?) } else { None };
+        let per_packet = offer.frame_ms / net::FRAME_MS;
         let socket = net::bind_udp()?;
         let port = socket.local_addr()?.port();
-        let range = jitter::range(settings.delay);
+        let range = jitter::range_for(settings.delay, per_packet);
         let out = overlay::Shared::new(range.0, settings.volume);
+        out.burst.store(per_packet, Ordering::Relaxed);
         // 64 frames (320 ms): far more than the jitter buffer can ever want.
         let (prod, cons) = rtrb::RingBuffer::<Incoming>::new(64);
         let overlay = Overlay::start(settings.device.clone(), out.clone(), cons)?;
@@ -97,7 +107,10 @@ impl Receiver {
         let mut net = Net {
             cipher: Cipher::new(&offer.key, offer.tag, false),
             replay: ReplayWindow::default(),
-            lateness: Lateness::new(offer.frame_ms, range),
+            // Kept in 5 ms frames whatever the packet size: each packet is split into them.
+            lateness: Lateness::new(net::FRAME_MS, range),
+            decoder,
+            per_packet: per_packet as u64,
             offer: offer.clone(),
             socket,
             prod,
@@ -152,6 +165,9 @@ struct Net {
     cipher: Cipher,
     replay: ReplayWindow,
     lateness: Lateness,
+    decoder: Option<codec::Decoder>,
+    /// 5 ms frames in one packet.
+    per_packet: u64,
     socket: UdpSocket,
     prod: rtrb::Producer<Incoming>,
     out: Arc<overlay::Shared>,
@@ -166,7 +182,7 @@ struct Net {
     sender: Option<SocketAddr>,
     settings: Settings,
     t0: Instant,
-    /// Frame index + 1 per slot, to tell the second copy of a frame.
+    /// Packet index + 1 per slot, to tell the second copy of a packet.
     seen: [u64; 256],
 }
 
@@ -248,34 +264,49 @@ impl Net {
             }
             AUDIO | AUDIO_REPEAT => {
                 self.state.connected.store(true, Ordering::Relaxed);
-                let Some((ts, samples)) = net::parse_audio(&p) else { return true };
-                let mut pcm: Pcm = [0; SAMPLES];
-                if !p.silence() {
-                    if self.offer.channels == 1 {
-                        for (i, s) in samples.iter().take(FRAME).enumerate() {
+                let Some((ts, payload)) = audio_payload(&p) else { return true };
+                let per = self.per_packet;
+                let packet = ts as u64 / (FRAME as u64 * per);
+                // Only the first copy to arrive counts; the other is a duplicate.
+                let slot = &mut self.seen[(packet % 256) as usize];
+                if *slot == packet + 1 {
+                    return true;
+                }
+                *slot = packet + 1;
+                let arrival = self.t0.elapsed().as_secs_f64() * 1000.0;
+                let samples: Vec<i16> = if p.silence() {
+                    Vec::new()
+                } else {
+                    match &mut self.decoder {
+                        Some(d) => match d.decode(payload) {
+                            Ok(s) => s.to_vec(),
+                            Err(_) => return true,
+                        },
+                        None => payload.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect(),
+                    }
+                };
+                let ch = self.offer.channels.max(1) as usize;
+                for k in 0..per {
+                    let mut pcm: Pcm = [0; SAMPLES];
+                    let part = samples.get(k as usize * FRAME * ch..).unwrap_or(&[]);
+                    if ch == 1 {
+                        for (i, s) in part.iter().take(FRAME).enumerate() {
                             pcm[i * 2] = *s;
                             pcm[i * 2 + 1] = *s;
                         }
                     } else {
-                        let n = samples.len().min(SAMPLES);
-                        pcm[..n].copy_from_slice(&samples[..n]);
+                        let n = part.len().min(SAMPLES);
+                        pcm[..n].copy_from_slice(&part[..n]);
                     }
+                    let index = packet * per + k;
+                    let target = self.lateness.push(index, arrival, p.kind == AUDIO_REPEAT);
+                    self.out.target.store(target, Ordering::Relaxed);
+                    let _ = self.prod.push(Incoming { index, pcm });
                 }
-                let index = ts as u64 / FRAME as u64;
-                let arrival = self.t0.elapsed().as_secs_f64() * 1000.0;
-                // Only the first copy to arrive counts; the other is a duplicate.
-                let slot = &mut self.seen[(index % 256) as usize];
-                if *slot == index + 1 {
-                    return true;
-                }
-                *slot = index + 1;
-                let target = self.lateness.push(index, arrival);
-                self.out.target.store(target, Ordering::Relaxed);
                 self.state.frames.fetch_add(1, Ordering::Relaxed);
-                if !p.silence() {
+                if !p.silence() && !net::is_silent(&samples) {
                     self.state.sound_frames.fetch_add(1, Ordering::Relaxed);
                 }
-                let _ = self.prod.push(Incoming { index, pcm });
             }
             PING => {
                 let buffer = self.out.depth_ms.load(Ordering::Relaxed);
@@ -349,4 +380,10 @@ async fn relay_listen(url: String, auth: String, mut out: tokio::sync::mpsc::Unb
         }
     }
     Ok(())
+}
+
+/// Timestamp and the raw payload (PCM bytes or one Opus packet) of an AUDIO body.
+fn audio_payload(p: &net::Packet) -> Option<(u32, &[u8])> {
+    let ts = u32::from_be_bytes(p.body.get(..4)?.try_into().ok()?);
+    Some((ts, &p.body[4..]))
 }

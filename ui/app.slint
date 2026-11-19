@@ -950,6 +950,25 @@ component Chip inherits Rectangle {
     }
 }
 
+// One queue row drawn outside the list while it slides (see QueueList).
+component QueueEdgeRow inherits Rectangle {
+    in property <TrackRow> item;
+    in property <int> index;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        TrackRowView {
+            item: root.item;
+            list: Player.show-history ? 10 : 6;
+            index: root.index;
+            compact: true;
+            hover-enabled: false;
+            fade-art: false;
+            opacity: Player.show-history ? 0.75 : 1;
+        }
+    }
+}
+
 // What plays next, or (switched with the clock button) what already played.
 // The current track itself is shown by the player above the list.
 component QueueList inherits Rectangle {
@@ -957,33 +976,36 @@ component QueueList inherits Rectangle {
     // Another device in control keeps its own queue; this list would be this computer's.
     // While following another device these are that device's queue.
     property <[TrackRow]> rows: Player.show-history ? Lib.queue-history : Lib.queue;
-    // When the track changes the list jumps one row out of place, then glides back,
-    // so it reads as the queue moving up (next) or down (previous).
-    property <length> offset: 0px;
-    property <float> glide: 1;
-    property <int> direction: Player.show-history ? -Player.queue-shift : Player.queue-shift;
-    states [
-        up when root.direction > 0: {
-            offset: 56px;
-            glide: 0.4;
-            out {
-                animate offset, glide {
-                    duration: 260ms;
-                    easing: ease-out;
-                }
-            }
+    // The rows on the other side of the current track (what a row above the list is).
+    property <[TrackRow]> beyond: Player.show-history ? Lib.queue : Lib.queue-history;
+    property <length> row-height: 56px;
+    // The glide. `Player.queue-moves` counts every one-row move (+1 Next, -1 Previous). The
+    // list is drawn shifted by moves × row (instantly, in the same frame as the new rows, so
+    // every row starts where it was) plus `glide`, which follows -moves × row with an
+    // animation; the sum eases back to 0. Quick presses just add to it: one smooth glide,
+    // nothing restarts and no press can be missed.
+    property <length> jump: Player.queue-moves * root.row-height;
+    property <length> glide: -Player.queue-moves * root.row-height;
+    animate glide {
+        duration: 260ms;
+        easing: ease-out;
+    }
+    // History lists newest first, so it moves the other way.
+    property <length> offset: (root.jump + root.glide) * (Player.show-history ? -1 : 1);
+    property <bool> sliding: abs(root.offset) > 0.5px;
+    // How many rows the strips at the edges need to draw.
+    property <int> edge-rows: ceil(abs(root.offset) / root.row-height) + 1;
+    // Row i of the list, for i < 0 continuing upwards past the top: the current track, then
+    // the rows beyond it.
+    function row-at(i: int) -> TrackRow {
+        if (i >= 0) {
+            return root.rows[i];
         }
-        down when root.direction < 0: {
-            offset: -56px;
-            glide: 0.4;
-            out {
-                animate offset, glide {
-                    duration: 260ms;
-                    easing: ease-out;
-                }
-            }
+        if (i == -1) {
+            return Player.queue-current;
         }
-    ]
+        return root.beyond[-i - 2];
+    }
     VerticalLayout {
         if root.with-header: HorizontalLayout {
             height: 30px;
@@ -1020,13 +1042,17 @@ component QueueList inherits Rectangle {
                 wrap: word-wrap;
             }
         }
-        if root.rows.length > 0: Rectangle {
+        if root.rows.length > 0: box := Rectangle {
+            // While gliding, the list is drawn out of place, so a strip at one edge (above it
+            // when moving up, below it when moving down) falls outside the list's own clip.
+            // The strips draw the rows that belong there.
+            property <int> top-first: floor((-queue-scroll.content-y - root.offset) / root.row-height);
+            property <int> bottom-first: floor((self.height - queue-scroll.content-y) / root.row-height);
             vertical-stretch: 1;
             clip: true;
             ElasticViewport {
                 y: root.offset;
                 height: parent.height;
-                opacity: root.glide;
                 content-y: queue-scroll.content-y;
                 content-height: queue-scroll.content-height;
                 viewport-height: queue-scroll.visible-height;
@@ -1039,10 +1065,42 @@ component QueueList inherits Rectangle {
                         list: Player.show-history ? 10 : 6;
                         index: i;
                         compact: true;
+                        hover-enabled: !root.sliding;
+                        fade-art: false;
                         opacity: Player.show-history ? 0.75 : 1;
                     }
                 }
               }
+            }
+            // Above the list: rows gliding in from (or out to) the top.
+            if root.offset > 0.5px: Rectangle {
+                y: 0;
+                height: root.offset;
+                clip: true;
+                for k in root.edge-rows: QueueEdgeRow {
+                    property <int> rowi: box.top-first + k;
+                    visible: self.rowi >= -root.beyond.length - 1 && self.rowi < root.rows.length;
+                    y: self.rowi * root.row-height + queue-scroll.content-y + root.offset;
+                    width: queue-scroll.visible-width;
+                    height: root.row-height;
+                    item: root.row-at(self.rowi);
+                    index: self.rowi;
+                }
+            }
+            // Below the list: rows gliding in from the bottom.
+            if root.offset < -0.5px: Rectangle {
+                y: parent.height + root.offset;
+                height: -root.offset;
+                clip: true;
+                for k in root.edge-rows: QueueEdgeRow {
+                    property <int> rowi: box.bottom-first + k;
+                    visible: self.rowi >= 0 && self.rowi < root.rows.length;
+                    y: self.rowi * root.row-height + queue-scroll.content-y + root.offset - parent.y;
+                    width: queue-scroll.visible-width;
+                    height: root.row-height;
+                    item: root.rows[self.rowi];
+                    index: self.rowi;
+                }
             }
         }
     }
@@ -1385,7 +1443,8 @@ component SettingRow inherits HorizontalLayout {
 }
 
 component SettingsPage inherits Rectangle {
-    property <int> tab: 0;
+    // Opens on MĒDU Echo when a test script asks (`echo-settings`).
+    property <int> tab: Echo.settings-on-echo ? 6 : 0;
     property <[string]> band-labels: ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
     property <[{name: string, icon: image}]> tabs: [
         { name: "Audio", icon: Icons.audio },

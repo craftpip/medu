@@ -41,6 +41,12 @@ export global Echo {
     // 0 = Everything, 1 = Everything except MĒDU's music, 2 = Ask each time
     in-out property <int> default-source;
     in-out property <bool> repeat: true;
+    // Sending quality: 0 = Lossless (PCM), 1 = High, 2 = Standard, 3 = Data saver (Opus)
+    in-out property <int> quality;
+    // Bumped to open the "Stream sound" popup (test scripts: `echo-popup`).
+    in property <int> popup-request;
+    // Settings opens on its MĒDU Echo tab (test scripts: `echo-settings`).
+    in property <bool> settings-on-echo;
     // 0 = Automatically, 1 = Ask first, 2 = Off
     in-out property <int> accept;
     // 0 = Lowest delay, 1 = Balanced, 2 = Smooth
@@ -69,6 +75,8 @@ export global Echo {
     // While streaming
     in property <bool> streaming;
     in property <string> strip-text;
+    // Quality · latency · time, under the strip text.
+    in property <string> strip-detail;
     in property <float> send-level;
     in property <[EchoReceiverRow]> receivers;
 
@@ -79,6 +87,77 @@ export global Echo {
     callback ignore(string);
     callback set-volume(string, float);
     callback toggle-mute(string);
+}
+
+// The Quality tiers, named for menus and explained for the note under them.
+export global EchoQuality {
+    out property <[string]> names: ["Lossless (PCM)", "High (Opus 256 kbit/s)", "Standard (Opus 160 kbit/s)", "Data saver (Opus 96 kbit/s)"];
+    out property <[string]> short: ["Lossless", "High", "Standard", "Saver"];
+    out property <[string]> notes: [
+        "Uncompressed: the lowest delay, but about 3 Mbit/s per device. Needs strong Wi-Fi.",
+        "Opus at 256 kbit/s: sounds the same, a tenth of the data, about 3 ms more delay.",
+        "Opus at 160 kbit/s in 10 ms packets: half as many packets, steadier on weak Wi-Fi or a VPN. About 10 ms more delay.",
+        "Opus at 96 kbit/s in 20 ms packets: the fewest packets and least data, for the weakest networks. About 25 ms more delay; music loses some detail.",
+    ];
+}
+
+// Four choices side by side (the Quality tiers in the popup, where a menu can't open).
+component Segments inherits Rectangle {
+    in property <[string]> items;
+    in-out property <int> current;
+    callback selected(int);
+    height: 28px;
+    border-radius: 14px;
+    background: Theme.raised;
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        for item[i] in root.items: Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 12px;
+            background: i == root.current ? Theme.accent : ta.has-hover ? Theme.hover : transparent;
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    if root.current != i {
+                        root.current = i;
+                        root.selected(i);
+                    }
+                }
+            }
+            Text {
+                text: item;
+                color: i == root.current ? Theme.on-accent : Theme.text;
+                font-size: 12px;
+                font-weight: i == root.current ? 600 : 400;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+component QualityPicker inherits VerticalLayout {
+    spacing: 4px;
+    padding-top: 4px;
+    Text {
+        text: "Quality";
+        color: Theme.text-dim;
+        font-size: 11px;
+    }
+    Segments {
+        items: EchoQuality.short;
+        current <=> Echo.quality;
+        selected => {
+            Echo.changed();
+        }
+    }
+    Text {
+        text: EchoQuality.notes[Echo.quality] + (Echo.streaming ? " Changing it restarts the stream." : "");
+        color: Theme.text-dim;
+        font-size: 11px;
+        wrap: word-wrap;
+    }
 }
 
 component EchoGroup inherits VerticalLayout {
@@ -146,14 +225,17 @@ export component EchoSettings inherits VerticalLayout {
     spacing: 20px;
     if Echo.can-send: EchoGroup {
         title: "Sending";
-        footer: "Plays this computer's sound (a video, a game, any app) on your other devices, mixed over their music. Changes restart a live stream.";
+        footer: "Plays this computer's sound (a video, a game, any app) on your other devices, mixed over their music. Opus is used only when every device can play it, else Lossless. Changes restart a live stream.";
         EchoRow {
             title: "Quality";
-            note: "Uncompressed, for the lowest delay: about 3.2 Mbit/s per device.";
-            Text {
-                text: "Lossless (PCM)";
-                color: Theme.text-dim;
-                font-size: 13px;
+            note: EchoQuality.notes[Echo.quality];
+            ComboBox {
+                width: 230px;
+                model: EchoQuality.names;
+                current-index <=> Echo.quality;
+                selected => {
+                    Echo.changed();
+                }
             }
         }
 
@@ -172,7 +254,7 @@ export component EchoSettings inherits VerticalLayout {
 
         EchoRow {
             title: "Packet Repeat";
-            note: "Sends every packet twice, so a lost one doesn't click. Off halves the bandwidth.";
+            note: "Sends every packet twice, 30 ms apart, so a lost one doesn't click. Off halves the bandwidth.";
             Toggle {
                 checked <=> Echo.repeat;
                 toggled => {
@@ -270,6 +352,11 @@ export component EchoButton inherits IconButton {
         Echo.open-picker();
         popup.show();
     }
+    changed popup-request => {
+        Echo.open-picker();
+        popup.show();
+    }
+    property <int> popup-request: Echo.popup-request;
     popup := PopupWindow {
         // The button sits at the right of the sidebar: open towards the window.
         x: -200px;
@@ -310,6 +397,7 @@ export component EchoButton inherits IconButton {
                         font-size: 12px;
                     }
                 }
+                QualityPicker { }
                 Pill {
                     text: "Stop";
                     icon: Icons.close;
@@ -353,6 +441,7 @@ export component EchoButton inherits IconButton {
                     font-size: 11px;
                     wrap: word-wrap;
                 }
+                QualityPicker { }
                 Pill {
                     text: "Start";
                     primary: true;
@@ -381,9 +470,12 @@ component Dot inherits VerticalLayout {
 export component EchoPanel inherits VerticalLayout {
     spacing: 4px;
     if Echo.streaming: HorizontalLayout {
-        height: 20px;
         spacing: 6px;
-        Dot { }
+        VerticalLayout {
+            alignment: start;
+            padding-top: 4px;
+            Dot { }
+        }
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
@@ -394,17 +486,27 @@ export component EchoPanel inherits VerticalLayout {
                 font-size: 11px;
                 overflow: elide;
             }
+            if Echo.strip-detail != "": Text {
+                text: Echo.strip-detail;
+                color: Theme.text-dim;
+                font-size: 10px;
+                overflow: elide;
+            }
             Level {
                 height: 2px;
                 value: Echo.send-level;
             }
         }
-        IconButton {
-            width: 20px;
-            icon: Icons.close;
-            size: 11px;
-            clicked => {
-                Echo.stop();
+        VerticalLayout {
+            alignment: start;
+            IconButton {
+                width: 20px;
+                height: 20px;
+                icon: Icons.close;
+                size: 11px;
+                clicked => {
+                    Echo.stop();
+                }
             }
         }
     }

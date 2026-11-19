@@ -304,6 +304,22 @@ impl RemoteView {
     }
 }
 
+/// Where the shown track sits in a followed device's queue: the reported index, or the
+/// occurrence of the shown track nearest to it (while a skip waits for the device).
+pub fn display_index(ids: &[&str], reported: Option<usize>, shown: Option<&str>) -> Option<usize> {
+    let i = reported?;
+    match shown {
+        Some(id) if ids.get(i).is_none_or(|t| *t != id) => ids
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| **t == id)
+            .min_by_key(|(k, _)| k.abs_diff(i))
+            .map(|(k, _)| k)
+            .or(Some(i)),
+        _ => Some(i),
+    }
+}
+
 /// What this computer just asked the followed device to change. Each value is
 /// shown until the device reports the same, or until `until`; reports that
 /// arrive in between (sent before the device acted) are ignored for it.
@@ -760,11 +776,23 @@ impl App {
     }
 
     /// Next Up and History for the active device: (upcoming, history newest first).
-    pub fn remote_queue_lists(&self) -> (Vec<Track>, Vec<Track>) {
+    /// Where the shown track sits in the followed device's fetched queue. That is the device's
+    /// reported index, except while a Next/Previous waits for the device to confirm it: then the
+    /// list follows the track already shown, so quick repeated skips move it one row each and
+    /// late reports in between don't throw it back and forth.
+    pub fn remote_display_index(&self) -> Option<usize> {
         let (tracks, index) = &*self.remote_queue.borrow();
+        let shown = self.remote_view.borrow().now.as_ref().map(|n| n.track.id.clone());
+        let ids: Vec<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+        display_index(&ids, *index, shown.as_deref())
+    }
+
+    pub fn remote_queue_lists(&self) -> (Vec<Track>, Vec<Track>) {
+        let index = self.remote_display_index();
+        let (tracks, _) = &*self.remote_queue.borrow();
         match index {
-            Some(i) if *i < tracks.len() => {
-                let mut history = tracks[..*i].to_vec();
+            Some(i) if i < tracks.len() => {
+                let mut history = tracks[..i].to_vec();
                 history.reverse();
                 (tracks[i + 1..].to_vec(), history)
             }
@@ -777,7 +805,8 @@ impl App {
         if self.target.borrow().is_none() {
             return false;
         }
-        let (tracks, index) = self.remote_queue.borrow().clone();
+        let index = self.remote_display_index();
+        let tracks = self.remote_queue.borrow().0.clone();
         let Some(i) = index else { return true };
         let pos = if history { i.checked_sub(row + 1) } else { Some(i + 1 + row) };
         let Some(pos) = pos.filter(|p| *p < tracks.len()) else { return true };
@@ -982,7 +1011,36 @@ impl App {
         if self.target.borrow().is_none() {
             return false;
         }
+        // Shown at once (like volume and seek), and held until the device reports it: the next
+        // track from its queue, or for Previous after 3 s, the same track from the start (as the
+        // device itself does). Each quick press moves one more.
+        let pos = self.remote_view.borrow().position();
+        let target = {
+            let tracks = &self.remote_queue.borrow().0;
+            self.remote_display_index().and_then(|i| {
+                if next {
+                    tracks.get(i + 1).cloned()
+                } else if pos > 3.0 {
+                    None
+                } else {
+                    i.checked_sub(1).and_then(|k| tracks.get(k).cloned())
+                }
+            })
+        };
+        match target {
+            Some(track) => self.remote_edit(|v| {
+                let paused = v.now.as_ref().is_some_and(|n| n.paused);
+                v.now = Some(NowPlaying { track, paused, position: 0.0 });
+            }),
+            None if !next => self.remote_edit(|v| {
+                if let Some(n) = v.now.as_mut() {
+                    n.position = 0.0;
+                }
+            }),
+            None => {}
+        }
         self.remote_command(if next { "next" } else { "previous" }, serde_json::json!({}));
+        self.refresh_queue();
         true
     }
 

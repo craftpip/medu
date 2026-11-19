@@ -126,3 +126,12 @@ The plan is `medu-android/docs/REBUILD-PLAN.md`.
 - Install on the phone directly over adb (serial RZCW218WGLV). If it isn't connected, ask the user to turn on USB debugging.
 - Commit only when asked, on `main`.
 - Be honest about what was and wasn't tested.
+
+## P. Round 2026-11-20 (Android player polish + desktop)
+- ✅ Desktop sign-in: window header pinned to the top (was centred); form without card or glow. Android sign-in also card-free; default server tv2.boniface.pe.
+- ✅ Android mini player: missing 2nd/3rd line takes no room (block re-centres on the art); artist is not a link (tap opens the player).
+- ✅ Android mini player swipe: the offset is moved in the same frame as the track change (no flash of the wrong track; button changes slide too). Main-thread stall on every track change removed (queue save debounced and encoded off-thread; decoded tracks cached). Measured: steady 16 ms frames during the slide.
+- ✅ Android full player: Echo banner under the transport row (not over the art); "NOW PLAYING" centred when no album; quality badge removed; cover + title grouped and centred, cover shrinks on small screens (goldens: small-phone, tall-phone); cover swipes like the mini player across the screen.
+- ✅ Android player buttons: haptic tick + press-in scale on every player button.
+- ⏳ Desktop right panel: queue rows slide up/down on next/previous (agent working).
+- ⚠️ Testing incident: a full-player swipe test on the emulator skipped meridian's track while the emulator was following it. Rule: check "Playing on" is absent before any gesture test.
