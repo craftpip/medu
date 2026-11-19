@@ -6,8 +6,12 @@ mod artwork;
 mod audio;
 mod config;
 mod downloads;
+mod echo;
 mod jellyfin;
+mod medu;
+mod party;
 mod playback;
+mod remote;
 #[cfg(target_os = "linux")]
 mod single_instance;
 
@@ -51,6 +55,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let paths = config::Paths::new();
     let cfg = config::Config::load(&paths);
+    jellyfin::set_device_name(&cfg.device_name);
     config::trim_stream_cache(&paths, 600 * 1024 * 1024);
 
     let ui = AppWindow::new()?;
@@ -87,8 +92,11 @@ fn main() -> Result<(), slint::PlatformError> {
     wire_library(app.mini.global::<Lib>());
     wire_player(app.ui.global::<Player>());
     wire_player(app.mini.global::<Player>());
+    wire_party(app.ui.global::<Party>());
+    wire_party(app.mini.global::<Party>());
     wire_settings(&app);
     wire_windows(&app);
+    echo::init(&app);
     setup_media_controls(&app);
 
     let weak = Rc::downgrade(&app);
@@ -114,6 +122,7 @@ fn main() -> Result<(), slint::PlatformError> {
         run_script(&app, script);
     }
     slint::run_event_loop_until_quit()?;
+    echo::shutdown(&app);
 
     app.persist_queue();
     APP.with(|a| *a.borrow_mut() = None);
@@ -136,6 +145,9 @@ fn apply_settings_to_ui(app: &Rc<App>) {
     app.ui.global::<Player>().set_panel(cfg.panel.clamp(0, 1));
     app.mini.global::<Player>().set_panel(1);
     prefs.set_offline(cfg.offline);
+    prefs.set_device_name(cfg.device_name.as_str().into());
+    prefs.set_default_device_name(jellyfin::default_device_name().into());
+    prefs.set_remote_control(cfg.remote_control);
     prefs.set_version(env!("CARGO_PKG_VERSION").into());
     app.ui.global::<Theme>().set_accent_index(cfg.accent);
     app.mini.global::<Theme>().set_accent_index(cfg.accent);
@@ -165,6 +177,9 @@ fn signed_in(app: &Rc<App>) {
     let auth = app.ui.global::<Auth>();
     auth.set_signed_in(true);
     auth.set_error("".into());
+    prefs.set_medu_server(false);
+    app.probe_medu();
+    app.remote_start();
     app.reset_library();
     app.refresh_downloads();
     load_libraries(app);
@@ -256,8 +271,19 @@ fn wire_library(lib: Lib) {
     lib.on_play_list(|list, index| {
         with_app(|app| {
             if list == app::L_QUEUE || list == app::L_QHISTORY {
+                if app.remote_queue_jump(list == app::L_QHISTORY, index.max(0) as usize) {
+                    return;
+                }
                 if let Some(pos) = app.queue_position(list, index.max(0) as usize) {
                     app.queue_action(pos, "q-jump");
+                }
+                return;
+            }
+            if list == app::L_RADIO {
+                // Every song on the Radio page is a station.
+                if let Some(track) = app.list_track(list, index) {
+                    let title = track.title.clone();
+                    start_mix(app, track.id.clone(), Some(track), title);
                 }
                 return;
             }
@@ -302,7 +328,15 @@ fn wire_library(lib: Lib) {
                         app.download_tracks(vec![track]);
                     }
                 }
-                "mix" => start_mix(app, track.id),
+                "mix" => {
+                    let title = track.title.clone();
+                    start_mix(app, track.id.clone(), Some(track), title);
+                }
+                "not-for-me" => not_for_me(app, track),
+                "play-on" => {
+                    let ctx = app.ui.global::<Ctx>();
+                    app.party_send_open(vec![track], ctx.get_x(), ctx.get_y());
+                }
                 "similar" => app.navigate(Route::Similar(track.id, track.title)),
                 "new-playlist" => {
                     let name = format!("{} mix", track.title);
@@ -389,7 +423,7 @@ fn wire_library(lib: Lib) {
                         }
                     });
                 }
-                "mix" => start_mix(app, card.id.to_string()),
+                "mix" => start_mix(app, card.id.to_string(), None, card.title.to_string()),
                 _ => {
                     app.task(|app| async move {
                         let Some(tracks) = card_tracks(&app, &card).await else { return };
@@ -448,16 +482,99 @@ fn create_playlist(app: &Rc<App>, name: String, ids: Vec<String>) {
     });
 }
 
-fn start_mix(app: &Rc<App>, id: String) {
+/// "Play Station": an endless radio on a MĒDU Server, else Jellyfin's Instant Mix.
+/// `seed` is the track it started from, played first (cards have none).
+fn start_mix(app: &Rc<App>, id: String, seed: Option<Track>, title: String) {
     let Some(c) = app.online() else { return };
     app.task(|app| async move {
-        if let Some(tracks) = app.fetch(async move { c.instant_mix(&id).await }).await {
-            let shuffle_was_on = app.q.borrow().shuffle;
-            if shuffle_was_on {
+        let shuffle_off = |app: &Rc<App>| {
+            if app.q.borrow().shuffle {
                 app.toggle_shuffle();
             }
+        };
+        if c.medu() {
+            let (c2, id2) = (c.clone(), id.clone());
+            let radio = app
+                .bg(async move {
+                    let session = c2.radio_start(&id2).await?;
+                    let picks = c2.radio_next(&session, 20).await?;
+                    anyhow::Ok((session, picks))
+                })
+                .await;
+            match radio {
+                Some(Ok((session, picks))) if !picks.tracks.is_empty() => {
+                    let seed_id = seed.as_ref().map(|t| t.id.clone());
+                    let picks_tracks: Vec<Track> = picks.tracks.into_iter().filter(|t| Some(&t.id) != seed_id.as_ref()).collect();
+                    shuffle_off(&app);
+                    let playing_seed = {
+                        let q = app.q.borrow();
+                        q.loaded && seed_id.is_some() && q.current().map(|t| t.id.clone()) == seed_id
+                    };
+                    if playing_seed {
+                        // The seed is already playing: keep it going and swap what follows.
+                        app.stop_radio();
+                        {
+                            let mut q = app.q.borrow_mut();
+                            if let Some(i) = q.index {
+                                q.tracks.truncate(i + 1);
+                            }
+                            q.tracks.extend(picks_tracks);
+                            q.original = None;
+                        }
+                        app.send_next();
+                        app.refresh_queue();
+                        app.update_remaining();
+                        app.persist_queue();
+                        app.toast("Radio started");
+                    } else {
+                        let tracks: Vec<Track> = seed.into_iter().chain(picks_tracks).collect();
+                        app.play_tracks(tracks, 0, false);
+                    }
+                    // Radio top-ups run here; another device just gets this first batch.
+                    if app.target.borrow().is_none() {
+                        app.start_radio(session, title, picks.exhausted);
+                    }
+                    return;
+                }
+                Some(Err(e)) => eprintln!("MĒDU Server: radio failed, using Instant Mix: {e:#}"),
+                _ => {}
+            }
+        }
+        if let Some(tracks) = app.fetch(async move { c.instant_mix(&id).await }).await {
+            shuffle_off(&app);
             app.play_tracks(tracks, 0, false);
         }
+    });
+}
+
+/// Tell a MĒDU Server to play less like this track, and drop it from the picks.
+fn not_for_me(app: &Rc<App>, track: Track) {
+    let Some(c) = app.online() else { return };
+    if !c.medu() {
+        return;
+    }
+    app.task(|app| async move {
+        let id = track.id.clone();
+        if app.fetch(async move { c.feedback(&id, medu::Rating::Dislike).await }).await.is_none() {
+            return;
+        }
+        app.remove_from_list(app::L_RECENT, &track.id);
+        app.remove_from_list(app::L_TOP, &track.id);
+        if app.radio_active() {
+            let (current, upcoming) = {
+                let q = app.q.borrow();
+                let from = q.index.map(|i| i + 1).unwrap_or(0);
+                let upcoming: Vec<usize> = (from..q.tracks.len()).filter(|&i| q.tracks[i].id == track.id).collect();
+                (q.current().map(|t| t.id == track.id).unwrap_or(false), upcoming)
+            };
+            for index in upcoming.into_iter().rev() {
+                app.queue_action(index, "q-remove");
+            }
+            if current {
+                app.next();
+            }
+        }
+        app.toast("Got it — fewer like this");
     });
 }
 
@@ -466,9 +583,23 @@ fn toggle_track_favorite(app: &Rc<App>, track: Track) {
     let fav = !track.favorite;
     app.task(|app| async move {
         let id = track.id.clone();
+        let c2 = c.clone();
         if app.fetch(async move { c.set_favorite(&id, fav).await }).await.is_some() {
+            if c2.medu() {
+                // The heart doubles as a "like" for MĒDU Server recommendations.
+                let id = track.id.clone();
+                let rating = if fav { medu::Rating::Like } else { medu::Rating::Neutral };
+                let _ = app.bg(async move {
+                    if let Err(e) = c2.feedback(&id, rating).await {
+                        eprintln!("MĒDU Server: feedback failed: {e:#}");
+                    }
+                });
+            }
             app.update_track_everywhere(&track.id, |t| t.favorite = fav);
-            if app.q.borrow().current().map(|t| t.id == track.id).unwrap_or(false) {
+            if let Some(t) = app.remote_tracks.borrow_mut().get_mut(&track.id) {
+                t.favorite = fav;
+            }
+            if app.shown_track().map(|t| t.id == track.id).unwrap_or(false) {
                 app.each_player(|p| p.set_favorite(fav));
             }
         }
@@ -484,6 +615,32 @@ fn wire_player(p: Player) {
     p.on_toggle_shuffle(|| with_app(|app| app.toggle_shuffle()));
     p.on_cycle_repeat(|| with_app(|app| app.cycle_repeat()));
     p.on_toggle_favorite(|| with_app(toggle_current_favorite));
+    // Right-click on the now-playing cover or title: the same menu as a track row.
+    p.on_track_menu(|x, y| {
+        with_app(|app| {
+            // The menu is for what the player shows, which may be another device's track.
+            let Some(track) = app.shown_track() else { return };
+            app.set_list(app::L_NOW, vec![track], false);
+            if let Some(row) = app.list_models[app::L_NOW as usize].row_data(0) {
+                app.ui.global::<Ctx>().invoke_open_track(app::L_NOW, 0, row, false, x, y);
+            }
+        })
+    });
+    p.on_open_artist(|| {
+        with_app(|app| {
+            let id = if app.target.borrow().is_some() {
+                app.remote_artist_id()
+            } else {
+                app.q.borrow().current().map(|t| t.artist_id.clone())
+            };
+            let Some(id) = id.filter(|id| !id.is_empty()) else { return };
+            // Also reachable from the separate player window and mini mode.
+            let _ = app.mini.hide();
+            set_mini_mode(app, false);
+            app.show_main();
+            app.navigate(Route::Artist(id));
+        })
+    });
     p.on_clear_queue(|| with_app(|app| app.clear_queue()));
     p.on_clear_upcoming(|| with_app(|app| app.clear_upcoming()));
     p.on_sleep(|m| with_app(|app| app.set_sleep(m)));
@@ -500,8 +657,15 @@ fn wire_player(p: Player) {
     p.on_show_main(|| with_app(|app| app.show_main()));
 }
 
+fn wire_party(p: Party) {
+    p.on_opened(|| with_app(|app| app.party_opened(None)));
+    p.on_closed(|| with_app(|app| app.party_closed()));
+    p.on_pick(|id| with_app(|app| app.party_pick(id.to_string())));
+}
+
 fn toggle_current_favorite(app: &Rc<App>) {
-    let current = app.q.borrow().current().cloned();
+    // The heart acts on what the player shows, which may be another device's track.
+    let current = app.shown_track();
     if let Some(t) = current {
         toggle_track_favorite(app, t);
     }
@@ -543,7 +707,11 @@ fn wire_settings(app: &Rc<App>) {
     prefs.on_logout(|| {
         with_app(|app| {
             app.clear_queue();
+            app.remote_stop();
+            app.release_target();
             *app.client.borrow_mut() = None;
+            app.party_schedule();
+            app.ui.global::<Prefs>().set_medu_server(false);
             app.cfg.borrow_mut().session = None;
             app.cfg.borrow_mut().library = None;
             app.save();
@@ -632,9 +800,9 @@ fn push_eq(app: &Rc<App>) {
 /// A switch or picker in Settings changed: copy the UI state into the config.
 fn settings_changed(app: &Rc<App>) {
     let prefs = app.ui.global::<Prefs>();
-    let (was_offline, old_quality, old_normalize) = {
+    let (was_offline, old_quality, old_normalize, old_name, old_remote) = {
         let c = app.cfg.borrow();
-        (c.offline, c.quality, c.normalize)
+        (c.offline, c.quality, c.normalize, c.device_name.clone(), c.remote_control)
     };
     {
         let mut cfg = app.cfg.borrow_mut();
@@ -648,6 +816,8 @@ fn settings_changed(app: &Rc<App>) {
         cfg.sidebar_controls = prefs.get_sidebar_controls();
         cfg.cover_tap = prefs.get_cover_tap();
         cfg.offline = prefs.get_offline();
+        cfg.device_name = prefs.get_device_name().trim().to_string();
+        cfg.remote_control = prefs.get_remote_control();
     }
     let cfg = app.cfg.borrow().clone();
     app.mini.global::<Theme>().set_accent_index(cfg.accent);
@@ -658,12 +828,24 @@ fn settings_changed(app: &Rc<App>) {
         // Takes effect from the next track.
         app.send_next();
     }
+    if cfg.device_name != old_name || cfg.remote_control != old_remote {
+        jellyfin::set_device_name(&cfg.device_name);
+        // A new name or setting only reaches the server with a new session.
+        if !cfg.offline {
+            app.remote_start();
+        }
+    }
     if cfg.offline != was_offline {
         if cfg.offline {
             app.toast("Offline mode on");
+            app.remote_stop();
+            app.release_target();
+            app.party_schedule();
             app.navigate(Route::Page(7));
         } else {
             app.toast("Back online");
+            app.probe_medu();
+            app.remote_start();
             app.reset_library();
             app.load_playlists();
             app.show();
@@ -969,6 +1151,51 @@ fn run_script(app: &Rc<App>, script: String) {
                     }
                 }
                 "filter" => app.ui.global::<Ctx>().set_filter(arg.into()),
+                // track-action:<list>,<index>,<action>, e.g. track-action:9,0,mix
+                "track-action" => {
+                    let v: Vec<&str> = arg.splitn(3, ',').collect();
+                    if v.len() == 3 {
+                        app.ui.global::<Lib>().invoke_track_action(v[0].parse().unwrap_or(0), v[1].parse().unwrap_or(0), v[2].into());
+                    }
+                }
+                "similar" => {
+                    if let Some(t) = app.list_track(app::L_RECENT, 0) {
+                        app.navigate(Route::Similar(t.id, t.title));
+                    }
+                }
+                "radio-page" => {
+                    let ids: Vec<String> = app.lists.borrow()[app::L_RADIO as usize].iter().take(3).map(|t| t.title.clone()).collect();
+                    let heads: Vec<String> = app.list_models[app::L_RADIO as usize].iter().filter(|r| !r.header.is_empty()).map(|r| r.header.to_string()).collect();
+                    println!("RADIO n={} heads={heads:?} first={ids:?}", app.lists.borrow()[app::L_RADIO as usize].len());
+                }
+                "refresh" => app.refresh(),
+                "medu-state" => {
+                    let lists = app.lists.borrow();
+                    let heads = |l: i32| -> Vec<String> {
+                        app.list_models[l as usize].iter().filter(|r| !r.header.is_empty()).map(|r| r.header.to_string()).collect()
+                    };
+                    let q = app.q.borrow();
+                    println!(
+                        "MEDU server={} suggestions={:?}({}) similar={} {:?} search={} {:?} queue={} index={:?} radio={:?}",
+                        app.ui.global::<Prefs>().get_medu_server(),
+                        app.ui.global::<Lib>().get_suggestions_title(),
+                        lists[app::L_RECENT as usize].len(),
+                        lists[app::L_TOP as usize].len(),
+                        heads(app::L_TOP),
+                        lists[app::L_SEARCH as usize].len(),
+                        heads(app::L_SEARCH),
+                        q.tracks.len(),
+                        q.index,
+                        app.radio.borrow().as_ref().map(|r| (r.title.clone(), r.exhausted)),
+                    );
+                }
+                // now-menu:<x>,<y> right-clicks the now-playing title there.
+                "now-menu" => {
+                    let v: Vec<f32> = arg.split(',').filter_map(|x| x.parse().ok()).collect();
+                    if v.len() == 2 {
+                        app.ui.global::<Player>().invoke_track_menu(v[0], v[1]);
+                    }
+                }
                 "next" => app.next(),
                 "toggle" => app.toggle(),
                 "seek" => app.seek(arg.parse().unwrap_or(0.0)),
@@ -1007,7 +1234,41 @@ fn run_script(app: &Rc<App>, script: String) {
                     }
                     Err(e) => eprintln!("snapshot failed: {e}"),
                 },
+                "devices" => app.party_opened(None),
+                "pick" => {
+                    // A device by (part of) its name; "here" is this computer.
+                    let id = if arg == "here" {
+                        Some(String::new())
+                    } else {
+                        app.devices.borrow().iter().find(|d| d.name.contains(arg)).map(|d| d.id.clone())
+                    };
+                    match id {
+                        Some(id) => app.party_pick(id),
+                        None => println!("PICK no device named {arg:?}"),
+                    }
+                }
+                "volume" => app.set_volume(arg.parse().unwrap_or(0.0)),
+                "pstate" => {
+                    let p = app.ui.global::<Player>();
+                    let party = app.ui.global::<Party>();
+                    let rows: Vec<String> = party.get_devices().iter().map(|d| format!("{}{} [{}]", if d.selected { "*" } else { "" }, d.name, d.status)).collect();
+                    let q = app.q.borrow();
+                    println!(
+                        "PSTATE art={:?} has_art={} target={:?} bar=({:?} pos={:.1} playing={} vol={:.2}) local=({:?} loaded={} playing={}) rows={rows:?}",
+                        app.remote_image_id(),
+                        p.get_has_art(),
+                        party.get_target_name(),
+                        p.get_title(),
+                        p.get_position(),
+                        p.get_playing(),
+                        p.get_volume(),
+                        q.current().map(|t| t.title.clone()),
+                        q.loaded,
+                        q.playing
+                    );
+                }
                 "quit" => app.quit(),
+                c if c.starts_with("echo-") => echo::script(&app, c, arg),
                 _ => {}
             }
         }

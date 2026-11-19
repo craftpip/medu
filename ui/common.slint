@@ -210,6 +210,8 @@ export global Lib {
     in property <[TrackRow]> artist-tracks;   // 7
     in property <[TrackRow]> home-top;        // 8
     in property <[TrackRow]> home-recent;     // 9
+    in property <string> suggestions-title: "Suggestions";
+    in property <[TrackRow]> radio-tracks;    // 12
     in property <[DownloadJob]> jobs;
     in property <[NamedId]> playlist-names;
     // True when `name` contains `query`, ignoring case.
@@ -256,6 +258,8 @@ export global Player {
     in property <int> queue-index: -1;
     in property <string> sleep-text;
     in property <string> queue-remaining;
+    // "Radio" while a MĒDU Server radio keeps the queue going.
+    in property <string> radio;
     callback clear-upcoming();
     callback show-main();
     in-out property <float> unmuted: 0.8;
@@ -339,6 +343,10 @@ export global Player {
     callback toggle-shuffle();
     callback cycle-repeat();
     callback toggle-favorite();
+    // Open the artist page of what is playing (when the artist is known).
+    callback open-artist();
+    // Open the track menu for the current track at (x, y).
+    callback track-menu(length, length);
     callback clear-queue();
     callback sleep(int);
     callback show-mini();
@@ -364,8 +372,13 @@ export global Prefs {
     in-out property <bool> cover-tap: true;
     in property <string> downloads-info;
     in-out property <bool> offline;
+    in-out property <string> device-name;
+    in property <string> default-device-name;
+    in-out property <bool> remote-control: true;
     in property <string> server;
     in property <string> server-name;
+    // The server is a MĒDU Server (radio, For you, vibe search, Not for me).
+    in property <bool> medu-server;
     in property <string> server-host;
     in property <string> user;
     in property <string> version;
@@ -381,9 +394,38 @@ export global Prefs {
     callback clear-cache();
 }
 
+// One row of the MĒDU Party device picker.
+export struct PartyDevice {
+    id: string, // "" = this computer
+    name: string,
+    kind: int, // 0 = computer, 1 = phone, 2 = browser
+    status: string,
+    playing: bool,
+    selectable: bool,
+    selected: bool,
+    offline: bool,
+    can-continue: bool,
+}
+
+// MĒDU Party: play on any of your devices, control it from any of them.
+export global Party {
+    // On a MĒDU Server and online.
+    in property <bool> available;
+    in property <[PartyDevice]> devices;
+    // There is at least one other device to show.
+    in property <bool> has-others;
+    // The device in control, when it isn't this computer.
+    in property <string> target-name;
+    // The picker sends a track ("Play on…") instead of moving the music.
+    in property <bool> sending;
+    callback pick(string);
+    callback opened();
+    callback closed();
+}
+
 // State of the app's context menu (see menu.slint).
 export global Ctx {
-    // 0 = closed, 1 = track, 2 = album / artist / playlist, 3 = queue, 4 = account
+    // 0 = closed, 1 = track, 2 = album / artist / playlist, 3 = queue, 4 = account, 5 = devices
     in-out property <int> kind;
     // 0 = main entries, 1 = playlist picker, 2 = sleep timer
     in-out property <int> page;
@@ -415,6 +457,9 @@ export global Ctx {
         self.kind = kind;
     }
     public function close() {
+        if (self.kind == 5) {
+            Party.closed();
+        }
         self.kind = 0;
         self.page = 0;
     }
@@ -436,6 +481,10 @@ export global Toast {
 
 export global Icons {
     out property <image> home: @image-url("icons/house.svg");
+    out property <image> cast: @image-url("icons/cast.svg");
+    out property <image> computer: @image-url("icons/monitor.svg");
+    out property <image> phone: @image-url("icons/smartphone.svg");
+    out property <image> globe: @image-url("icons/globe.svg");
     out property <image> album: @image-url("icons/disc-3.svg");
     out property <image> artist: @image-url("icons/mic-vocal.svg");
     out property <image> music: @image-url("icons/music.svg");

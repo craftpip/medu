@@ -30,6 +30,29 @@ pub fn squared(img: &RgbaImage, collage: bool) -> Option<RgbaImage> {
     }
 }
 
+/// A playlist cover made from its tracks' covers: a 2×2 grid when there are four,
+/// else the first one. Each cover is squared first (bars removed, centre-cropped),
+/// so nothing is squeezed the way Jellyfin's own collages are.
+pub fn mosaic(covers: &[RgbaImage], size: u32) -> Option<RgbaImage> {
+    let square = |img: &RgbaImage, side: u32| {
+        let sq = squared(img, false).unwrap_or_else(|| img.clone());
+        imageops::resize(&sq, side, side, imageops::FilterType::CatmullRom)
+    };
+    match covers.len() {
+        0 => None,
+        1..=3 => Some(square(&covers[0], size)),
+        _ => {
+            let half = size / 2;
+            let mut out = RgbaImage::new(half * 2, half * 2);
+            for (i, cover) in covers.iter().take(4).enumerate() {
+                let (x, y) = ((i as u32 % 2) * half, (i as u32 / 2) * half);
+                imageops::replace(&mut out, &square(cover, half), x as i64, y as i64);
+            }
+            Some(out)
+        }
+    }
+}
+
 fn is_square(img: &RgbaImage) -> bool {
     img.width() == img.height()
 }
@@ -170,6 +193,33 @@ fn close(a: [u8; 3], b: [u8; 3]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mosaic_keeps_wide_covers_unsqueezed() {
+        // A 3:1 cover in red | green | blue bands. Centre-cropped, a tile is all green;
+        // squeezed into the tile, its edges would be red and blue.
+        let mut wide = RgbaImage::new(300, 100);
+        for (x, _, p) in wide.enumerate_pixels_mut() {
+            *p = if x < 100 { Rgba([255, 0, 0, 255]) } else if x < 200 { Rgba([0, 255, 0, 255]) } else { Rgba([0, 0, 255, 255]) };
+        }
+        let covers = vec![wide.clone(), wide.clone(), wide.clone(), wide];
+        let m = mosaic(&covers, 200).unwrap();
+        assert_eq!(m.dimensions(), (200, 200));
+        // Each 100×100 tile is the green middle band only: centre-cropped, not squeezed.
+        for (tx, ty) in [(0, 0), (100, 0), (0, 100), (100, 100)] {
+            for (dx, dy) in [(5, 50), (50, 50), (95, 50)] {
+                let p = m.get_pixel(tx + dx, ty + dy);
+                assert!(p[1] > 200 && p[0] < 60 && p[2] < 60, "tile ({tx},{ty}) at ({dx},{dy}) = {p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn mosaic_uses_one_cover_when_fewer_than_four() {
+        let img = RgbaImage::from_pixel(50, 80, Rgba([9, 9, 9, 255]));
+        assert_eq!(mosaic(&[img.clone(), img], 120).unwrap().dimensions(), (120, 120));
+        assert!(mosaic(&[], 120).is_none());
+    }
+
     use super::*;
 
     /// A busy pattern no edge detector can mistake for a flat bar.

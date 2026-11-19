@@ -55,6 +55,19 @@ impl Default for Queue {
     }
 }
 
+/// An endless MĒDU Server radio: the queue is topped up as it runs low.
+pub struct Radio {
+    pub session: String,
+    /// What the radio was started from.
+    pub title: String,
+    pub fetching: bool,
+    pub exhausted: bool,
+}
+
+/// Fetch more radio tracks once this few are left after the current one.
+const RADIO_LOW_WATER: usize = 3;
+const RADIO_BATCH: usize = 20;
+
 impl Queue {
     pub fn current(&self) -> Option<&Track> {
         self.index.and_then(|i| self.tracks.get(i))
@@ -174,6 +187,14 @@ impl App {
             self.toast("Nothing to play");
             return;
         }
+        if self.target.borrow().is_some() {
+            if force_shuffle {
+                tracks.shuffle(&mut rand::thread_rng());
+            }
+            self.remote_play("play", &tracks, if force_shuffle { 0 } else { start });
+            return;
+        }
+        self.stop_radio();
         let mut index = start.min(tracks.len() - 1);
         {
             let mut q = self.q.borrow_mut();
@@ -202,6 +223,9 @@ impl App {
     }
 
     pub fn toggle(self: &Rc<Self>) {
+        if self.remote_toggle() {
+            return;
+        }
         let (loaded, playing, index, position) = {
             let q = self.q.borrow();
             (q.loaded, q.playing, q.index, q.position)
@@ -215,6 +239,9 @@ impl App {
     }
 
     pub fn set_playing(self: &Rc<Self>, playing: bool) {
+        if self.remote_set_playing(playing) {
+            return;
+        }
         {
             let mut q = self.q.borrow_mut();
             if !q.loaded || q.playing == playing {
@@ -237,6 +264,9 @@ impl App {
     }
 
     pub fn next(self: &Rc<Self>) {
+        if self.remote_skip(true) {
+            return;
+        }
         let n = self.q.borrow().following(true);
         match n {
             Some(i) => {
@@ -248,6 +278,9 @@ impl App {
     }
 
     pub fn previous(self: &Rc<Self>) {
+        if self.remote_skip(false) {
+            return;
+        }
         let (index, position, loaded, playing) = {
             let q = self.q.borrow();
             (q.index, q.position, q.loaded, q.playing)
@@ -261,6 +294,9 @@ impl App {
     }
 
     pub fn seek(self: &Rc<Self>, secs: f64) {
+        if self.remote_seek(secs) {
+            return;
+        }
         let (loaded, index) = {
             let mut q = self.q.borrow_mut();
             q.position = secs;
@@ -275,16 +311,25 @@ impl App {
             let _ = i;
         }
         self.publish_playback();
+        self.report_soon();
     }
 
-    pub fn set_volume(&self, v: f32) {
+    pub fn set_volume(self: &Rc<Self>, v: f32) {
+        if self.remote_volume(v) {
+            return;
+        }
         let v = v.clamp(0.0, 1.0);
+        self.muted_volume.set(None);
         self.cfg.borrow_mut().volume = v;
         self.engine.set_volume(v);
         self.each_player(|p| p.set_volume(v));
+        self.report_soon();
     }
 
     pub fn toggle_shuffle(self: &Rc<Self>) {
+        if self.remote_shuffle() {
+            return;
+        }
         {
             let mut q = self.q.borrow_mut();
             q.shuffle = !q.shuffle;
@@ -312,9 +357,13 @@ impl App {
         }
         self.send_next();
         self.refresh_queue();
+        self.report_soon();
     }
 
     pub fn cycle_repeat(self: &Rc<Self>) {
+        if self.remote_repeat() {
+            return;
+        }
         let r = {
             let mut q = self.q.borrow_mut();
             // off -> repeat one -> repeat all -> off
@@ -328,11 +377,15 @@ impl App {
         self.cfg.borrow_mut().repeat = r;
         self.each_player(|p| p.set_repeat(r));
         self.send_next();
+        self.report_soon();
     }
 
     // ------------------------------------------------------------ queue editing
 
     pub fn queue_insert_next(self: &Rc<Self>, tracks: Vec<Track>) {
+        if self.remote_play("play_next", &tracks, 0) {
+            return;
+        }
         if tracks.is_empty() {
             return;
         }
@@ -355,6 +408,9 @@ impl App {
     }
 
     pub fn queue_append(self: &Rc<Self>, tracks: Vec<Track>) {
+        if self.remote_play("play_last", &tracks, 0) {
+            return;
+        }
         if tracks.is_empty() {
             return;
         }
@@ -440,6 +496,7 @@ impl App {
             self.report("/Stopped", &id, pos, false);
         }
         self.engine.stop();
+        self.stop_radio();
         {
             let mut q = self.q.borrow_mut();
             let (shuffle, repeat) = (q.shuffle, q.repeat);
@@ -452,7 +509,10 @@ impl App {
 
     /// Rebuild the two queue lists the UI shows: what is next, and what already played.
     pub fn refresh_queue(&self) {
-        let (upcoming, history) = {
+        self.report_soon();
+        let (upcoming, history) = if self.target.borrow().is_some() {
+            self.remote_queue_lists()
+        } else {
             let q = self.q.borrow();
             match q.index {
                 Some(i) => {
@@ -463,10 +523,14 @@ impl App {
                 None => (q.tracks.clone(), Vec::new()),
             }
         };
+        let remote = self.target.borrow().is_some();
         self.set_list(L_QUEUE, upcoming, false);
         self.set_list(L_QHISTORY, history, false);
         self.update_remaining();
 
+        if remote {
+            return;
+        }
         // Slide the list one row when the current track moved forwards or backwards.
         let index = self.q.borrow().index;
         let shift = match (self.shown_index.replace(index), index) {
@@ -555,8 +619,10 @@ impl App {
                     }
                     (report.then(|| q.current().map(|t| t.id.clone())).flatten(), save)
                 };
-                self.each_player(|p| p.set_position(secs as f32));
-                        self.update_remaining();
+                if self.target.borrow().is_none() {
+                    self.each_player(|p| p.set_position(secs as f32));
+                }
+                self.update_remaining();
                 if let Some(id) = report {
                     self.report("/Progress", &id, secs, false);
                 }
@@ -634,9 +700,11 @@ impl App {
 
     fn playing_changed(&self) {
         let playing = self.q.borrow().playing;
-        self.each_player(|p| p.set_playing(playing));
-        if let Some(t) = self.tray.borrow().as_ref() {
-            t.set_playing(playing);
+        if self.target.borrow().is_none() {
+            self.each_player(|p| p.set_playing(playing));
+            if let Some(t) = self.tray.borrow().as_ref() {
+                t.set_playing(playing);
+            }
         }
         self.publish_playback();
     }
@@ -695,11 +763,102 @@ impl App {
         self.playing_changed();
         self.publish_metadata();
         self.update_remaining();
+        self.radio_refill();
+        if self.target.borrow().is_some() {
+            // Another device is in control: the player bar shows it, not this queue.
+            self.show_remote();
+        }
+    }
+
+    // ------------------------------------------------------------ radio
+
+    /// The queue was just filled from a radio session: keep it going.
+    pub fn start_radio(self: &Rc<Self>, session: String, title: String, exhausted: bool) {
+        *self.radio.borrow_mut() = Some(Radio { session, title, fetching: false, exhausted });
+        self.radio_changed();
+        self.radio_refill();
+    }
+
+    pub fn stop_radio(&self) {
+        if self.radio.borrow_mut().take().is_some() {
+            self.radio_changed();
+        }
+    }
+
+    pub fn radio_active(&self) -> bool {
+        self.radio.borrow().is_some()
+    }
+
+    fn radio_changed(&self) {
+        // The queue header is narrow: the seed's title would push out the time left.
+        let label = if self.radio_active() { "Radio" } else { "" };
+        self.each_player(|p| p.set_radio(label.into()));
+    }
+
+    /// Append the next radio batch when the queue is about to run out.
+    pub fn radio_refill(self: &Rc<Self>) {
+        let session = {
+            let mut radio = self.radio.borrow_mut();
+            let Some(r) = radio.as_mut().filter(|r| !r.fetching && !r.exhausted) else { return };
+            let q = self.q.borrow();
+            let left = q.index.map(|i| q.tracks.len().saturating_sub(i + 1)).unwrap_or(0);
+            if left > RADIO_LOW_WATER {
+                return;
+            }
+            r.fetching = true;
+            r.session.clone()
+        };
+        let Some(c) = self.online() else {
+            if let Some(r) = self.radio.borrow_mut().as_mut() {
+                r.fetching = false;
+            }
+            return;
+        };
+        self.task(|app| async move {
+            let s = session.clone();
+            let result = app.bg(async move { c.radio_next(&s, RADIO_BATCH).await }).await;
+            let fresh = {
+                let mut radio = app.radio.borrow_mut();
+                // Replaced or stopped while we waited: drop the batch.
+                let Some(r) = radio.as_mut().filter(|r| r.session == session) else { return };
+                r.fetching = false;
+                match result {
+                    Some(Ok(picks)) => {
+                        let q = app.q.borrow();
+                        let fresh: Vec<Track> = picks.tracks.into_iter().filter(|t| !q.tracks.iter().any(|x| x.id == t.id)).collect();
+                        r.exhausted = picks.exhausted || fresh.is_empty();
+                        fresh
+                    }
+                    other => {
+                        if let Some(Err(e)) = other {
+                            eprintln!("MĒDU Server: radio refill failed: {e:#}");
+                        }
+                        r.exhausted = true;
+                        Vec::new()
+                    }
+                }
+            };
+            if fresh.is_empty() {
+                return;
+            }
+            {
+                let mut q = app.q.borrow_mut();
+                q.tracks.extend(fresh);
+                q.original = None;
+            }
+            app.send_next();
+            app.refresh_queue();
+            app.update_remaining();
+            app.persist_queue();
+        });
     }
 
     /// Time left in the queue, shown next to the queue title.
     pub fn update_remaining(&self) {
-        let text = {
+        let text = if self.target.borrow().is_some() {
+            // This computer's time left means nothing while another device plays.
+            String::new()
+        } else {
             let q = self.q.borrow();
             match q.index {
                 Some(i) => {
@@ -719,6 +878,7 @@ impl App {
 
     /// "Clear": drop everything after the current track but keep playing.
     pub fn clear_upcoming(self: &Rc<Self>) {
+        self.stop_radio();
         {
             let mut q = self.q.borrow_mut();
             if let Some(i) = q.index {
@@ -730,22 +890,128 @@ impl App {
         self.refresh_queue();
     }
 
-    /// Playback reporting keeps Jellyfin's play counts and history accurate.
+    /// What a playback report says about this player right now.
+    pub fn play_state(&self) -> crate::jellyfin::PlayState {
+        let q = self.q.borrow();
+        let muted = self.muted_volume.get();
+        crate::jellyfin::PlayState {
+            track_id: q.current().map(|t| t.id.clone()).unwrap_or_default(),
+            position: q.position,
+            paused: !q.playing,
+            play_session: q.play_session.clone(),
+            volume: (muted.unwrap_or(self.cfg.borrow().volume).clamp(0.0, 1.0) * 100.0).round() as u8,
+            muted: muted.is_some(),
+            repeat: q.repeat,
+            shuffle: q.shuffle,
+            queue: q.tracks.iter().map(|t| t.id.clone()).collect(),
+            queue_index: q.index.unwrap_or(0),
+        }
+    }
+
+    /// Playback reporting keeps Jellyfin's play counts and history accurate, and
+    /// lets the user's other devices see (and control) what plays here.
     fn report(&self, event: &'static str, id: &str, position: f64, paused: bool) {
         let Some(c) = self.online() else { return };
-        let (id, session) = (id.to_string(), self.q.borrow().play_session.clone());
+        let mut state = self.play_state();
+        state.track_id = id.to_string();
+        state.position = position;
+        state.paused = paused;
         self.rt.spawn(async move {
-            let _ = c.report(event, &id, position, paused, &session).await;
+            let _ = c.report(event, &state).await;
         });
+    }
+
+    /// Report soon after a change other devices should see (seek, volume, queue…),
+    /// at most once every 300 ms so a volume drag doesn't flood the server.
+    pub fn report_soon(&self) {
+        if self.report_timer.running() {
+            return;
+        }
+        self.report_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(300), || {
+            with_app(|app| {
+                let (id, pos, playing, loaded) = {
+                    let q = app.q.borrow();
+                    (q.current().map(|t| t.id.clone()), q.position, q.playing, q.loaded)
+                };
+                if let (Some(id), true) = (id, loaded) {
+                    app.report("/Progress", &id, pos, !playing);
+                }
+            })
+        });
+    }
+
+    /// Replace the queue with exactly these tracks, in this order, and play from
+    /// `index` at `start` seconds (music sent from another device).
+    pub fn play_exact(self: &Rc<Self>, tracks: Vec<Track>, index: usize, start: f64) {
+        if tracks.is_empty() {
+            return;
+        }
+        self.stop_radio();
+        let index = index.min(tracks.len() - 1);
+        {
+            let mut q = self.q.borrow_mut();
+            q.original = q.shuffle.then(|| tracks.clone());
+            q.tracks = tracks;
+        }
+        self.play_index(index, start, false);
+    }
+
+    /// Stop playing (another device took over); the queue stays for later.
+    pub fn stop_playback(self: &Rc<Self>) {
+        let (id, pos) = {
+            let mut q = self.q.borrow_mut();
+            if !q.loaded {
+                return;
+            }
+            q.playing = false;
+            q.loaded = false;
+            q.next = None;
+            (q.current().map(|t| t.id.clone()), q.position)
+        };
+        self.engine.stop();
+        if let Some(id) = id {
+            self.report("/Stopped", &id, pos, true);
+        }
+        self.playing_changed();
+        self.persist_queue();
+    }
+
+    /// A volume change from another device.
+    pub fn set_volume_remote(self: &Rc<Self>, v: f32) {
+        self.set_volume(v);
+        self.save();
+    }
+
+    pub fn set_muted(self: &Rc<Self>, muted: bool) {
+        match (muted, self.muted_volume.get()) {
+            (true, None) => {
+                self.muted_volume.set(Some(self.cfg.borrow().volume));
+                self.engine.set_volume(0.0);
+                self.each_player(|p| p.set_volume(0.0));
+                self.report_soon();
+            }
+            (false, Some(v)) => self.set_volume(v),
+            _ => {}
+        }
+    }
+
+    pub fn set_repeat(self: &Rc<Self>, r: i32) {
+        let r = r.clamp(0, 2);
+        self.q.borrow_mut().repeat = r;
+        self.cfg.borrow_mut().repeat = r;
+        self.each_player(|p| p.set_repeat(r));
+        self.send_next();
+        self.report_soon();
     }
 
     // ------------------------------------------------------------ OS media controls
 
     pub fn publish_metadata(&self) {
-        let q = self.q.borrow();
+        // While following another device, the OS shows that device's track.
+        let shown = self.shown_track();
         let mut media = self.media.borrow_mut();
         let Some(m) = media.as_mut() else { return };
-        match q.current() {
+        match shown.as_ref() {
             Some(t) => {
                 let cover = self.image_file_url(&t.image_id);
                 let _ = m.set_metadata(souvlaki::MediaMetadata {
@@ -763,13 +1029,19 @@ impl App {
     }
 
     pub fn publish_playback(&self) {
-        let q = self.q.borrow();
+        let (has, playing, position) = if self.target.borrow().is_some() {
+            let v = self.remote_view.borrow();
+            (v.now.is_some(), v.now.as_ref().map(|n| !n.paused).unwrap_or(false), v.position())
+        } else {
+            let q = self.q.borrow();
+            (q.current().is_some(), q.playing, q.position)
+        };
         let mut media = self.media.borrow_mut();
         let Some(m) = media.as_mut() else { return };
-        let progress = Some(souvlaki::MediaPosition(Duration::from_secs_f64(q.position.max(0.0))));
-        let _ = m.set_playback(if q.current().is_none() {
+        let progress = Some(souvlaki::MediaPosition(Duration::from_secs_f64(position.max(0.0))));
+        let _ = m.set_playback(if !has {
             souvlaki::MediaPlayback::Stopped
-        } else if q.playing {
+        } else if playing {
             souvlaki::MediaPlayback::Playing { progress }
         } else {
             souvlaki::MediaPlayback::Paused { progress }
@@ -778,8 +1050,13 @@ impl App {
 
     pub fn on_media_key(self: &Rc<Self>, ev: souvlaki::MediaControlEvent) {
         use souvlaki::{MediaControlEvent as E, SeekDirection};
-        let pos = self.q.borrow().position;
+        let remote = self.target.borrow().is_some();
+        let pos = if remote { self.remote_view.borrow().position() } else { self.q.borrow().position };
         match ev {
+            // "Play" must never pause: while following, it resumes the other device.
+            E::Play if remote => {
+                self.remote_set_playing(true);
+            }
             E::Play => {
                 if !self.q.borrow().playing {
                     self.toggle()
@@ -809,6 +1086,7 @@ impl App {
 
     /// Called twice a second: sleep timer and download progress.
     pub fn tick(self: &Rc<Self>) {
+        self.party_tick();
         let sleep = self.q.borrow().sleep_until;
         if let Some(until) = sleep {
             let now = Instant::now();
@@ -861,9 +1139,11 @@ impl App {
         };
         if let Some((id, pos)) = prev {
             if let Some(c) = self.online() {
-                let session = self.q.borrow().play_session.clone();
+                let mut state = self.play_state();
+                state.track_id = id;
+                state.position = pos;
                 let _ = self.rt.block_on(async {
-                    tokio::time::timeout(Duration::from_secs(2), c.report("/Stopped", &id, pos, false, &session)).await
+                    tokio::time::timeout(Duration::from_secs(2), c.report("/Stopped", &state)).await
                 });
             }
         }

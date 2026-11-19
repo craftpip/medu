@@ -1,0 +1,128 @@
+# What the user asked for: master checklist (desktop, Android, server)
+
+Kept by the coordinator so nothing gets dropped. One item at a time, in order.
+An item is ✅ only once it has been **tested on the setup the user actually
+uses**, not on a test setup:
+
+- the phone signed in through **https://tv2.boniface.pe**, which now goes through the MĒDU Server;
+- the desktop "meridian";
+- the server deployed on 10.69.1.164:8097.
+
+Status as of 2026-11-19 21:10.
+
+## A. Setup facts (done)
+- ✅ The new server is deployed on 10.69.1.164:8097. The backup is at `~/space/medu-server-backup-20261119-210126` on that host.
+- ✅ tv2.boniface.pe went to Jellyfin :8096 through hand-written rules in Nginx Proxy Manager's Advanced tab. It now goes to the MĒDU Server :8097, with WebSocket headers added. Backups are in `/www1/proxy-man/data/*bak-medu-20261119-210240`.
+- **Testing rule:** the emulator must be signed in through **tv2** like the phone. Every scenario is checked there and on the real phone when it is connected.
+
+## B. Not a MĒDU Server → no MĒDU features anywhere (desktop + Android)
+When the server is plain Jellyfin, **hide** every MĒDU-only feature. Hide it completely; don't leave it visible but broken:
+- Devices button and picker, "Playing on…", following, remote control (Party). Android has a plain-Jellyfin `/Sessions` fallback; remove it from the UI.
+- Echo button, panel and settings.
+- Radio page, "For you", vibe search, Dislike, "Like" wording (it falls back to "Favorite"), and the "MĒDU Server" account note.
+- **Kept:** "Start Radio" in menus. It falls back to Jellyfin's Instant Mix, which is a Jellyfin feature. *(Confirm with the user.)*
+- **Server detection:**
+  - The decision comes from one place: the `/backend/v1/ready` probe.
+  - Until the probe answers, everything stays hidden; it doesn't flash on and off.
+  - A failed probe means "not MĒDU".
+
+## C. Party = exactly Spotify Connect (desktop + Android + server)
+The spec is `medu-server/plans/one-player.md`. The scenarios below are the acceptance tests. Each is run against the deployed server via tv2.
+1. **Open the app while something plays on another device:** within 2 s it shows that track, its cover, its position moving forward, and "Playing on X". Nothing needs to be played or picked first, even on a fresh install.
+2. **The controls act on that device:** play/pause, next, previous, seek, volume (slider and phone volume keys), shuffle, repeat, and tapping any song, album or playlist. The queue panel shows that device's queue, and tapping a queue entry jumps to it.
+3. **Picker → another device:** the music *moves* there, with the same song, position and queue. This device stops and from now on shows and controls the other one. **Bug seen on the phone:** picking meridian kept the phone playing in the background and gave no control.
+4. **Picker → "Play here":** the music moves to this device, the other device stops, and every other device now follows this one.
+5. **Starting music here while another device is active:** it plays on the active device, as Spotify does. Playing locally means choosing "Play here" first.
+6. **The active device goes offline:** the others drop back to local within about 5 s and don't start playing by themselves.
+7. **Two devices at once:** only one ever plays; the server pauses the other.
+8. **The notification, lock screen, media keys and MPRIS** follow the active device.
+9. **No flicker or flip-flopping:** one stable state, the correct cover (the track's own), and the correct artist.
+
+
+### C+. Full Spotify Connect gap analysis (2026-11-19 22:05)
+**The model:** the *account* has one player state (track, position, queue, shuffle, repeat, volume, playing). A device is only the place that state is played. Every app always shows that state and controls it. "Play here" or picking a device only changes *where* it plays.
+
+| # | Spotify behaviour | Desktop today | Android today | Server | Owner |
+|---|---|---|---|---|---|
+| G1 | The progress bar moves forward smoothly and never steps back, except after a seek. | ✅ Measured live: 119→141 s in steady 2 s steps. | Seen: 46→55→52→55→64→61 s. | — | desktop + Android |
+| G2 | When the active device goes idle or offline, every app keeps showing **the account's last state** (track, position, paused). Pressing play **continues it on this device** from that point. | Drops back to its own stale local queue. | The same. | Needs a "last account state" (`resume`), even for online-but-stopped devices. | all |
+| G3 | The mini player's play button on a device that isn't playing resumes the **account** state. It never plays the device's own old queue. | Plays its local queue. | The same. | — | desktop + Android |
+| G4 | The heart, like and favourite act on the **shown** track while following. | ✅ Fixed (`shown_track`). | To check. | — | desktop + Android |
+| G5 | The now-playing track menu (right-click or long-press) acts on the shown track. | ✅ Fixed. | To check. | — | desktop + Android |
+| G6 | OS media info (MPRIS on desktop, the tray text, the Android notification) shows the shown track. | ✅ Fixed. The Play media key no longer pauses the followed device. | Passed (C8). | — | desktop |
+| G7 | Queue on another device: Play next, Add to queue, Remove, Jump. | Play next and add work. Remove and jump act locally or reload a 100-item window. | Jump reloads a 100-item window. | New action `queue_jump {index}` that plays the device's *recorded* queue from there. Remove: `queue_remove`. | all |
+| G8 | Moving music carries shuffle and repeat too. | — | — | Transfer doesn't carry repeat or shuffle. | server |
+| G9 | After a seek, volume change or other command, the UI holds the new value until the device confirms it. | ✅ Fixed (4 s hold, `merge_view`). | Done (phase 4). | — | desktop |
+| G10 | Radio started from any device keeps going (refill) wherever it plays. | Remote radio stops after the first 20 tracks. | The same. | Have the server keep refilling the radio: attach the session to the device's queue. | all (later) |
+| G11 | The device list shows real devices only. | Stale test devices show (Fake PC, Party A/B, curl test, Test Desk). | The same. | Forget offline devices with nothing to resume after 7 days. Remove the test devices *I* created now. | server + cleanup |
+| G12 | A fresh sign-in on any device shows what's playing within about 2 s. | ✅ | ✅ (new app). The old `pe.boniface.cadenza` was still on the emulator; removed. | — | — |
+| G13 | Every app and window follows: compact player, mini window, notification, lock screen, media keys. | Compact and mini follow; MPRIS doesn't (G6). | ✅ | — | desktop |
+| G14 | Exactly one device plays. Starting on a second one pauses the first. | ✅ server | ✅ | ✅ exclusive | — |
+| G15 | Only installed and current apps: no leftover old app on any device. | — | ✅ removed from the phone and emulator | — | — |
+
+## D. Android app: rebuild to desktop quality
+The plan is `medu-android/docs/REBUILD-PLAN.md`.
+- ✅ Phase 1: follow bugs. Phase 2: design system and Library spacing. Player redesign. Phase 3: AppContainer, Session, API split, sign-in-expired dialog.
+- ⏳ Phase 4: ConnectManager. **Must also fix C3** (picking a device moves the music and stops the phone).
+- ⬜ Phases 5–8: QueueController as the only writer to the player, PlayerUiState, per-screen state, emulator test suite.
+- ⬜ A continuous screenshot review of every screen, especially Now Playing and the mini player. Spotify is the quality bar.
+- ⬜ The Radio page (`docs/RADIO-PAGE-PLAN.md`), if it isn't built yet. MĒDU only (see B).
+
+## E. Artist page (desktop + Android)
+- No "Top tracks". First a horizontally scrolling row of all the artist's albums, then **every** song by the artist.
+  - Desktop: built and the build passes; needs a visual check, then install.
+  - Android: ✅ built and checked on the emulator (albums row, then every song: "10 albums · 19 songs"). ⬜ Check on the phone via tv2.
+
+## F. Now-playing artist name opens the artist (desktop + Android)
+- Desktop: the sidebar and the compact player/mini window. Built; needs a check, then install.
+- Android: ✅ built and checked on the emulator. ⬜ Check on the phone.
+
+## G. Album art correct everywhere
+- ✅ Server: `image_id` is the track's own cover, else the album's (deployed).
+- ✅ Desktop: the followed track's real cover; a stale local cover no longer overwrites it.
+- ⬜ Android: verify on the phone via tv2 after deploy, then drop the client workaround if it's no longer needed.
+
+## H. Echo (stream the desktop's sound to other devices)
+- ✅ Server deployed (`live_audio` capability on).
+- ✅ Desktop sender and receiver built, tested only against a local server.
+- ⬜ End to end on the live server: desktop → phone (via tv2) and desktop → desktop.
+- ⬜ Port the desktop's "answer PROBE with PROBE" fix to the Android receiver.
+
+## I. Desktop polish
+- ✅ The devices button is out of the transport row; the devices and Echo icons are in the volume row; a quiet "Playing on X" line.
+- ⬜ Install every finished desktop change (rule: run `scripts/install-linux.sh`, then restart `medu`).
+
+## K. UI must never jump (process fix)
+- ✅ (emulator; element bounds identical in every state) **Android Now Playing:** the "MP3 · 48 kHz" quality badge appears and disappears and changes the layout's height. Reserve its space so nothing moves.
+- **The process from now on** applies to every UI change on desktop and Android before it counts as done:
+  1. **States:** screenshot each screen in every state it can be in: loading, loaded, empty, error, local and following, badge present and absent, buffering, long titles and artists, no cover art, light and dark, small and large windows or phones.
+  2. **Layout stability:** compare the state transitions, such as badge on/off, buffering on/off, following on/off and a track change. **No element may move or resize** unless the change is meant to move it. Text that comes and goes gets a fixed slot (reserved height, or an overlay that doesn't take part in layout).
+  3. **The review:** the agent doing the work runs this, then the coordinator looks at the screenshots before reporting. Anything that jumps is a bug.
+  5. **Golden screenshot tests (Android, Roborazzi/Paparazzi):** every key composable is rendered in every state on the JVM and compared with approved reference images on every build. Any pixel change fails until it has been looked at and re-approved. This is the guard against "small things slipping through".
+  6. **Seen 22:12:** the mini player's title and artist sat above centre because of the hidden reserved "Playing on" line. Fix: centre the block on the art's centre line; the card height stays fixed.
+  4. **Android:** add a UI test that measures key element bounds (artwork, title, seek bar, buttons) in both states of each toggle, and fails if they differ.
+
+## L. Android player queue
+- ✅ (emulator) Show no history in the queue: only the current song and Next Up.
+- ✅ (emulator; the local-queue screenshots are still missing) The "Clear" button sits on the same line as the "Next Up" header and lines up with the rows below.
+
+## M. A full UI pass (after the current agents finish)
+- ⬜ The user says many small issues have been overlooked. Do one agent pass over **every screen** on Android, and the same on the desktop, using the K process: every state, stability, alignment against the 16 dp gutter, typography and spacing tokens, both themes. Each finding is fixed and screenshotted before and after. The coordinator reviews the screenshots.
+
+## N. Server deploy 22:14 (live)
+- ✅ last_state (live: "Runaway" on meridian), resume via transfer, queue_jump, shuffle/repeat carried on transfer, forgetting devices, one position clock (G1 root cause). 100 tests. Backup at `~/space/medu-server-backup-20261119-221432`.
+- ✅ Test devices forgotten. Devices now: meridian, Emulator Phone, samsung.
+- ⬜ Desktop G2/G3: show last_state when nothing is active; play continues it here (transfer to own). G7: queue_jump with `indexes`.
+
+## O. Android round 22:40
+- ✅ G1 (client clock), G2/G3 (last state + "Continuing here…", checked live), G4/G5, G7 (code), the picker's Forget, `docs/UI-SPEC.md`, the mini player centred (V1), 31 golden images with verify wired into the build (219 tests).
+- ✅ Desktop: per-setting holds (no volume or seek bounce), last state (follow or adopt), `queue_jump`. 54 tests. Installed.
+- ⏳ Next Android round: V7 (Home sections push the page), V9 (search results jump), V11 (the snackbar covers the mini player) and the other V items; the notification while the last state shows; G1 tolerance down to 3 s; goldens for the remaining screens; sign in through tv2.
+
+## J. Working rules the user gave
+- Always deploy tested server changes to 10.69.1.164 without asking: it's the test bench.
+- The user reviews Android on the **emulator**; never ask for their phone.
+- Only one agent uses the emulator at a time.
+- Install on the phone directly over adb (serial RZCW218WGLV). If it isn't connected, ask the user to turn on USB debugging.
+- Commit only when asked, on `main`.
+- Be honest about what was and wasn't tested.

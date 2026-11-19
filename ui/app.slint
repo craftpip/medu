@@ -2,11 +2,13 @@ import { ListView, LineEdit, Switch, ComboBox, Palette, ScrollView } from "std-w
 import { ElasticViewport, ElasticScrollView, ScrollInput } from "common.slint";
 import { MenuOverlay } from "menu.slint";
 import { SidebarMarquee } from "sidebar-marquee.slint";
-import { Theme, Fmt, Nav, Lib, Player, Prefs, Auth, Toast, Ctx, Icons, Card, TrackRow, DownloadJob, NamedId, IconButton, Pill, Bar, Art, Ico, VolumeWheel, Heading, Toggle, FadeIn } from "common.slint";
-import { TrackRowView, HomePage, GridPage, TracksPage, FavoritesPage, HistoryPage, DownloadedPage, DownloadingPage, SearchPage, SimilarPage, DetailPage, ArtistPage, Empty } from "views.slint";
+import { Theme, Fmt, Nav, Lib, Player, Prefs, Auth, Toast, Ctx, Party, PartyDevice, Icons, Card, TrackRow, DownloadJob, NamedId, IconButton, Pill, Bar, Art, Ico, VolumeWheel, Heading, Toggle, FadeIn } from "common.slint";
+import { Echo, EchoTarget, EchoLive, EchoReceiverRow, EchoButton, EchoPanel, EchoSettings } from "echo.slint";
+import { TrackRowView, HomePage, GridPage, TracksPage, RadioPage, FavoritesPage, HistoryPage, DownloadedPage, DownloadingPage, SearchPage, SimilarPage, DetailPage, ArtistPage, Empty } from "views.slint";
 
-export { Theme, Nav, Lib, Player, Prefs, Auth, Toast, Ctx, Card, TrackRow, DownloadJob, NamedId, ScrollInput }
+export { Theme, Nav, Lib, Player, Prefs, Auth, Toast, Ctx, Party, PartyDevice, Card, TrackRow, DownloadJob, NamedId, ScrollInput }
 export { DashboardSection } from "common.slint";
+export { Echo, EchoTarget, EchoLive, EchoReceiverRow }
 
 export global WindowChrome {
     in property <bool> enabled;
@@ -14,6 +16,88 @@ export global WindowChrome {
     in property <bool> macos;
     callback action(string);
     callback quit();
+}
+
+// Opens the MĒDU Party device picker; tinted while another device plays.
+component DevicesButton inherits IconButton {
+    in property <length> menu-height: 220px;
+    icon: Icons.cast;
+    active: Party.target-name != "";
+    clicked => {
+        Party.opened();
+        Ctx.show(5, self.absolute-position.x - 120px, self.absolute-position.y - root.menu-height);
+    }
+}
+
+// The sidebar's quiet "Playing on Pixel 8" line under the artist, as Spotify shows it.
+component PlayingOnLine inherits TouchArea {
+    vertical-stretch: 0;
+    height: 20px;
+    mouse-cursor: pointer;
+    clicked => {
+        Party.opened();
+        Ctx.show(5, self.absolute-position.x, self.absolute-position.y - 220px);
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: Icons.cast;
+                colorize: Theme.accent-ink;
+                width: 12px;
+                height: 12px;
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: "Playing on " + Party.target-name;
+            color: Theme.accent-ink;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// "Playing on Pixel 8", shown while another device is in control.
+component PlayingOnStrip inherits Rectangle {
+    height: 26px;
+    border-radius: 6px;
+    background: strip.has-hover ? Theme.accent.darker(10%) : Theme.accent;
+    strip := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            Party.opened();
+            Ctx.show(5, root.absolute-position.x, root.absolute-position.y + root.height + 4px);
+        }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: Icons.cast;
+                colorize: Theme.on-accent;
+                width: 12px;
+                height: 12px;
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: "Playing on " + Party.target-name;
+            color: Theme.on-accent;
+            font-size: 11px;
+            font-weight: 700;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
 }
 
 component WindowControls inherits Rectangle {
@@ -239,6 +323,16 @@ component Sidebar inherits Rectangle {
                 }
             }
 
+            // The Radio page is a MĒDU Server feature: hidden on plain Jellyfin.
+            if Prefs.medu-server: NavItem {
+                text: "Radio";
+                icon: Icons.radio;
+                selected: Nav.page == 15;
+                clicked => {
+                    Nav.go(15);
+                }
+            }
+
             NavLabel {
                 text: "  Shortcuts";
             }
@@ -296,6 +390,15 @@ component Sidebar inherits Rectangle {
             background: Theme.border;
         }
 
+        // MĒDU Echo: "Streaming to …" and "Echo from …" (ui/echo.slint).
+        if Echo.streaming || Echo.live.length > 0: VerticalLayout {
+            vertical-stretch: 0;
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 6px;
+            EchoPanel { }
+        }
+
         // now playing artwork; tapping it plays or pauses. It shrinks, then hides, in short windows.
         if root.art-size >= 72px: Rectangle {
             vertical-stretch: 0;
@@ -309,6 +412,11 @@ component Sidebar inherits Rectangle {
                 clicked => {
                     if (Prefs.cover-tap) {
                         Player.toggle();
+                    }
+                }
+                pointer-event(e) => {
+                    if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up && Player.has-track) {
+                        Player.track-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                     }
                 }
                 Art {
@@ -330,22 +438,39 @@ component Sidebar inherits Rectangle {
             }
         }
 
-        if root.art-size >= 72px && Player.has-track: VerticalLayout {
+        if root.art-size >= 72px && Player.has-track: TouchArea {
             vertical-stretch: 0;
-            padding-left: 12px;
-            padding-right: 12px;
-            padding-bottom: 8px;
-            SidebarMarquee {
-                text: Player.title;
-                restart-key: Player.track-id;
-                text-weight: 600;
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up && Player.has-track) {
+                    Player.track-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
             }
-            SidebarMarquee {
-                text: Player.artist;
-                restart-key: Player.track-id;
-                text-color: Theme.text-dim;
+            VerticalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-bottom: 8px;
+                SidebarMarquee {
+                    text: Player.title;
+                    restart-key: Player.track-id;
+                    text-weight: 600;
+                }
+                artist-link := TouchArea {
+                    height: 18px;
+                    mouse-cursor: Player.artist-id != "" ? pointer : default;
+                    clicked => {
+                        if (Player.artist-id != "") {
+                            Player.open-artist();
+                        }
+                    }
+                    SidebarMarquee {
+                        text: Player.artist;
+                        restart-key: Player.track-id;
+                        text-color: artist-link.has-hover && Player.artist-id != "" ? Theme.text : Theme.text-dim;
+                    }
+                }
             }
         }
+        if Party.target-name != "": PlayingOnLine { }
 
         if root.controls: VerticalLayout {
             vertical-stretch: 0;
@@ -411,10 +536,11 @@ component Sidebar inherits Rectangle {
                 }
             }
 
+            // Speaker · volume · devices · Echo, all the same small size on one line.
             VolumeWheel {
-                height: 14px;
+                height: 24px;
                 HorizontalLayout {
-                spacing: 8px;
+                spacing: 6px;
                 TouchArea {
                     width: 16px;
                     mouse-cursor: pointer;
@@ -428,15 +554,47 @@ component Sidebar inherits Rectangle {
                     }
                 }
 
-                Bar {
-                    height: 14px;
-                    value: Player.volume;
-                    maximum: 1;
-                    moved(v) => {
-                        Player.set-volume(v);
+                VerticalLayout {
+                    alignment: center;
+                    Bar {
+                        height: 14px;
+                        value: Player.volume;
+                        maximum: 1;
+                        moved(v) => {
+                            Player.set-volume(v);
+                        }
                     }
                 }
+
+                if Party.available: DevicesButton {
+                    size: 13px;
+                    width: 24px;
+                    height: 24px;
                 }
+                if Echo.available && Echo.can-send: EchoButton {
+                    size: 13px;
+                    width: 24px;
+                    height: 24px;
+                }
+                }
+            }
+        }
+        // Without the playback controls, the device and Echo buttons still need a home.
+        if (Party.available || (Echo.available && Echo.can-send)) && !root.controls: HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: end;
+            padding-right: 8px;
+            padding-bottom: 4px;
+            spacing: 2px;
+            if Party.available: DevicesButton {
+                size: 13px;
+                width: 24px;
+                height: 24px;
+            }
+            if Echo.available && Echo.can-send: EchoButton {
+                size: 13px;
+                width: 24px;
+                height: 24px;
             }
         }
         Rectangle {
@@ -592,7 +750,7 @@ component Toolbar inherits Rectangle {
     callback search-done();
     callback search-cancelled();
     height: 52px;
-    property <[string]> titles: ["Home", "Albums", "Artists", "Tracks", "Playlists", "Favorites", "History", "Downloaded", "Search", "", "", "", "Settings", "Downloading", "Similar Tracks"];
+    property <[string]> titles: ["Home", "Albums", "Artists", "Tracks", "Playlists", "Favorites", "History", "Downloaded", "Search", "", "", "", "Settings", "Downloading", "Similar Tracks", "Radio"];
     property <bool> detail: Nav.page == 9 || Nav.page == 10 || Nav.page == 11;
     HorizontalLayout {
         // Positioned by hand so the toolbar never dictates the window's width.
@@ -796,6 +954,8 @@ component Chip inherits Rectangle {
 // The current track itself is shown by the player above the list.
 component QueueList inherits Rectangle {
     in property <bool> with-header;
+    // Another device in control keeps its own queue; this list would be this computer's.
+    // While following another device these are that device's queue.
     property <[TrackRow]> rows: Player.show-history ? Lib.queue-history : Lib.queue;
     // When the track changes the list jumps one row out of place, then glides back,
     // so it reads as the queue moving up (next) or down (previous).
@@ -853,7 +1013,7 @@ component QueueList inherits Rectangle {
             vertical-stretch: 1;
             Text {
                 width: parent.width - 40px;
-                text: Player.show-history ? "Nothing played yet in this queue" : Player.has-track ? "Nothing queued after this track" : "The queue is empty";
+                text: Party.target-name != "" ? "Nothing queued on " + Party.target-name : Player.show-history ? "Nothing played yet in this queue" : Player.has-track ? "Nothing queued after this track" : "The queue is empty";
                 color: Theme.text-dim;
                 font-size: 13px;
                 horizontal-alignment: center;
@@ -934,6 +1094,11 @@ component Inspector inherits Rectangle {
                     clicked => {
                         Player.show-mini();
                     }
+                    pointer-event(e) => {
+                        if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up && Player.has-track) {
+                            Player.track-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        }
+                    }
                     Art {
                         source: Player.art;
                         has-image: Player.has-art;
@@ -948,13 +1113,21 @@ component Inspector inherits Rectangle {
                 HorizontalLayout {
                     spacing: 6px;
                     alignment: start;
-                    Text {
+                    TouchArea {
                         max-width: 160px;
-                        text: Player.has-track ? Player.title : "Not Playing";
-                        color: Player.has-track ? Theme.accent-ink : Theme.text-dim;
-                        font-size: 13px;
-                        font-weight: 600;
-                        overflow: elide;
+                        pointer-event(e) => {
+                            if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up && Player.has-track) {
+                                Player.track-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                            }
+                        }
+                        Text {
+                            width: 100%;
+                            text: Player.has-track ? Player.title : "Not Playing";
+                            color: Player.has-track ? Theme.accent-ink : Theme.text-dim;
+                            font-size: 13px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
                     }
 
                     fh := TouchArea {
@@ -978,6 +1151,11 @@ component Inspector inherits Rectangle {
                     mouse-cursor: pointer;
                     clicked => {
                         Nav.open-id(0, Player.album-id);
+                    }
+                    pointer-event(e) => {
+                        if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up && Player.has-track) {
+                            Player.track-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        }
                     }
                     Text {
                         x: 0;
@@ -1040,7 +1218,9 @@ component Inspector inherits Rectangle {
 
             Text {
                 horizontal-stretch: 1;
-                text: Player.show-history ? "" : Player.queue-remaining;
+                // An endless radio has no meaningful time left, so it says "Radio" instead.
+                text: Player.show-history ? "" : Player.radio != "" ? Player.radio : Player.queue-remaining;
+                overflow: elide;
                 color: Theme.text-dim;
                 font-size: 11px;
                 vertical-alignment: center;
@@ -1214,6 +1394,7 @@ component SettingsPage inherits Rectangle {
         { name: "Downloads", icon: Icons.downloading },
         { name: "About", icon: Icons.info },
         { name: "Home", icon: Icons.home },
+        { name: "MĒDU Echo", icon: @image-url("icons/speaker.svg") },
     ];
     HorizontalLayout {
         x: 0px;
@@ -1448,6 +1629,36 @@ component SettingsPage inherits Rectangle {
                         }
                     }
                 }
+                if root.tab == 2: Group {
+                    title: "Devices";
+                    footer: "On a MĒDU Server your other devices can see what plays here, control it and move music to it.";
+                    SettingRow {
+                        title: "Device Name";
+                        note: "How this computer shows up on your other devices.";
+                        LineEdit {
+                            width: 200px;
+                            text: Prefs.device-name;
+                            placeholder-text: Prefs.default-device-name;
+                            edited(t) => {
+                                Prefs.device-name = t;
+                            }
+                            accepted => {
+                                Prefs.changed();
+                            }
+                        }
+                    }
+
+                    SettingRow {
+                        title: "Let My Other Devices Control This One";
+                        note: "Play, pause, skip and change the volume from your phone or another computer.";
+                        Toggle {
+                            checked <=> Prefs.remote-control;
+                            toggled => {
+                                Prefs.changed();
+                            }
+                        }
+                    }
+                }
                 if root.tab == 3: Group {
                     title: "Offline";
                     footer: Prefs.downloads-info;
@@ -1487,11 +1698,12 @@ component SettingsPage inherits Rectangle {
                         }
                     }
                 }
+                if root.tab == 6: EchoSettings { }
                 if root.tab == 4: Group {
                     title: "Account";
                     SettingRow {
                         title: Prefs.user;
-                        note: Prefs.server-name + " · " + Prefs.server;
+                        note: Prefs.server-name + (Prefs.medu-server ? " · MĒDU Server" : "") + " · " + Prefs.server;
                         Pill {
                             height: 30px;
                             text: "Log Out";
@@ -1504,7 +1716,7 @@ component SettingsPage inherits Rectangle {
                 }
                 if root.tab == 4: Group {
                     title: "MĒDU";
-                    footer: "Playback (as on YouTube): Space or K play/pause · J / L back / forward 10 s · ← / → 5 s · ↑ / ↓ volume · M mute · 0–9 jump to 0–90 % · Home restart · End or Shift+N next · Shift+P previous · F full screen · I player window · / search.\nApp: Ctrl+F search · Ctrl+R refresh · Ctrl+Shift+S queue · Ctrl+Shift+O force offline · Ctrl+[ and Ctrl+] back/forward · Ctrl+P player window.";
+                    footer: "Playback (as on YouTube): Space or K play/pause · J / L back / forward 10 s · ← / → 5 s · ↑ / ↓ volume · M mute · 0–9 jump to 0–90 % · Home restart · End or Shift+N next · Shift+P previous · F full screen · I player window · / search.\nApp: Ctrl+F search · Ctrl+R refresh · Ctrl+Shift+S queue · Ctrl+Shift+O force offline · Ctrl+Shift+L stream sound (MĒDU Echo) · Ctrl+[ and Ctrl+] back/forward · Ctrl+P player window.";
                     SettingRow {
                         title: "Version";
                         Text {
@@ -1595,32 +1807,12 @@ component LoginView inherits Rectangle {
             Auth.login(server.text, user.text, pass.text);
         }
     }
-    // soft accent glow behind the card
     Rectangle {
-        width: 760px;
-        height: 760px;
-        y: (parent.height - self.height) / 2 - 60px;
-        background: @radial-gradient(circle, Theme.accent.with-alpha(0.16) 0%, Theme.accent.with-alpha(0.05) 45%, transparent 72%);
-        opacity: root.ready ? 1 : 0;
-        animate opacity {
-            duration: 700ms;
-            easing: ease-out;
-        }
-    }
-
-    Rectangle {
-        width: min(380px, parent.width - 32px);
+        width: min(360px, parent.width - 32px);
         height: box.preferred-height;
         Rectangle {
             y: root.ready ? 0px : 18px;
             height: parent.height;
-            border-radius: 22px;
-            background: Theme.panel;
-            border-width: 1px;
-            border-color: Theme.border;
-            drop-shadow-blur: 40px;
-            drop-shadow-offset-y: 14px;
-            drop-shadow-color: Theme.dark ? #00000090 : #00000028;
             opacity: root.ready ? 1 : 0;
             animate y {
                 duration: 420ms;
@@ -1633,8 +1825,6 @@ component LoginView inherits Rectangle {
             box := VerticalLayout {
                 x: 0px;
                 width: parent.width;
-                padding: 30px;
-                padding-top: 32px;
                 spacing: 14px;
                 HorizontalLayout {
                     alignment: center;
@@ -1862,11 +2052,20 @@ component MiniView inherits Rectangle {
                                 overflow: elide;
                             }
 
-                            Text {
-                                text: Player.buffering ? "Buffering…" : Player.album != "" ? Player.album + " · " + Player.artist : Player.artist;
-                                color: Theme.text-dim;
-                                font-size: 12px;
-                                overflow: elide;
+                            compact-artist := TouchArea {
+                                mouse-cursor: Player.artist-id != "" ? pointer : default;
+                                clicked => {
+                                    if (Player.artist-id != "") {
+                                        Player.open-artist();
+                                    }
+                                }
+                                Text {
+                                    width: parent.width;
+                                    text: Player.buffering ? "Buffering…" : Player.album != "" ? Player.album + " · " + Player.artist : Player.artist;
+                                    color: compact-artist.has-hover && Player.artist-id != "" ? Theme.text : Theme.text-dim;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                }
                             }
                         }
 
@@ -1910,6 +2109,7 @@ QueueMenuButton {
                 }
             }
 
+            if Party.target-name != "": PlayingOnStrip { }
             Rectangle {
                 vertical-stretch: 1;
                 clip: true;
@@ -2029,6 +2229,10 @@ QueueMenuButton {
                     }
                 }
 
+                if Party.available: DevicesButton {
+                    size: 16px;
+                }
+
                 IconButton {
                     icon: Icons.expand;
                     size: 16px;
@@ -2108,7 +2312,11 @@ export component AppWindow inherits Window {
             return reject;
         }
     if !Auth.signed-in: LoginView {
-        if WindowChrome.enabled: WindowHeader { }
+        if WindowChrome.enabled: WindowHeader {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+        }
     }
     if Auth.signed-in && root.mini-mode: MiniView {
     }
@@ -2137,6 +2345,10 @@ export component AppWindow inherits Window {
             }
             if (e.modifiers.control && e.modifiers.shift && (e.text == "s" || e.text == "S")) {
                 Player.panel = Player.panel == 1 ? 0 : 1;
+                return accept;
+            }
+            if (e.modifiers.control && e.modifiers.shift && (e.text == "l" || e.text == "L") && Echo.available && Echo.can-send) {
+                Echo.shortcut();
                 return accept;
             }
             if (e.modifiers.control && e.modifiers.shift && (e.text == "o" || e.text == "O")) {
@@ -2231,6 +2443,9 @@ export component AppWindow inherits Window {
                         }
                         if !Prefs.offline && Nav.page == 3: FadeIn {
                             TracksPage { }
+                        }
+                        if !Prefs.offline && Nav.page == 15: FadeIn {
+                            RadioPage { }
                         }
                         if !Prefs.offline && Nav.page == 4: FadeIn {
                             GridPage {

@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Nav, Lib, Player, Prefs, Ctx, Icons, Toggle } from "common.slint";
+import { Theme, Nav, Lib, Player, Prefs, Ctx, Icons, Toggle, Party, PartyDevice } from "common.slint";
 
 component MenuRow inherits Rectangle {
     in property <string> text;
@@ -122,6 +122,76 @@ component MenuSearch inherits Rectangle {
     }
 }
 
+// A device in the MĒDU Party picker.
+component DeviceRow inherits Rectangle {
+    in property <PartyDevice> device;
+    callback clicked();
+    property <bool> usable: device.selectable || device.can-continue;
+    height: 44px;
+    border-radius: 6px;
+    background: ta.has-hover && root.usable ? Theme.hover : transparent;
+    opacity: root.usable ? 1 : 0.55;
+    ta := TouchArea {
+        mouse-cursor: root.usable ? pointer : default;
+        clicked => {
+            if (root.usable) {
+                root.clicked();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: device.kind == 1 ? Icons.phone : device.kind == 2 ? Icons.globe : Icons.computer;
+                colorize: device.selected ? Theme.accent-ink : Theme.text-dim;
+                width: 16px;
+                height: 16px;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: device.name;
+                color: device.selected ? Theme.accent-ink : Theme.text;
+                font-size: 12px;
+                font-weight: device.selected ? 700 : 600;
+                overflow: elide;
+            }
+            Text {
+                text: device.status;
+                color: Theme.text-dim;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        if device.playing: VerticalLayout {
+            alignment: center;
+            Image {
+                source: Icons.audio;
+                colorize: Theme.accent-ink;
+                width: 13px;
+                height: 13px;
+            }
+        }
+        if device.can-continue: VerticalLayout {
+            alignment: center;
+            Text {
+                text: "Continue here";
+                color: ta.has-hover ? Theme.accent-ink : Theme.text-faint;
+                font-size: 11px;
+                font-weight: 600;
+            }
+        }
+    }
+}
+
 component MenuLine inherits Rectangle {
     height: 9px;
     Rectangle {
@@ -152,7 +222,7 @@ export component MenuOverlay inherits Rectangle {
     }
     if Ctx.kind != 0: Rectangle {
         property <length> wanted: col.preferred-height;
-        width: 214px;
+        width: Ctx.kind == 5 ? 290px : 214px;
         height: min(self.wanted, min(430px, root.height - 16px));
         x: max(8px, min(Ctx.x, root.width - self.width - 8px));
         y: max(8px, min(Ctx.y, root.height - self.height - 8px));
@@ -185,7 +255,71 @@ export component MenuOverlay inherits Rectangle {
                 width: parent.visible-width;
                 padding: 5px;
                 alignment: start;
+                // ---------------- devices (MĒDU Party)
+                if Ctx.kind == 5: HorizontalLayout {
+                    padding-left: 10px;
+                    height: 26px;
+                    Text {
+                        text: Party.sending ? "Play on" : "Play on a device";
+                        color: Theme.text-faint;
+                        font-size: 11px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+                if Ctx.kind == 5: VerticalLayout {
+                    for d in Party.devices: DeviceRow {
+                        device: d;
+                        clicked => {
+                            Party.pick(d.id);
+                            Ctx.close();
+                        }
+                    }
+                }
+                if Ctx.kind == 5 && !Party.has-others: HorizontalLayout {
+                  padding-left: 10px;
+                  padding-right: 10px;
+                  padding-top: 6px;
+                  padding-bottom: 6px;
+                  Text {
+                    text: "No other devices yet. Open MĒDU on your phone or another computer, signed in to this server.";
+                    color: Theme.text-dim;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                  }
+                }
                 // ---------------- track
+                // Listening controls first: radio, similar, like / dislike. On a MĒDU
+                // Server they shape recommendations; on Jellyfin, radio is an Instant Mix.
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: "Start Radio";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "mix");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: "Similar Tracks";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "similar");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: Prefs.medu-server ? (Ctx.track.favorite ? "Unlike" : "Like") : (Ctx.track.favorite ? "Unfavorite" : "Favorite");
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "favorite");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0 && Prefs.medu-server: MenuRow {
+                    text: "Dislike";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "not-for-me");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuLine { }
                 if Ctx.kind == 1 && Ctx.page == 0 && Ctx.track.album != "": MenuRow {
                     text: Ctx.track.album;
                     clicked => {
@@ -202,24 +336,16 @@ export component MenuOverlay inherits Rectangle {
                 }
                 if Ctx.kind == 1 && Ctx.page == 0: MenuLine { }
                 if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
-                    text: Ctx.track.favorite ? "Unfavorite" : "Favorite";
-                    clicked => {
-                        Lib.track-action(Ctx.list, Ctx.index, "favorite");
-                        Ctx.close();
-                    }
-                }
-                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
                     text: "Add to Playlist";
                     submenu: true;
                     clicked => {
                         Ctx.page = 1;
                     }
                 }
-                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
-                    text: "Similar Tracks";
+                if Ctx.kind == 1 && Ctx.page == 0 && Party.available && Party.has-others: MenuRow {
+                    text: "Play on…";
                     clicked => {
-                        Lib.track-action(Ctx.list, Ctx.index, "similar");
-                        Ctx.close();
+                        Lib.track-action(Ctx.list, Ctx.index, "play-on");
                     }
                 }
                 if Ctx.kind == 1 && Ctx.page == 0: MenuLine { }
@@ -242,13 +368,6 @@ export component MenuOverlay inherits Rectangle {
                     text: "Play Now";
                     clicked => {
                         Lib.play-list(Ctx.list, Ctx.index);
-                        Ctx.close();
-                    }
-                }
-                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
-                    text: "Play Station";
-                    clicked => {
-                        Lib.track-action(Ctx.list, Ctx.index, "mix");
                         Ctx.close();
                     }
                 }
@@ -342,7 +461,7 @@ export component MenuOverlay inherits Rectangle {
                     }
                 }
                 if Ctx.kind == 2: MenuRow {
-                    text: "Play Station";
+                    text: "Start Radio";
                     clicked => {
                         Lib.card-action(Ctx.card, "mix");
                         Ctx.close();

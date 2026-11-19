@@ -102,6 +102,12 @@ pub struct Config {
     pub dashboard_sections: Vec<DashboardSectionConfig>,
     /// Server/user scope -> playlist id -> activity. No authentication data is stored here.
     pub playlist_activity: HashMap<String, HashMap<String, PlaylistActivity>>,
+    /// Name other devices see; empty uses the host name.
+    pub device_name: String,
+    /// Let the user's other devices control this player (MĒDU Party).
+    pub remote_control: bool,
+    /// Settings → MĒDU Echo.
+    pub echo: crate::echo::EchoPrefs,
 }
 
 impl Default for Config {
@@ -129,6 +135,9 @@ library: None,
             playlist_sort_desc: HashMap::new(),
             dashboard_sections: default_dashboard(),
             playlist_activity: HashMap::new(),
+            device_name: String::new(),
+            remote_control: true,
+            echo: Default::default(),
         }
     }
 }
