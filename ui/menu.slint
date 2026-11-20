@@ -126,7 +126,9 @@ component MenuSearch inherits Rectangle {
 component DeviceRow inherits Rectangle {
     in property <PartyDevice> device;
     callback clicked();
-    property <bool> usable: device.selectable || device.can-continue;
+    callback continue-here();
+    // An offline row still answers a click (it says why it can't play there).
+    property <bool> usable: device.selectable || device.offline;
     height: 44px;
     border-radius: 6px;
     background: ta.has-hover && root.usable ? Theme.hover : transparent;
@@ -180,13 +182,22 @@ component DeviceRow inherits Rectangle {
                 height: 13px;
             }
         }
-        if device.can-continue: VerticalLayout {
-            alignment: center;
-            Text {
+        if device.can-continue: Rectangle {
+            width: cont.preferred-width + 16px;
+            border-radius: 4px;
+            background: cta.has-hover ? Theme.hover : transparent;
+            cont := Text {
                 text: "Continue here";
-                color: ta.has-hover ? Theme.accent-ink : Theme.text-faint;
+                color: cta.has-hover ? Theme.accent-ink : Theme.text-dim;
                 font-size: 11px;
                 font-weight: 600;
+                vertical-alignment: center;
+            }
+            cta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.continue-here();
+                }
             }
         }
     }
@@ -272,6 +283,10 @@ export component MenuOverlay inherits Rectangle {
                         device: d;
                         clicked => {
                             Party.pick(d.id);
+                            Ctx.close();
+                        }
+                        continue-here => {
+                            Party.continue-here(d.id);
                             Ctx.close();
                         }
                     }
