@@ -1,6 +1,6 @@
 // MĒDU Echo: stream this computer's sound to your other devices (src/echo/).
-import { ComboBox, CheckBox } from "std-widgets.slint";
-import { Theme, Icons, IconButton, Pill, Toggle, Bar, Ico } from "common.slint";
+import { CheckBox } from "std-widgets.slint";
+import { Theme, Icons, IconButton, Pill, Toggle, Bar, Ico, Select } from "common.slint";
 
 // A device in the "Stream sound" picker.
 export struct EchoTarget {
@@ -152,11 +152,17 @@ component QualityPicker inherits VerticalLayout {
             Echo.changed();
         }
     }
-    Text {
-        text: EchoQuality.notes[Echo.quality] + (Echo.streaming ? " Changing it restarts the stream." : "");
-        color: Theme.text-dim;
-        font-size: 11px;
-        wrap: word-wrap;
+    // Every note sits in the same cell, only the chosen one visible: the cell is as tall as
+    // the longest, so picking a tier never changes the popup's height.
+    GridLayout {
+        for note[i] in EchoQuality.notes: Text {
+            row: 0;
+            col: 0;
+            text: note + (Echo.streaming ? " Changing it restarts the stream." : "");
+            color: i == Echo.quality ? Theme.text-dim : transparent;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
     }
 }
 
@@ -229,7 +235,7 @@ export component EchoSettings inherits VerticalLayout {
         EchoRow {
             title: "Quality";
             note: EchoQuality.notes[Echo.quality];
-            ComboBox {
+            Select {
                 width: 230px;
                 model: EchoQuality.names;
                 current-index <=> Echo.quality;
@@ -241,7 +247,7 @@ export component EchoSettings inherits VerticalLayout {
 
         EchoRow {
             title: "Channels";
-            ComboBox {
+            Select {
                 width: 150px;
                 model: ["Stereo", "Mono"];
                 current-index: Echo.mono ? 1 : 0;
@@ -277,7 +283,7 @@ export component EchoSettings inherits VerticalLayout {
         footer: Echo.available ? "" : "MĒDU Echo needs a MĒDU Server.";
         EchoRow {
             title: "Play Echo From My Other Computers";
-            ComboBox {
+            Select {
                 width: 150px;
                 model: ["Automatically", "Ask first", "Off"];
                 current-index <=> Echo.accept;
@@ -290,7 +296,7 @@ export component EchoSettings inherits VerticalLayout {
         EchoRow {
             title: "Delay vs. Smoothness";
             note: "Smooth waits longer, for weak Wi-Fi.";
-            ComboBox {
+            Select {
                 width: 150px;
                 model: ["Lowest delay", "Balanced", "Smooth"];
                 current-index <=> Echo.delay;
@@ -317,7 +323,7 @@ export component EchoSettings inherits VerticalLayout {
 
         EchoRow {
             title: "Output Device";
-            ComboBox {
+            Select {
                 width: 230px;
                 model: Echo.output-names;
                 current-index <=> Echo.output-index;
@@ -364,10 +370,8 @@ export component EchoButton inherits IconButton {
         width: 290px;
         close-policy: close-on-click-outside;
         Rectangle {
-            background: Theme.menu;
+            background: Theme.raised;
             border-radius: 10px;
-            border-width: 1px;
-            border-color: Theme.menu-border;
             drop-shadow-blur: 14px;
             drop-shadow-color: Theme.menu-shadow;
         }
@@ -456,7 +460,7 @@ export component EchoButton inherits IconButton {
     }
 }
 
-// The streaming strip and the receive banners: quiet lines above the artwork.
+// The receive banners: quiet lines above the artwork. The sending strip is EchoSendToast.
 component Dot inherits VerticalLayout {
     alignment: center;
     Rectangle {
@@ -469,47 +473,6 @@ component Dot inherits VerticalLayout {
 
 export component EchoPanel inherits VerticalLayout {
     spacing: 4px;
-    if Echo.streaming: HorizontalLayout {
-        spacing: 6px;
-        VerticalLayout {
-            alignment: start;
-            padding-top: 4px;
-            Dot { }
-        }
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 2px;
-            Text {
-                text: Echo.strip-text;
-                color: Theme.text-dim;
-                font-size: 11px;
-                overflow: elide;
-            }
-            if Echo.strip-detail != "": Text {
-                text: Echo.strip-detail;
-                color: Theme.text-dim;
-                font-size: 10px;
-                overflow: elide;
-            }
-            Level {
-                height: 2px;
-                value: Echo.send-level;
-            }
-        }
-        VerticalLayout {
-            alignment: start;
-            IconButton {
-                width: 20px;
-                height: 20px;
-                icon: Icons.close;
-                size: 11px;
-                clicked => {
-                    Echo.stop();
-                }
-            }
-        }
-    }
     for l in Echo.live: VerticalLayout {
         spacing: 2px;
         HorizontalLayout {
@@ -572,6 +535,69 @@ export component EchoPanel inherits VerticalLayout {
                 maximum: 1;
                 moved(v) => {
                     Echo.set-volume(l.stream, v);
+                }
+            }
+        }
+    }
+}
+
+// "Streaming to …": a bar along the bottom of the window while this computer streams.
+export component EchoSendBar inherits Rectangle {
+    height: 44px;
+    background: Theme.panel;
+    // Hairline on top, like the other panel edges; the live level runs along it.
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.border;
+    }
+    Rectangle {
+        y: 0;
+        x: 0;
+        height: 2px;
+        width: parent.width * clamp(Echo.send-level * 1.4, 0, 1);
+        background: Theme.accent;
+        animate width { duration: 120ms; }
+    }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: Theme.danger;
+                // A slow pulse: live.
+                opacity: 0.55 + 0.45 * abs(sin(360deg * animation-tick() / 1600ms));
+            }
+        }
+        Text {
+            vertical-alignment: center;
+            text: Echo.strip-text;
+            color: Theme.text;
+            font-size: 12px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            text: Echo.strip-detail;
+            color: Theme.text-dim;
+            font-size: 11px;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            Pill {
+                height: 28px;
+                text: "Stop";
+                has-icon: false;
+                clicked => {
+                    Echo.stop();
                 }
             }
         }

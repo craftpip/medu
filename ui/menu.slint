@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Nav, Lib, Player, Prefs, Ctx, Icons, Toggle, Party, PartyDevice } from "common.slint";
+import { Theme, Nav, Lib, Player, Prefs, Ctx, Icons, Toggle, Party, PartyDevice, Sort, SortOption } from "common.slint";
 
 component MenuRow inherits Rectangle {
     in property <string> text;
@@ -75,7 +75,8 @@ component MenuSearch inherits Rectangle {
         width: parent.width - 6px;
         height: 27px;
         border-radius: 6px;
-        background: Theme.raised;
+        // The menu itself is raised: the field sits a step deeper.
+        background: Theme.hover;
         border-width: 1px;
         border-color: input.has-focus ? Theme.accent : transparent;
         Image {
@@ -203,6 +204,59 @@ component DeviceRow inherits Rectangle {
     }
 }
 
+// A sort option: its name, and ↑/↓ (or a tick for an option without a direction) when chosen.
+component SortRow inherits Rectangle {
+    in property <SortOption> option;
+    in property <bool> chosen;
+    callback clicked();
+    height: 32px;
+    border-radius: 6px;
+    background: ta.has-hover ? Theme.hover : transparent;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            text: option.label;
+            color: root.chosen ? Theme.accent-ink : Theme.text;
+            font-size: 12px;
+            font-weight: root.chosen ? 700 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        // Directional options always show which way they would sort; the chosen one in accent.
+        if option.directional: Rectangle {
+            width: 22px;
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                border-radius: 11px;
+                background: root.chosen ? Theme.raised : transparent;
+                Image {
+                    source: root.chosen && Sort.descending ? Icons.sort-desc : Icons.sort-asc;
+                    colorize: root.chosen ? Theme.accent-ink : Theme.text-faint;
+                    width: 14px;
+                    height: 14px;
+                }
+            }
+        }
+        if !option.directional && root.chosen: Image {
+            y: (parent.height - self.height) / 2;
+            source: Icons.check;
+            colorize: Theme.accent-ink;
+            width: 14px;
+            height: 14px;
+        }
+    }
+}
+
 component MenuLine inherits Rectangle {
     height: 9px;
     Rectangle {
@@ -234,13 +288,24 @@ export component MenuOverlay inherits Rectangle {
     if Ctx.kind != 0: Rectangle {
         property <length> wanted: col.preferred-height;
         width: Ctx.kind == 5 ? 290px : 214px;
-        height: min(self.wanted, min(430px, root.height - 16px));
+        height: min(self.wanted, min(520px, root.height - 16px));
         x: max(8px, min(Ctx.x, root.width - self.width - 8px));
-        y: max(8px, min(Ctx.y, root.height - self.height - 8px));
+        // Steady while its content changes (a page, a filter, a list update): within one opening
+        // the top edge never moves down; it only moves up when the menu grows past the bottom.
+        property <length> tallest;
+        property <int> serial: Ctx.serial;
+        changed serial => {
+            self.tallest = 0;
+        }
+        changed height => {
+            if self.height > self.tallest {
+                self.tallest = self.height;
+            }
+        }
+        y: max(8px, min(Ctx.y, root.height - max(self.tallest, self.height) - 8px));
         border-radius: 10px;
-        border-width: 1px;
-        border-color: Theme.menu-border;
-        background: Theme.menu;
+        // Every menu: the raised colour, no outline (Select and the Echo picker match).
+        background: Theme.raised;
         drop-shadow-blur: 32px;
         drop-shadow-offset-y: 12px;
         drop-shadow-color: Theme.menu-shadow;
@@ -266,6 +331,28 @@ export component MenuOverlay inherits Rectangle {
                 width: parent.visible-width;
                 padding: 5px;
                 alignment: start;
+                // ---------------- sort
+                if Ctx.kind == 6: HorizontalLayout {
+                    padding-left: 10px;
+                    height: 26px;
+                    Text {
+                        text: "Sort by";
+                        color: Theme.text-faint;
+                        font-size: 11px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+                if Ctx.kind == 6: VerticalLayout {
+                    for o[i] in Sort.options: SortRow {
+                        option: o;
+                        chosen: i == Sort.selected;
+                        // Stays open: picking the chosen option again flips ↑/↓ in place.
+                        clicked => {
+                            Sort.pick(i);
+                        }
+                    }
+                }
                 // ---------------- devices (MĒDU Party)
                 if Ctx.kind == 5: HorizontalLayout {
                     padding-left: 10px;

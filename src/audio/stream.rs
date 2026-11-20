@@ -132,6 +132,9 @@ pub fn open(url: &str, auth: &str, cache: &Path, interrupt: Arc<AtomicBool>) -> 
     std::thread::Builder::new()
         .name("cadenza-download".into())
         .spawn(move || {
+            // Streaming the track ahead of playback; top normal priority (it can burst).
+            #[cfg(target_os = "linux")]
+            crate::audio::realtime::promote_current("download", false);
             let client = reqwest::blocking::Client::builder()
                 .connect_timeout(Duration::from_secs(15))
                 .timeout(None)

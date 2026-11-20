@@ -66,9 +66,11 @@ Instant Mix, **Similar Tracks** and **Play Station** (the gateway answers
 - Refresh on Home reload; the server already avoids repeating recent exposures.
 
 ### 5. Vibe search
-- Where: Search page. When the query looks like a description (≥ 3 words) and the
-  server is present, show a top section **"Sounds like “…”"** with up to 12 tracks
-  from `POST /backend/v1/search/vibe`, above normal results.
+- Where: Search page. Every query, when the server is present, gets a section
+  **"Sounds like “…”"** with up to 12 tracks from `POST /backend/v1/search/vibe`
+  (tracks already found by name are not repeated). Desktop puts it above the name
+  matches for descriptions (≥ 3 words) or when nothing matches by name, below them
+  otherwise; Android always puts it below, so nothing on screen moves when it arrives.
 - Run it after the existing search debounce, once per settled query, cancelled
   if the query changes. Hide the section silently on 409/503 (index not ready).
 - Optional later: a "Describe a sound" placeholder hint when the field is empty.

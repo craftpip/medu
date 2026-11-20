@@ -208,9 +208,14 @@ fn run(source: Source, ring: rtrb::Producer<i16>, quit: pw::channel::Receiver<()
         }
     }
     let stream = pw::stream::StreamRc::new(core.clone(), "medu-echo", props)?;
+    // The capture callback runs on PipeWire's data loop; make that thread real-time so a
+    // busy CPU (window animations, compositing) can't delay the capture.
+    let rt = crate::audio::realtime::Promoter::default();
+    let marker = rt.clone();
     let _listener = stream
         .add_local_listener_with_user_data(ring)
-        .process(|stream, ring| {
+        .process(move |stream, ring| {
+            marker.mark();
             let Some(mut buffer) = stream.dequeue_buffer() else { return };
             let datas = buffer.datas_mut();
             let Some(d) = datas.first_mut() else { return };
@@ -234,6 +239,7 @@ fn run(source: Source, ring: rtrb::Producer<i16>, quit: pw::channel::Receiver<()
         flags |= pw::stream::StreamFlags::AUTOCONNECT;
     }
     stream.connect(spa::utils::Direction::Input, None, flags, &mut params)?;
+    rt.spawn();
 
     // Selective capture: link matching app outputs as they come and go.
     let graph = Rc::new(RefCell::new(Graph { own_node_name: node_name, channels: 2, ..Default::default() }));

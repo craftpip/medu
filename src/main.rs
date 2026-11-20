@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod art_color;
 mod artwork;
 mod audio;
 mod config;
@@ -93,6 +94,7 @@ fn main() -> Result<(), slint::PlatformError> {
     wire_player(app.ui.global::<Player>());
     wire_player(app.mini.global::<Player>());
     wire_party(app.ui.global::<Party>());
+    app.ui.global::<Sort>().on_pick(|i| with_app(|app| app.sort_pick(i)));
     wire_party(app.mini.global::<Party>());
     wire_settings(&app);
     wire_windows(&app);
@@ -196,6 +198,7 @@ fn signed_in(app: &Rc<App>) {
 fn wire_navigation(app: &Rc<App>) {
     let nav = app.ui.global::<Nav>();
     nav.on_go(|p| with_app(|app| app.navigate(Route::Page(p))));
+    nav.on_go_sorted(|p, sort| with_app(|app| app.go_sorted(p, &sort)));
     nav.on_refresh(|| with_app(|app| app.refresh()));
     nav.on_back(|| with_app(|app| app.go_back()));
     nav.on_forward(|| with_app(|app| app.go_forward()));
@@ -506,7 +509,9 @@ fn start_mix(app: &Rc<App>, id: String, seed: Option<Track>, title: String) {
                     let seed_id = seed.as_ref().map(|t| t.id.clone());
                     let picks_tracks: Vec<Track> = picks.tracks.into_iter().filter(|t| Some(&t.id) != seed_id.as_ref()).collect();
                     shuffle_off(&app);
-                    let playing_seed = {
+                    // This computer's own queue only counts while it plays here; following another
+                    // device, the radio goes there (its queue is the one shown).
+                    let playing_seed = app.target.borrow().is_none() && {
                         let q = app.q.borrow();
                         q.loaded && seed_id.is_some() && q.current().map(|t| t.id.clone()) == seed_id
                     };
@@ -645,7 +650,17 @@ fn wire_player(p: Player) {
     p.on_clear_upcoming(|| with_app(|app| app.clear_upcoming()));
     p.on_sleep(|m| with_app(|app| app.set_sleep(m)));
     p.on_show_mini(|| with_app(|app| app.show_player_window()));
-    p.on_switch_mini(|| with_app(|app| set_mini_mode(app, true)));
+    // The toolbar button opens and closes the mini player window on its own;
+    // the main window stays exactly as it is.
+    p.on_switch_mini(|| {
+        with_app(|app| {
+            if app.mini.window().is_visible() {
+                let _ = app.mini.hide();
+            } else {
+                app.show_player_window();
+            }
+        })
+    });
     p.on_switch_full(|| {
         with_app(|app| {
             // Also reachable from the separate player window.
@@ -1152,6 +1167,14 @@ fn run_script(app: &Rc<App>, script: String) {
                     }
                 }
                 "filter" => app.ui.global::<Ctx>().set_filter(arg.into()),
+                "sort-pick" => app.sort_pick(arg.parse().unwrap_or(0)),
+                // go-sorted:<page>,<sort>, e.g. go-sorted:4,played (a Home shelf heading)
+                "go-sorted" => {
+                    if let Some((page, sort)) = arg.split_once(',') {
+                        app.go_sorted(page.parse().unwrap_or(0), sort);
+                    }
+                }
+                "ctx-page" => app.ui.global::<Ctx>().set_page(arg.parse().unwrap_or(0)),
                 // track-action:<list>,<index>,<action>, e.g. track-action:9,0,mix
                 "track-action" => {
                     let v: Vec<&str> = arg.splitn(3, ',').collect();

@@ -100,6 +100,9 @@ struct Sending {
     /// What was asked for, so a settings change can restart the same stream.
     to: Option<Vec<String>>,
     source: capture::Source,
+    /// The receivers of the stream this one restarted (quality change): their rows stay,
+    /// "reconnecting…", until each rejoins, so the popup doesn't empty and refill.
+    carry: Vec<String>,
     _capture: capture::Capture,
 }
 
@@ -121,6 +124,9 @@ struct Ctl {
     apps: Vec<String>,
     outputs: Vec<String>,
     timer: Option<slint::Timer>,
+    /// A settings change is restarting the stream: the UI stays "streaming" meanwhile
+    /// (rows as they were) instead of flashing the device list. Gives up after 10 s.
+    restarting: Option<(Instant, Vec<String>)>,
 }
 
 thread_local! {
@@ -379,13 +385,15 @@ fn refresh(app: &Rc<App>) {
         c.sending.as_ref().map(|s| {
             let st = s.sender.stats.lock().unwrap();
             let secs = s.sender.started.elapsed().as_secs();
-            let rows: Vec<EchoReceiverRow> = st
+            let mut rows: Vec<EchoReceiverRow> = st
                 .receivers
                 .iter()
                 .map(|r| EchoReceiverRow {
                     name: r.name.as_str().into(),
                     status: if r.left {
                         "left".into()
+                    } else if r.quiet {
+                        "not responding · its connection dropped".into()
                     } else {
                         match (r.latency_ms, r.udp, r.relayed) {
                             (Some(ms), true, _) => format!("{ms:.0} ms"),
@@ -397,16 +405,32 @@ fn refresh(app: &Rc<App>) {
                     },
                 })
                 .collect();
-            let best = st.receivers.iter().filter(|r| !r.left).filter_map(|r| r.latency_ms).fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.max(b))));
+            // After a restart, the previous receivers keep their rows (in their order) until
+            // they rejoin, so nothing in the popup jumps. Long enough for a rejoin, not forever.
+            if !s.carry.is_empty() && secs < 8 {
+                let mut held: Vec<EchoReceiverRow> = s
+                    .carry
+                    .iter()
+                    .map(|name| rows.iter().find(|r| r.name.as_str() == name).cloned().unwrap_or(EchoReceiverRow { name: name.as_str().into(), status: "reconnecting…".into() }))
+                    .collect();
+                held.extend(rows.iter().filter(|r| !s.carry.iter().any(|n| n.as_str() == r.name.as_str())).cloned());
+                rows = held;
+            }
+            let best = st.receivers.iter().filter(|r| !r.left && !r.quiet).filter_map(|r| r.latency_ms).fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.max(b))));
             // The names the receivers answered with, once they have.
             let answered: Vec<&str> = st.receivers.iter().filter(|r| !r.left && r.name.len() < 36).map(|r| r.name.as_str()).collect();
             let names = if !answered.is_empty() { answered.join(", ") } else if s.names.is_empty() { "your devices".to_string() } else { s.names.join(", ") };
+            let quiet: Vec<&str> = st.receivers.iter().filter(|r| r.quiet).map(|r| r.name.as_str()).collect();
             let text = match &s.what {
                 Some(what) => format!("Streaming {what} to {names}"),
                 None => format!("Streaming to {names}"),
             };
             // Second line: the quality first, so a narrow sidebar still shows it.
             let mut detail = s.quality.clone();
+            if !quiet.is_empty() {
+                // Say so first: the listener hears nothing until it reconnects.
+                detail = format!("{} not responding · {}", quiet.join(", "), detail);
+            }
             if let Some(ms) = best {
                 detail.push_str(&format!(" · {ms:.0} ms"));
             }
@@ -423,7 +447,18 @@ fn refresh(app: &Rc<App>) {
             e.set_receivers(model(rows));
         }
         None => {
-            if e.get_streaming() {
+            let restarting = ctl(|c| {
+                if c.restarting.as_ref().is_some_and(|(at, _)| at.elapsed() > Duration::from_secs(10)) {
+                    c.restarting = None;
+                }
+                c.restarting.as_ref().map(|(_, names)| names.clone())
+            });
+            if let Some(names) = restarting {
+                // Mid-restart: same rows, same layout; only the words change.
+                e.set_streaming(true);
+                e.set_strip_detail("Restarting with the new quality…".into());
+                e.set_receivers(model(names.into_iter().map(|n| EchoReceiverRow { name: n.into(), status: "restarting…".into() }).collect()));
+            } else if e.get_streaming() {
                 e.set_streaming(false);
                 e.set_receivers(model(Vec::new()));
             }
@@ -877,7 +912,8 @@ pub fn start_sending(app: &Rc<App>, to: Option<Vec<String>>, source: capture::So
             app.toast(format!("{} offline", offline.len()));
         }
         let early = ctl(|c| {
-            c.sending = Some(Sending { sender, names, what, quality: format!("{}{note}", codec.label(channels)), to: to_again, source: source_again, _capture: cap });
+            let carry = c.restarting.take().map(|(_, names)| names).unwrap_or_default();
+            c.sending = Some(Sending { sender, names, what, quality: format!("{}{note}", codec.label(channels)), to: to_again, source: source_again, carry, _capture: cap });
             std::mem::take(&mut c.early)
         });
         for m in early {
@@ -890,7 +926,9 @@ pub fn start_sending(app: &Rc<App>, to: Option<Vec<String>>, source: capture::So
 /// Stop the live stream and start it again to the same devices with the current settings,
 /// once the server has ended the old one (a new offer: receivers rejoin in about half a second).
 fn restart_sending(app: &Rc<App>) {
+    let shown: Vec<String> = app.ui.global::<Echo>().get_receivers().iter().map(|r| r.name.to_string()).collect();
     let Some(s) = ctl(|c| c.sending.take()) else { return };
+    ctl(|c| c.restarting = Some((Instant::now(), shown)));
     let (stream, to, source) = (s.sender.stream.clone(), s.to.clone(), s.source.clone());
     drop(s);
     refresh(app);
@@ -951,7 +989,7 @@ pub fn script(app: &Rc<App>, cmd: &str, arg: &str) {
                     .collect();
                 let send = c.sending.as_ref().map(|s| {
                     let st = s.sender.stats.lock().unwrap();
-                    let rows: Vec<String> = st.receivers.iter().map(|r| format!("{}(udp={} relayed={} latency={:?} rtt={:?} left={})", r.name, r.udp, r.relayed, r.latency_ms.map(|x| (x * 10.0).round() / 10.0), r.rtt_ms.map(|x| (x * 100.0).round() / 100.0), r.left)).collect();
+                    let rows: Vec<String> = st.receivers.iter().map(|r| format!("{}(udp={} relayed={} latency={:?} rtt={:?} left={} quiet={})", r.name, r.udp, r.relayed, r.latency_ms.map(|x| (x * 10.0).round() / 10.0), r.rtt_ms.map(|x| (x * 100.0).round() / 100.0), r.left, r.quiet)).collect();
                     format!("{{stream={} quality={:?} frames={} sound={} level={:.3} max_level={:.3} receivers={rows:?}}}", s.sender.stream, s.quality, st.frames, st.sound_frames, st.level, st.max_level)
                 });
                 (c.up.load(Ordering::Relaxed), recv, send)

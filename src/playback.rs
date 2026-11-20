@@ -755,6 +755,7 @@ impl App {
                 }
             }
         });
+        self.set_art_colors(track.as_ref().map(|t| t.image_id.as_str()).unwrap_or(""), img.as_ref());
         if let Some(tray) = self.tray.borrow().as_ref() {
             tray.set_now_playing(track.as_ref().map(|t| format!("{} — {}", t.title, t.artist)).unwrap_or_default().into());
         }
@@ -1130,6 +1131,21 @@ impl App {
     pub fn show_player_window(&self) {
         let _ = self.mini.show();
         self.mini.window().set_minimized(false);
+    }
+
+    /// Tint the mini player with the colours of cover `id` (none: neutral).
+    pub fn set_art_colors(&self, id: &str, img: Option<&slint::Image>) {
+        let key = if img.is_some() { id } else { "" };
+        if *self.art_colors_for.borrow() == key && !key.is_empty() {
+            return;
+        }
+        *self.art_colors_for.borrow_mut() = key.to_string();
+        let c = img.map(crate::art_color::from_image).unwrap_or_default();
+        self.each_player(|p| {
+            p.set_art_bg(c.bg);
+            p.set_art_deep(c.deep);
+            p.set_art_accent(c.accent);
+        });
     }
 
     /// Run `f` for the player state of both windows (browser and player).

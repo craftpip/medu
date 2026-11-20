@@ -526,8 +526,31 @@ impl Client {
     }
 
     pub async fn albums(&self) -> Result<Vec<Item>> {
-        self.items_all(&[("includeItemTypes", "MusicAlbum"), ("sortBy", "SortName"), ("fields", ITEM_FIELDS)])
+        self.items_all(&[("includeItemTypes", "MusicAlbum"), ("sortBy", "SortName"), ("fields", "ChildCount,Genres,DateCreated")])
             .await
+    }
+
+    /// When each album was last played (album id -> epoch ms). Jellyfin keeps play dates only on
+    /// tracks, so this is the newest play among each album's tracks.
+    pub async fn album_last_played(&self) -> Result<HashMap<String, String>> {
+        let played = self
+            .items_all(&[
+                ("includeItemTypes", "Audio"),
+                ("filters", "IsPlayed"),
+                ("sortBy", "DatePlayed"),
+                ("sortOrder", "Descending"),
+                ("enableImages", "false"),
+            ])
+            .await?;
+        let mut out = HashMap::new();
+        for track in played {
+            if let Some(date) = track.user_data.and_then(|d| d.last_played_date) {
+                if !track.album_id.is_empty() {
+                    out.entry(track.album_id).or_insert(date);
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub async fn artists(&self) -> Result<Vec<Item>> {

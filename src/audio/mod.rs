@@ -106,7 +106,12 @@ impl Engine {
         };
         std::thread::Builder::new()
             .name("cadenza-audio".into())
-            .spawn(move || worker.run())
+            .spawn(move || {
+                // Decodes ahead in bursts, so the top normal priority, not real-time.
+                #[cfg(target_os = "linux")]
+                realtime::promote_current("decoder", false);
+                worker.run()
+            })
             .expect("audio thread");
         Engine { tx, interrupt, out, eq, eq_gen }
     }

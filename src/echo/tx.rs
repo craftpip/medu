@@ -29,6 +29,9 @@ pub enum Cmd {
     Stop,
 }
 
+/// A receiver that has answered nothing for this long shows as not responding.
+const QUIET: Duration = Duration::from_secs(3);
+
 /// One receiver as the UI shows it.
 #[derive(Clone, Debug, Default)]
 pub struct ReceiverStat {
@@ -38,6 +41,8 @@ pub struct ReceiverStat {
     pub latency_ms: Option<f64>,
     pub rtt_ms: Option<f64>,
     pub left: bool,
+    /// Answered before but nothing for a few seconds: its phone slept or lost the network.
+    pub quiet: bool,
 }
 
 #[derive(Default)]
@@ -55,6 +60,8 @@ struct Rx {
     stat: ReceiverStat,
     candidates: Vec<SocketAddr>,
     addr: Option<SocketAddr>,
+    /// When anything last came back from it (pongs every 500 ms while it listens).
+    heard: Option<Instant>,
 }
 
 pub struct Config {
@@ -162,6 +169,9 @@ struct Net {
 
 impl Net {
     fn run(&mut self, cmds: mpsc::Receiver<Cmd>) {
+        // Sleeps at most 1 ms per turn (the socket timeout), so it's safe as real-time.
+        #[cfg(target_os = "linux")]
+        crate::audio::realtime::promote_current("echo-tx", true);
         let _ = self.socket.set_read_timeout(Some(Duration::from_millis(1)));
         let t0 = Instant::now();
         let (mut last_probe, mut last_ping, mut last_stats) = (t0 - Duration::from_secs(1), t0, t0);
@@ -236,7 +246,11 @@ impl Net {
             if now.duration_since(last_stats) >= Duration::from_millis(200) {
                 last_stats = now;
                 let mut s = self.stats.lock().unwrap();
-                s.receivers = self.receivers.values().map(|r| r.stat.clone()).collect();
+                s.receivers = self
+                    .receivers
+                    .values()
+                    .map(|r| ReceiverStat { quiet: !r.stat.left && r.heard.is_some_and(|h| now.duration_since(h) > QUIET), ..r.stat.clone() })
+                    .collect();
                 s.receivers.sort_by(|a, b| a.name.cmp(&b.name));
                 s.frames = self.n;
                 s.sound_frames = self.sound;
@@ -252,6 +266,7 @@ impl Net {
             stat: ReceiverStat { name: device.to_string(), ..Default::default() },
             candidates: Vec::new(),
             addr: None,
+            heard: None,
         })
     }
 
@@ -349,6 +364,7 @@ impl Net {
 
     fn reply(&mut self, device: &str, kind: u8, body: &[u8]) {
         let Some(r) = self.receivers.get_mut(device) else { return };
+        r.heard = Some(Instant::now());
         match kind {
             PONG => {
                 if let Some((clock, buffer, output)) = net::parse_pong(body) {
