@@ -12,6 +12,7 @@ mod jellyfin;
 mod medu;
 mod party;
 mod playback;
+mod radios;
 mod remote;
 #[cfg(target_os = "linux")]
 mod single_instance;
@@ -471,6 +472,8 @@ fn wire_library(lib: Lib) {
     });
 
     lib.on_new_playlist(|name| with_app(|app| create_playlist(app, name.to_string(), Vec::new())));
+    lib.on_play_station(|s| with_app(|app| app.play_station(&s.key)));
+    lib.on_forget_station(|key| with_app(|app| app.forget_station(&key)));
 }
 
 fn create_playlist(app: &Rc<App>, name: String, ids: Vec<String>) {
@@ -548,6 +551,52 @@ fn start_mix(app: &Rc<App>, id: String, seed: Option<Track>, title: String) {
         if let Some(tracks) = app.fetch(async move { c.instant_mix(&id).await }).await {
             shuffle_off(&app);
             app.play_tracks(tracks, 0, false);
+        }
+    });
+}
+
+/// Start a radio: an artist's goes through `start_mix`; a sound's plays its vibe matches
+/// (shuffled, so each start differs), then carries on from the best match, endlessly.
+fn start_station(app: &Rc<App>, station: config::SavedStation) {
+    if station.kind == "artist" {
+        return start_mix(app, station.query.clone(), None, station.title.clone());
+    }
+    let Some(c) = app.online() else { return };
+    app.task(|app| async move {
+        let (query, steering) = (station.query.clone(), station.steering.clone());
+        let found = app
+            .bg(async move {
+                let picks = c.vibe_steered(&query, &steering, 60).await?;
+                let best = picks.tracks.first().map(|t| t.id.clone());
+                // No session yet is fine: the radio starts one when the matches run out.
+                let session = match &best {
+                    Some(id) => c.radio_start(id).await.unwrap_or_default(),
+                    None => String::new(),
+                };
+                anyhow::Ok((picks.tracks, session))
+            })
+            .await;
+        match found {
+            Some(Ok((mut tracks, session))) if !tracks.is_empty() => {
+                use rand::seq::SliceRandom;
+                tracks.shuffle(&mut rand::thread_rng());
+                let backlog = tracks.split_off(tracks.len().min(20));
+                app.set_station_cover(&station.key, &tracks[0].image_id);
+                if app.q.borrow().shuffle {
+                    app.toggle_shuffle();
+                }
+                app.play_tracks(tracks, 0, false);
+                if app.target.borrow().is_none() {
+                    app.start_radio_with(session, station.title.clone(), false, backlog);
+                }
+                app.toast(format!("{} radio", station.title));
+            }
+            Some(Ok(_)) => app.toast(format!("Nothing sounds like “{}” yet", station.title)),
+            Some(Err(e)) => {
+                eprintln!("MĒDU Server: radio failed: {e:#}");
+                app.toast("Couldn't start the radio");
+            }
+            None => {}
         }
     });
 }
@@ -1221,6 +1270,25 @@ fn run_script(app: &Rc<App>, script: String) {
                     }
                 }
                 "next" => app.next(),
+                // Play a radio: "search" (the current search's), "taste:N", "mine:N" or a key.
+                "station" => {
+                    let lib = app.ui.global::<Lib>();
+                    let pick = |m: slint::ModelRc<Station>, i: &str| m.row_data(i.parse().unwrap_or(0)).map(|s| s.key.to_string());
+                    let key = match arg.split_once(':') {
+                        _ if arg == "search" => pick(lib.get_search_radio(), "0"),
+                        Some(("taste", i)) => pick(lib.get_taste_radios(), i),
+                        Some(("mine", i)) => pick(lib.get_my_radios(), i),
+                        _ => Some(arg.to_string()),
+                    };
+                    println!("STATION {key:?}");
+                    if let Some(k) = key {
+                        app.play_station(&k);
+                    }
+                }
+                "radio-state" => {
+                    let r = app.radio.borrow();
+                    println!("RADIO {:?}", r.as_ref().map(|r| (r.title.clone(), r.session.len(), r.backlog.len(), r.exhausted, r.dry)));
+                }
                 "prev" => app.previous(),
                 "toggle" => app.toggle(),
                 "history" => app.ui.global::<Player>().set_show_history(arg == "1"),

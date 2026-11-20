@@ -138,6 +138,25 @@ export struct NamedId {
     name: string,
 }
 
+// A radio: endless music from a sound ("electronic"), an artist or a search.
+export struct Station {
+    key: string,
+    title: string,
+    // "Vibe radio", "Artist radio", "From your search"
+    subtitle: string,
+    // Taste words shown as pills on the block.
+    tags: [string],
+    // The block's colours, light corner to dark corner.
+    tint: color,
+    deep: color,
+    // Made by you (from a search): can be removed.
+    mine: bool,
+    // Cover of the radio's first song (an artist radio: the artist).
+    image-id: string,
+    image: image,
+    has-image: bool,
+}
+
 export struct DashboardSection {
     id: string,
     title: string,
@@ -230,6 +249,14 @@ export global Lib {
     in property <[TrackRow]> home-recent;     // 9
     in property <string> suggestions-title: "Suggestions";
     in property <[TrackRow]> radio-tracks;    // 12
+    // Radios from what you're into (MĒDU Server taste), ones you made, recent ones
+    // (Home) and the one a search offers.
+    in property <[Station]> taste-radios;
+    in property <[Station]> my-radios;
+    in property <[Station]> recent-radios;
+    in property <[Station]> search-radio;
+    callback play-station(Station);
+    callback forget-station(string);
     in property <[DownloadJob]> jobs;
     in property <[NamedId]> playlist-names;
     // True when `name` contains `query`, ignoring case.
@@ -773,10 +800,16 @@ export component Art inherits Rectangle {
     // Off where rows are reused for other tracks (the sliding queue), so a cover that
     // takes a placeholder's place does not flash in.
     in property <bool> fade-in: true;
+    // Set once the placeholder has been shown. A cover that is already in memory when
+    // the row is made (a list being replaced, a page reopened) appears without fading.
+    property <bool> waited;
     border-radius: round ? self.width / 2 : min(8px, self.width / 8);
     clip: true;
     background: Theme.raised;
     if !root.has-image: Image {
+        init => {
+            root.waited = true;
+        }
         source: root.placeholder;
         colorize: Theme.text-faint;
         width: min(root.width * 0.4, 48px);
@@ -788,7 +821,7 @@ export component Art inherits Rectangle {
         width: 100%;
         height: 100%;
         image-fit: cover;
-        opacity: root.fade-in ? 0 : 1;
+        opacity: root.fade-in && root.waited ? 0 : 1;
         init => {
             self.opacity = 1;
         }
