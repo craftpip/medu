@@ -2158,19 +2158,6 @@ component MiniView inherits Rectangle {
                         border-radius: 14px;
                         background: #ffffff10;
                     }
-
-                    Rectangle {
-                        border-radius: 14px;
-                        background: #00000060;
-                        opacity: cover.has-hover && Player.has-track ? 1 : 0;
-                        animate opacity { duration: 160ms; }
-                        Image {
-                            source: Player.playing ? Icons.pause : Icons.play;
-                            colorize: white;
-                            width: 34px;
-                            height: 34px;
-                        }
-                    }
                 }
             }
 

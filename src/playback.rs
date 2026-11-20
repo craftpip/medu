@@ -6,6 +6,7 @@ use crate::jellyfin::Track;
 use crate::*;
 use rand::seq::SliceRandom;
 use slint::ComponentHandle;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -57,11 +58,17 @@ impl Default for Queue {
 
 /// An endless MĒDU Server radio: the queue is topped up as it runs low.
 pub struct Radio {
+    /// Server session; empty until one is started.
     pub session: String,
     /// What the radio was started from.
     pub title: String,
     pub fetching: bool,
+    /// The session has nothing more: the next top-up starts a new one from a recent song.
     pub exhausted: bool,
+    /// Tracks waiting to be queued before asking the server (a vibe radio's other matches).
+    pub backlog: Vec<Track>,
+    /// Top-ups in a row that found nothing new; the radio stops after a few.
+    pub dry: u8,
 }
 
 /// Fetch more radio tracks once this few are left after the current one.
@@ -781,7 +788,12 @@ impl App {
 
     /// The queue was just filled from a radio session: keep it going.
     pub fn start_radio(self: &Rc<Self>, session: String, title: String, exhausted: bool) {
-        *self.radio.borrow_mut() = Some(Radio { session, title, fetching: false, exhausted });
+        self.start_radio_with(session, title, exhausted, Vec::new());
+    }
+
+    /// As `start_radio`, with tracks to queue before asking the server for more.
+    pub fn start_radio_with(self: &Rc<Self>, session: String, title: String, exhausted: bool, backlog: Vec<Track>) {
+        *self.radio.borrow_mut() = Some(Radio { session, title, fetching: false, exhausted, backlog, dry: 0 });
         self.radio_changed();
         self.radio_refill();
     }
@@ -802,18 +814,77 @@ impl App {
         self.each_player(|p| p.set_radio(label.into()));
     }
 
-    /// Append the next radio batch when the queue is about to run out.
-    pub fn radio_refill(self: &Rc<Self>) {
-        let session = {
-            let mut radio = self.radio.borrow_mut();
-            let Some(r) = radio.as_mut().filter(|r| !r.fetching && !r.exhausted) else { return };
+    /// Add tracks to the end of the queue (skipping ones already in it); how many were new.
+    fn radio_append(&self, tracks: Vec<Track>) -> usize {
+        let fresh: Vec<Track> = {
             let q = self.q.borrow();
-            let left = q.index.map(|i| q.tracks.len().saturating_sub(i + 1)).unwrap_or(0);
-            if left > RADIO_LOW_WATER {
-                return;
+            let mut seen: HashSet<String> = q.tracks.iter().map(|t| t.id.clone()).collect();
+            tracks.into_iter().filter(|t| seen.insert(t.id.clone())).collect()
+        };
+        let n = fresh.len();
+        if n > 0 {
+            {
+                let mut q = self.q.borrow_mut();
+                q.tracks.extend(fresh);
+                q.original = None;
             }
+            self.send_next();
+            self.refresh_queue();
+            self.update_remaining();
+            self.persist_queue();
+        }
+        n
+    }
+
+    /// Append the next radio batch when the queue is about to run out. A radio never ends on
+    /// its own: when a session runs dry a new one starts from a song it played recently.
+    pub fn radio_refill(self: &Rc<Self>) {
+        let left = {
+            let q = self.q.borrow();
+            q.index.map(|i| q.tracks.len().saturating_sub(i + 1)).unwrap_or(0)
+        };
+        if left > RADIO_LOW_WATER {
+            return;
+        }
+        // Waiting tracks first: no server round trip.
+        let waiting = {
+            let mut radio = self.radio.borrow_mut();
+            radio.as_mut().filter(|r| !r.fetching && !r.backlog.is_empty()).map(|r| {
+                let n = r.backlog.len().min(RADIO_BATCH);
+                r.backlog.drain(..n).collect::<Vec<_>>()
+            })
+        };
+        let Some(waiting) = waiting else { return self.radio_fetch() };
+        self.radio_append(waiting);
+        if self.radio.borrow().as_ref().is_some_and(|r| r.backlog.is_empty()) {
+            // Queued but everything was already there: go on to the server.
+            let left = {
+                let q = self.q.borrow();
+                q.index.map(|i| q.tracks.len().saturating_sub(i + 1)).unwrap_or(0)
+            };
+            if left <= RADIO_LOW_WATER {
+                self.radio_fetch();
+            }
+        }
+    }
+
+    fn radio_fetch(self: &Rc<Self>) {
+        // A new session seeds from one of the last songs queued, so the radio drifts with them.
+        let (session, reseed) = {
+            let mut radio = self.radio.borrow_mut();
+            let Some(r) = radio.as_mut().filter(|r| !r.fetching && r.dry < 3) else { return };
+            let reseed = if r.exhausted || r.session.is_empty() {
+                let q = self.q.borrow();
+                let recent: Vec<&Track> = q.tracks.iter().rev().take(8).collect();
+                match recent.choose(&mut rand::thread_rng()) {
+                    Some(t) => Some(t.id.clone()),
+                    None => return,
+                }
+            } else {
+                None
+            };
             r.fetching = true;
-            r.session.clone()
+            (r.session.clone(), reseed)
         };
         let Some(c) = self.online() else {
             if let Some(r) = self.radio.borrow_mut().as_mut() {
@@ -823,18 +894,26 @@ impl App {
         };
         self.task(|app| async move {
             let s = session.clone();
-            let result = app.bg(async move { c.radio_next(&s, RADIO_BATCH).await }).await;
-            let fresh = {
+            let result = app
+                .bg(async move {
+                    let s = match reseed {
+                        Some(seed) => c.radio_start(&seed).await?,
+                        None => s,
+                    };
+                    let picks = c.radio_next(&s, RADIO_BATCH).await?;
+                    anyhow::Ok((s, picks))
+                })
+                .await;
+            let tracks = {
                 let mut radio = app.radio.borrow_mut();
                 // Replaced or stopped while we waited: drop the batch.
-                let Some(r) = radio.as_mut().filter(|r| r.session == session) else { return };
+                let Some(r) = radio.as_mut().filter(|r| r.session == session && r.fetching) else { return };
                 r.fetching = false;
                 match result {
-                    Some(Ok(picks)) => {
-                        let q = app.q.borrow();
-                        let fresh: Vec<Track> = picks.tracks.into_iter().filter(|t| !q.tracks.iter().any(|x| x.id == t.id)).collect();
-                        r.exhausted = picks.exhausted || fresh.is_empty();
-                        fresh
+                    Some(Ok((s, picks))) => {
+                        r.session = s;
+                        r.exhausted = picks.exhausted;
+                        picks.tracks
                     }
                     other => {
                         if let Some(Err(e)) = other {
@@ -845,18 +924,22 @@ impl App {
                     }
                 }
             };
-            if fresh.is_empty() {
-                return;
+            let added = app.radio_append(tracks);
+            let again = {
+                let mut radio = app.radio.borrow_mut();
+                let Some(r) = radio.as_mut() else { return };
+                if added == 0 {
+                    // Nothing new from this session: start another next time.
+                    r.exhausted = true;
+                    r.dry += 1;
+                } else {
+                    r.dry = 0;
+                }
+                added == 0 && r.dry < 3
+            };
+            if again {
+                app.radio_refill();
             }
-            {
-                let mut q = app.q.borrow_mut();
-                q.tracks.extend(fresh);
-                q.original = None;
-            }
-            app.send_next();
-            app.refresh_queue();
-            app.update_remaining();
-            app.persist_queue();
         });
     }
 

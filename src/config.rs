@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-pub const DASHBOARD_SECTIONS: [(&str, &str); 7] = [
+pub const DASHBOARD_SECTIONS: [(&str, &str); 8] = [
     ("suggestions", "Suggestions"),
+    ("recent-radios", "Recent Radios"),
     ("played-playlists", "Recently Played Playlists"),
     ("updated-playlists", "Recently Updated / Added Playlists"),
     ("new-releases", "New Releases"),
@@ -42,25 +43,53 @@ mod dashboard_tests {
         }"#).unwrap();
         config.normalize_dashboard();
         assert_eq!(config.dashboard_sections.len(), DASHBOARD_SECTIONS.len());
-        assert_eq!(config.dashboard_sections[0].id, "random");
+        let at = |c: &Config, id: &str| c.dashboard_sections.iter().position(|s| s.id == id).unwrap();
+        assert_eq!(at(&config, "random"), 0);
         assert!(!config.dashboard_sections[0].shown);
-        assert_eq!(config.dashboard_sections[1].id, "suggestions");
-        config.dashboard_sections.swap(0, 1);
+        assert!(at(&config, "random") < at(&config, "suggestions"));
+        // New sections go after the one they follow by default.
+        assert_eq!(at(&config, "recent-radios"), at(&config, "suggestions") + 1);
+        let (r, s) = (at(&config, "random"), at(&config, "suggestions"));
+        config.dashboard_sections.swap(r, s);
         let mut restored: Config = serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
         restored.normalize_dashboard();
-        assert_eq!(restored.dashboard_sections[1].id, "random");
-        assert!(!restored.dashboard_sections[1].shown);
+        assert!(at(&restored, "suggestions") < at(&restored, "random"));
+        assert!(!restored.dashboard_sections[at(&restored, "random")].shown);
     }
 
     #[test]
     fn dashboard_defaults_are_available_for_old_configs() {
         let mut config: Config = serde_json::from_str("{}").unwrap();
         config.normalize_dashboard();
-        assert_eq!(config.dashboard_sections.len(), 7);
+        assert_eq!(config.dashboard_sections.len(), 8);
         assert!(config.dashboard_sections.iter().all(|section| section.shown));
         assert!(config.dashboard_sections.iter().any(|section| section.id == "played-playlists"));
         assert!(config.dashboard_sections.iter().any(|section| section.id == "updated-playlists"));
     }
+}
+
+/// A radio this listener played: from a search, a taste or an artist.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedStation {
+    /// "vibe:<query>" or "artist:<id>".
+    pub key: String,
+    pub title: String,
+    /// "vibe" or "artist".
+    pub kind: String,
+    /// Vibe search words, or the artist id.
+    pub query: String,
+    pub tags: Vec<String>,
+    /// MĒDU Server vibe steering, passed back as it came.
+    pub steering: serde_json::Value,
+    /// Made from a search: listed under My radios.
+    pub mine: bool,
+    /// Cover shown on the radio: its first song's (an artist radio: the artist's).
+    pub image_id: String,
+    pub last_played: u64,
+    /// When it was removed (ms); shown while `last_played` is newer. Kept so the removal
+    /// reaches the user's other devices through the MĒDU Server.
+    pub removed: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -109,6 +138,8 @@ pub struct Config {
     pub dashboard_sections: Vec<DashboardSectionConfig>,
     /// Server/user scope -> playlist id -> activity. No authentication data is stored here.
     pub playlist_activity: HashMap<String, HashMap<String, PlaylistActivity>>,
+    /// Server/user scope -> radios played, newest first.
+    pub radios: HashMap<String, Vec<SavedStation>>,
     /// Name other devices see; empty uses the host name.
     pub device_name: String,
     /// Let the user's other devices control this player (MĒDU Party).
@@ -146,6 +177,7 @@ library: None,
             albums_sort_desc: false,
             dashboard_sections: default_dashboard(),
             playlist_activity: HashMap::new(),
+            radios: HashMap::new(),
             device_name: String::new(),
             remote_control: true,
             echo: Default::default(),
@@ -192,9 +224,16 @@ impl Config {
         self.dashboard_sections.retain(|section| {
             DASHBOARD_SECTIONS.iter().any(|(id, _)| *id == section.id) && seen.insert(section.id.clone())
         });
-        for section in default_dashboard() {
+        // A section added in an update goes where it is by default: after the one before it.
+        let defaults = default_dashboard();
+        for (i, section) in defaults.iter().enumerate() {
             if seen.insert(section.id.clone()) {
-                self.dashboard_sections.push(section);
+                let at = defaults[..i]
+                    .iter()
+                    .rev()
+                    .find_map(|before| self.dashboard_sections.iter().position(|s| s.id == before.id))
+                    .map_or(0, |p| p + 1);
+                self.dashboard_sections.insert(at, section.clone());
             }
         }
     }

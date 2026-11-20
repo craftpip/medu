@@ -146,6 +146,15 @@ pub struct App {
     pub radio: RefCell<Option<crate::playback::Radio>>,
     /// Plain search results, kept so vibe matches can be put above them later.
     search_tracks: RefCell<Vec<Track>>,
+    /// Radios from what this listener is into (MĒDU Server taste pills).
+    taste_radios: RefCell<Vec<crate::config::SavedStation>>,
+    /// The radio the current search offers.
+    search_radio: RefCell<Vec<crate::config::SavedStation>>,
+    /// Home's Recent radios in the order shown; taken when Home opens, so playing one
+    /// there doesn't jump it to the front under your finger.
+    recent_order: RefCell<Vec<String>>,
+    /// Words vibe search knows (server vocabulary), fetched once.
+    vibe_terms: RefCell<Option<Vec<String>>>,
     /// Bumped per suggestions load, so a slower earlier load cannot win.
     suggestions_gen: Cell<u64>,
     /// The socket that lets the user's other devices control this one (`remote.rs`).
@@ -186,6 +195,9 @@ pub struct App {
     pub adopted_key: RefCell<String>,
     pub remote_art_pending: RefCell<HashSet<String>>,
 }
+
+/// As many as For you shows: four columns of three.
+const RECENT_RADIOS: usize = 12;
 
 fn activity_time() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
@@ -553,6 +565,10 @@ impl App {
             shown_queue: RefCell::new((None, Vec::new())),
             radio: RefCell::new(None),
             search_tracks: RefCell::new(Vec::new()),
+            taste_radios: RefCell::new(Vec::new()),
+            search_radio: RefCell::new(Vec::new()),
+            recent_order: RefCell::new(Vec::new()),
+            vibe_terms: RefCell::new(None),
             suggestions_gen: Cell::new(0),
             remote_task: RefCell::new(None),
             muted_volume: Cell::new(None),
@@ -957,6 +973,7 @@ impl App {
     /// Put a freshly loaded cover into (or evict it from) every row that shows it.
     fn apply_image(&self, id: &str, img: Option<Image>) {
         let want = img.is_some();
+        self.station_image(id, want);
         for model in self.cards.all() {
             for i in 0..model.row_count() {
                 if let Some(mut c) = model.row_data(i) {
@@ -1057,6 +1074,13 @@ impl App {
     /// Display the current route and load whatever it needs.
     pub fn show(self: &Rc<Self>) {
         let route = self.route();
+        if matches!(route, Route::Page(0) | Route::Page(15)) {
+            self.sync_radios();
+        }
+        if route == Route::Page(0) || self.recent_order.borrow().is_empty() {
+            *self.recent_order.borrow_mut() = self.saved_radios().iter().take(RECENT_RADIOS).map(|s| s.key.clone()).collect();
+        }
+        self.refresh_radios();
         let nav = self.ui.global::<Nav>();
         nav.set_can_back(self.history_pos.get() > 0);
         nav.set_can_forward(self.history_pos.get() + 1 < self.history.borrow().len());
@@ -1211,6 +1235,8 @@ impl App {
         if !self.loaded.borrow_mut().insert(15) {
             return;
         }
+        self.load_taste();
+        self.load_station_covers(self.saved_radios());
         self.task(|app| async move {
             let result = app
                 .fetch(async move {
@@ -1262,6 +1288,7 @@ impl App {
             if found {
                 app.party_refresh();
                 app.sync_playlist_activity();
+                app.sync_radios();
             }
             if changed && app.loaded.borrow().contains(&0) {
                 app.load_suggestions();
@@ -1396,6 +1423,231 @@ impl App {
     /// With a MĒDU Server, merge the playlist activity of the user's other devices into
     /// the local copy (which the shelves already show) and send up what the server lacks:
     /// on first connect that is the whole local history. Plain Jellyfin: nothing to do.
+    // ------------------------------------------------------------ radios
+
+    fn station_row(&self, s: &crate::config::SavedStation) -> crate::Station {
+        let (tint, deep) = crate::radios::colors(&s.key);
+        let image = self.images.borrow().get(&s.image_id).cloned();
+        crate::Station {
+            image_id: s.image_id.clone().into(),
+            has_image: image.is_some(),
+            image: image.unwrap_or_default(),
+            key: s.key.clone().into(),
+            title: s.title.clone().into(),
+            subtitle: crate::radios::subtitle(s).into(),
+            tags: ModelRc::from(Rc::new(VecModel::from(s.tags.iter().map(|t| SharedString::from(t.as_str())).collect::<Vec<_>>()))),
+            tint,
+            deep,
+            mine: s.mine,
+        }
+    }
+
+    fn station_model(&self, list: &[crate::config::SavedStation]) -> ModelRc<crate::Station> {
+        ModelRc::from(Rc::new(VecModel::from(list.iter().map(|s| self.station_row(s)).collect::<Vec<_>>())))
+    }
+
+    /// A cover arrived: put it on the radios that show it.
+    fn station_image(&self, id: &str, want: bool) {
+        let lib = self.ui.global::<Lib>();
+        for model in [lib.get_my_radios(), lib.get_recent_radios(), lib.get_taste_radios(), lib.get_search_radio()] {
+            if model.iter().any(|s| s.image_id == id && s.has_image != want) {
+                self.refresh_radios();
+                return;
+            }
+        }
+    }
+
+    /// Radios played here or on the user's other devices, newest first (not removed ones).
+    fn saved_radios(&self) -> Vec<crate::config::SavedStation> {
+        let scope = self.playlist_scope();
+        self.cfg.borrow().radios.get(&scope).map(|l| l.iter().filter(|s| crate::radios::visible(s)).cloned().collect()).unwrap_or_default()
+    }
+
+    /// Share radios with the user's other devices through the MĒDU Server (like playlist
+    /// activity): send ours, keep the merge. An older server without it: they stay local.
+    pub fn sync_radios(self: &Rc<Self>) {
+        let Some(c) = self.online() else { return };
+        if !c.medu() {
+            return;
+        }
+        let scope = self.playlist_scope();
+        let ours = self.cfg.borrow().radios.get(&scope).cloned().unwrap_or_default();
+        self.task(|app| async move {
+            match app.bg(async move { c.record_radios(&ours).await }).await {
+                Some(Ok(merged)) if app.playlist_scope() == scope => {
+                    let changed = {
+                        let mut cfg = app.cfg.borrow_mut();
+                        let list = cfg.radios.entry(scope).or_default();
+                        let before = list.clone();
+                        crate::radios::merge(list, merged);
+                        *list != before
+                    };
+                    if changed {
+                        app.save();
+                        // Home's order is kept while it's open; a new radio from elsewhere joins.
+                        if app.route() == Route::Page(0) {
+                            *app.recent_order.borrow_mut() = app.saved_radios().iter().take(RECENT_RADIOS).map(|s| s.key.clone()).collect();
+                        }
+                        app.refresh_radios();
+                    }
+                }
+                Some(Err(e)) => eprintln!("MĒDU Server: radio sync failed: {e:#}"),
+                _ => {}
+            }
+        });
+    }
+
+    /// My radios (made from a search), Home's Recent radios, Your radios and the search's radio.
+    pub fn refresh_radios(&self) {
+        let medu = self.ui.global::<Prefs>().get_medu_server();
+        let saved = if medu { self.saved_radios() } else { Vec::new() };
+        let lib = self.ui.global::<Lib>();
+        let mine: Vec<_> = saved.iter().filter(|s| s.mine).cloned().collect();
+        lib.set_my_radios(self.station_model(&mine));
+        let order = self.recent_order.borrow().clone();
+        let recent: Vec<_> = order.iter().filter_map(|k| saved.iter().find(|s| &s.key == k).cloned()).collect();
+        lib.set_recent_radios(self.station_model(&recent));
+        let taste = if medu { self.taste_radios.borrow().clone() } else { Vec::new() };
+        lib.set_taste_radios(self.station_model(&taste));
+        let search: Vec<_> = if medu { self.search_radio.borrow().clone() } else { Vec::new() };
+        lib.set_search_radio(self.station_model(&search));
+    }
+
+    /// Fetch Your radios: what the server says this listener is into.
+    pub fn load_taste(self: &Rc<Self>) {
+        let Some(c) = self.online() else { return };
+        if !c.medu() {
+            return;
+        }
+        let scope = self.playlist_scope();
+        self.task(|app| async move {
+            match app.bg(async move { c.taste().await }).await {
+                Some(Ok(pills)) if app.playlist_scope() == scope => {
+                    let mut stations: Vec<_> = pills.iter().map(crate::radios::from_pill).collect();
+                    // Keep covers already found, so a reload doesn't flash.
+                    for s in stations.iter_mut().filter(|s| s.image_id.is_empty()) {
+                        if let Some(old) = app.taste_radios.borrow().iter().find(|o| o.key == s.key) {
+                            s.image_id = old.image_id.clone();
+                        }
+                    }
+                    *app.taste_radios.borrow_mut() = stations.clone();
+                    app.refresh_radios();
+                    app.load_station_covers(stations);
+                }
+                Some(Err(e)) => eprintln!("MĒDU Server: taste failed: {e:#}"),
+                _ => {}
+            }
+        });
+    }
+
+    /// A sound radio's cover is its best match's: ask the server for that one song.
+    fn load_station_covers(self: &Rc<Self>, stations: Vec<crate::config::SavedStation>) {
+        let Some(c) = self.online() else { return };
+        for s in stations.into_iter().filter(|s| s.kind == "vibe" && s.image_id.is_empty()) {
+            let c = c.clone();
+            self.task(|app| async move {
+                let (q, steer) = (s.query.clone(), s.steering.clone());
+                let Some(Ok(picks)) = app.bg(async move { c.vibe_steered(&q, &steer, 1).await }).await else { return };
+                let Some(image) = picks.tracks.first().map(|t| t.image_id.clone()).filter(|i| !i.is_empty()) else { return };
+                for list in [&app.taste_radios, &app.search_radio] {
+                    if let Some(t) = list.borrow_mut().iter_mut().find(|t| t.key == s.key && t.image_id.is_empty()) {
+                        t.image_id = image.clone();
+                    }
+                }
+                if app.saved_radios().iter().any(|t| t.key == s.key && t.image_id.is_empty()) {
+                    app.set_station_cover(&s.key, &image);
+                }
+                app.refresh_radios();
+            });
+        }
+    }
+
+    /// Beside a search's own radio, matching ones: its artists, related sounds, ones you'd like.
+    fn offer_search_radios(self: &Rc<Self>, query: &str, artists: Vec<(String, String)>) {
+        if self.search_radio.borrow().is_empty() {
+            return;
+        }
+        let Some(c) = self.online() else { return };
+        let query = query.to_string();
+        self.task(|app| async move {
+            if app.vibe_terms.borrow().is_none() {
+                let c = c.clone();
+                if let Some(Ok(terms)) = app.bg(async move { c.vibe_terms().await }).await {
+                    *app.vibe_terms.borrow_mut() = Some(terms);
+                }
+            }
+            if app.route() != Route::Search(query.clone()) {
+                return;
+            }
+            let vocab = app.vibe_terms.borrow().clone().unwrap_or_default();
+            let alts = crate::radios::alternatives(&query, &artists, &vocab, &app.taste_radios.borrow(), 5);
+            {
+                let mut list = app.search_radio.borrow_mut();
+                list.truncate(1);
+                list.extend(alts.iter().cloned());
+            }
+            app.refresh_radios();
+            app.load_station_covers(alts);
+        });
+    }
+
+    /// The radio just started: its cover is the first song's.
+    pub fn set_station_cover(self: &Rc<Self>, key: &str, image_id: &str) {
+        if image_id.is_empty() {
+            return;
+        }
+        {
+            let scope = self.playlist_scope();
+            let mut cfg = self.cfg.borrow_mut();
+            if let Some(s) = cfg.radios.get_mut(&scope).and_then(|l| l.iter_mut().find(|s| s.key == key)) {
+                s.image_id = image_id.into();
+            }
+        }
+        if let Some(s) = self.search_radio.borrow_mut().iter_mut().find(|s| s.key == key) {
+            s.image_id = image_id.into();
+        }
+        self.save();
+        self.refresh_radios();
+        // Other devices get the cover too.
+        self.sync_radios();
+    }
+
+    fn find_station(&self, key: &str) -> Option<crate::config::SavedStation> {
+        let search = self.search_radio.borrow().clone();
+        search
+            .into_iter()
+            .chain(self.saved_radios())
+            .chain(self.taste_radios.borrow().iter().cloned())
+            .find(|s| s.key == key)
+    }
+
+    /// Play a radio and keep it in My radios / Recent radios.
+    pub fn play_station(self: &Rc<Self>, key: &str) {
+        let Some(station) = self.find_station(key) else { return };
+        {
+            let scope = self.playlist_scope();
+            let mut cfg = self.cfg.borrow_mut();
+            crate::radios::remember(cfg.radios.entry(scope).or_default(), station.clone(), activity_time());
+        }
+        self.save();
+        self.refresh_radios();
+        self.sync_radios();
+        crate::start_station(self, station);
+    }
+
+    pub fn forget_station(self: &Rc<Self>, key: &str) {
+        {
+            let scope = self.playlist_scope();
+            let mut cfg = self.cfg.borrow_mut();
+            if let Some(list) = cfg.radios.get_mut(&scope) {
+                crate::radios::remove(list, key, activity_time());
+            }
+        }
+        self.save();
+        self.refresh_radios();
+        self.sync_radios();
+    }
+
     pub fn sync_playlist_activity(self: &Rc<Self>) {
         let Some(c) = self.online() else { return };
         let scope = self.playlist_scope();
@@ -1622,6 +1874,9 @@ impl App {
     }
 
     pub fn load_search(self: &Rc<Self>, query: String) {
+        let offer = self.online().is_some_and(|c| c.medu()) && !query.trim().is_empty();
+        *self.search_radio.borrow_mut() = if offer { vec![crate::radios::from_search(&query)] } else { Vec::new() };
+        self.refresh_radios();
         if query.trim().is_empty() {
             self.cards.search.set_vec(Vec::new());
             self.set_list(L_SEARCH, Vec::new(), false);
@@ -1639,6 +1894,8 @@ impl App {
             if app.route() != Route::Search(query.clone()) {
                 return;
             }
+            let found: Vec<(String, String)> = artists.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
+            app.offer_search_radios(&query, found);
             let mut items = artists;
             items.extend(albums);
             app.set_cards(&app.cards.search, &items);
@@ -1649,6 +1906,12 @@ impl App {
             let Some(Ok(picks)) = vibe.await else { return };
             if app.route() != Route::Search(query.clone()) {
                 return;
+            }
+            if let Some(first) = picks.tracks.first() {
+                if let Some(s) = app.search_radio.borrow_mut().first_mut().filter(|s| s.image_id.is_empty()) {
+                    s.image_id = first.image_id.clone();
+                }
+                app.refresh_radios();
             }
             let plain = app.search_tracks.borrow().clone();
             let sections = search_sections(&query, plain, picks.tracks);
@@ -1835,6 +2098,7 @@ impl App {
 
     /// Forget everything loaded from the server (after sign-in/out or leaving offline mode).
     pub fn reset_library(&self) {
+        self.taste_radios.borrow_mut().clear();
         self.playlist_items.borrow_mut().clear();
         self.album_items.borrow_mut().clear();
         self.album_played.borrow_mut().clear();

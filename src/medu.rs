@@ -55,6 +55,38 @@ impl From<PicksBody> for Picks {
     }
 }
 
+/// Something the listener is into, as the server words it (`GET /taste`).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct TastePill {
+    pub label: String,
+    /// "vibe" (search `query`, shaped by `steering`) or "artist" (`artist_id`).
+    pub kind: String,
+    pub query: String,
+    pub artist_id: String,
+    pub strength: f64,
+    /// Vibe steering to send back with the query; older servers sent `terms`.
+    pub steering: serde_json::Value,
+    pub terms: Vec<String>,
+}
+
+impl TastePill {
+    /// The words a pill is made of, for its tags.
+    pub fn words(&self) -> Vec<String> {
+        let mut words: Vec<String> = self.steering.as_array().map(|a| a.iter().filter_map(|t| t["term"].as_str().map(str::to_string)).collect()).unwrap_or_default();
+        if words.is_empty() {
+            words = self.terms.clone();
+        }
+        words
+    }
+}
+
+#[derive(Deserialize)]
+struct TasteBody {
+    #[serde(default)]
+    pills: Vec<TastePill>,
+}
+
 fn parse_picks(json: &str) -> Result<Picks> {
     Ok(serde_json::from_str::<PicksBody>(json)?.into())
 }
@@ -174,8 +206,57 @@ impl Client {
 
     /// Tracks matching a description such as "calm instrumental piano".
     pub async fn vibe(&self, query: &str, limit: usize) -> Result<Picks> {
-        let body = serde_json::json!({ "query": query, "limit": limit, "library_id": self.library });
+        self.vibe_steered(query, &serde_json::Value::Null, limit).await
+    }
+
+    /// A vibe search shaped by steering terms (`[{term, direction, weight}]`).
+    pub async fn vibe_steered(&self, query: &str, steering: &serde_json::Value, limit: usize) -> Result<Picks> {
+        let mut body = serde_json::json!({ "query": query, "limit": limit, "library_id": self.library });
+        if steering.as_array().is_some_and(|a| !a.is_empty()) {
+            body["steering"] = steering.clone();
+        }
         parse_picks(&self.backend(reqwest::Method::POST, "/search/vibe", &[], Some(body)).await?)
+    }
+
+    /// Every word vibe search knows well (genres, instruments, moods…), from the server.
+    pub async fn vibe_terms(&self) -> Result<Vec<String>> {
+        let text = self.backend(reqwest::Method::GET, "/search/vibe/options", &[], None).await?;
+        let v: serde_json::Value = serde_json::from_str(&text)?;
+        Ok(v["concepts"]["categories"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|c| c["terms"].as_array().into_iter().flatten())
+            .filter_map(|t| t.as_str().map(str::to_string))
+            .collect())
+    }
+
+    /// Send this device's radios (played or removed); returns them merged across devices.
+    pub async fn record_radios(&self, radios: &[crate::config::SavedStation]) -> Result<Vec<crate::config::SavedStation>> {
+        let radios: Vec<serde_json::Value> = radios
+            .iter()
+            .map(|r| {
+                let steering = if r.steering.is_array() { r.steering.clone() } else { serde_json::json!([]) };
+                serde_json::json!({
+                    "key": r.key, "title": r.title, "kind": r.kind, "query": r.query,
+                    "tags": r.tags.iter().take(10).collect::<Vec<_>>(), "steering": steering,
+                    "mine": r.mine, "image_id": r.image_id,
+                    "last_played": r.last_played, "removed": r.removed,
+                })
+            })
+            .collect();
+        let text = self.backend(reqwest::Method::POST, "/radios", &[], Some(serde_json::json!({ "radios": radios }))).await?;
+        #[derive(Deserialize)]
+        struct Body {
+            radios: Vec<crate::config::SavedStation>,
+        }
+        Ok(serde_json::from_str::<Body>(&text)?.radios)
+    }
+
+    /// What this listener is into, as pills that each open a radio.
+    pub async fn taste(&self) -> Result<Vec<TastePill>> {
+        let text = self.backend(reqwest::Method::GET, "/taste", &self.library_param(), None).await?;
+        Ok(serde_json::from_str::<TasteBody>(&text)?.pills)
     }
 
     /// Personal picks for the Home page.
