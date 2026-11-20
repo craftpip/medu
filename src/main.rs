@@ -661,6 +661,7 @@ fn wire_party(p: Party) {
     p.on_opened(|| with_app(|app| app.party_opened(None)));
     p.on_closed(|| with_app(|app| app.party_closed()));
     p.on_pick(|id| with_app(|app| app.party_pick(id.to_string())));
+    p.on_continue_here(|id| with_app(|app| app.party_continue_here(id.to_string())));
 }
 
 fn toggle_current_favorite(app: &Rc<App>) {

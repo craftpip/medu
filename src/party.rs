@@ -1118,6 +1118,25 @@ impl App {
         self.party_schedule();
     }
 
+    /// "Continue here" on an offline device: play what it played last on this computer.
+    pub fn party_continue_here(self: &Rc<Self>, id: String) {
+        self.party_hold.set(Some(Instant::now() + Duration::from_secs(5)));
+        self.party_closed();
+        let Some(c) = self.online() else { return };
+        let own = self.own_device_id();
+        let Some(d) = self.devices.borrow().iter().find(|d| d.id == id && !d.online && d.resume.is_some()).cloned() else { return };
+        self.set_target(None);
+        self.task(|app| async move {
+            let from = d.id.clone();
+            let r = app.bg(async move { c.transfer(&own, Some(&from)).await }).await;
+            match r {
+                Some(Ok(())) => app.toast(format!("Continuing where {} left off", d.name)),
+                Some(Err(e)) => app.toast(format!("Could not continue here: {}", crate::app::root_cause(&e))),
+                None => {}
+            }
+        });
+    }
+
     /// A row of the picker was clicked. `id` "" is this computer.
     pub fn party_pick(self: &Rc<Self>, id: String) {
         self.party_hold.set(Some(Instant::now() + Duration::from_secs(5)));
@@ -1167,19 +1186,8 @@ impl App {
         }
         let Some(d) = device else { return };
         if !d.online {
-            // An offline device can't play, but what it last played can continue here.
-            if d.resume.is_some() {
-                self.set_target(None);
-                self.task(|app| async move {
-                    let from = d.id.clone();
-                    let r = app.bg(async move { c.transfer(&own, Some(&from)).await }).await;
-                    match r {
-                        Some(Ok(())) => app.toast(format!("Continuing where {} left off", d.name)),
-                        Some(Err(e)) => app.toast(format!("Could not continue here: {}", crate::app::root_cause(&e))),
-                        None => {}
-                    }
-                });
-            }
+            // Never pull the music here from a click meant for that device: say why it can't play.
+            self.toast(format!("{} is offline. Open MĒDU on it to play there", d.name));
             return;
         }
         if !d.controllable {

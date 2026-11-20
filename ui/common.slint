@@ -422,6 +422,8 @@ export global Party {
     // The picker sends a track ("Play on…") instead of moving the music.
     in property <bool> sending;
     callback pick(string);
+    // An offline device's "Continue here": play what it played last on this computer.
+    callback continue-here(string);
     callback opened();
     callback closed();
 }
