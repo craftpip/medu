@@ -99,6 +99,13 @@ pub struct Config {
     pub position: f64,
     /// Original/reversed playlist order, saved per playlist. Unset means descending (reversed).
     pub playlist_sort_desc: HashMap<String, bool>,
+    /// The Playlists page's order: "name" (A–Z), "played" (recently played) or "added" (recently added).
+    pub playlists_sort: String,
+    /// Direction of `playlists_sort`: false = ↑ (A–Z, oldest first), true = ↓.
+    pub playlists_sort_desc: bool,
+    /// The Albums page's order and direction, as `playlists_sort`.
+    pub albums_sort: String,
+    pub albums_sort_desc: bool,
     pub dashboard_sections: Vec<DashboardSectionConfig>,
     /// Server/user scope -> playlist id -> activity. No authentication data is stored here.
     pub playlist_activity: HashMap<String, HashMap<String, PlaylistActivity>>,
@@ -133,6 +140,10 @@ library: None,
             queue_index: 0,
             position: 0.0,
             playlist_sort_desc: HashMap::new(),
+            playlists_sort: "name".into(),
+            playlists_sort_desc: false,
+            albums_sort: "name".into(),
+            albums_sort_desc: false,
             dashboard_sections: default_dashboard(),
             playlist_activity: HashMap::new(),
             device_name: String::new(),

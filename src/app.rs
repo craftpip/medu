@@ -115,7 +115,12 @@ pub struct App {
     pub list_models: Vec<Rc<VecModel<TrackRow>>>,
     pub cards: CardModels,
     playlist_items: RefCell<Vec<Item>>,
+    /// The Albums page in the server's A–Z order, and when each album was last played (ms).
+    album_items: RefCell<Vec<Item>>,
+    album_played: RefCell<HashMap<String, u64>>,
     pub images: RefCell<HashMap<String, Image>>,
+    /// The cover the mini player's colours were last taken from.
+    pub art_colors_for: RefCell<String>,
     image_order: RefCell<VecDeque<String>>,
     image_pending: RefCell<HashSet<String>>,
     /// Covers the server could not provide; not asked for again this session.
@@ -167,6 +172,8 @@ pub struct App {
     /// The active device's queue while following it, and what it was fetched for.
     pub remote_queue: RefCell<(Vec<Track>, Option<usize>)>,
     pub remote_queue_key: RefCell<String>,
+    /// Refetches of a stale followed queue in a row (capped).
+    pub remote_queue_retries: Cell<u32>,
     pub remote_queue_indexes: RefCell<Vec<usize>>,
     /// Track id → the item whose cover shows it, looked up for tracks playing elsewhere
     /// (the device list names the album's cover even when the track has its own).
@@ -246,6 +253,155 @@ mod dashboard_tests {
         assert_eq!(server_time(Some("2026-01-01T01:00:00+01:00")), server_time(Some("2026-01-01T00:00:00Z")));
         assert_eq!(server_time(Some("invalid")), 0);
         assert_eq!(server_time(None), 0);
+    }
+}
+
+/// The sort options of the Playlists and Albums pages, in menu order. The third value is the
+/// direction an option starts in when switched to: the recent ones newest first, A–Z from A.
+const LIBRARY_SORT: [(&str, &str, bool); 3] = [
+    ("played", "Recently played", true),
+    ("added", "Recently added", true),
+    ("name", "A–Z", false),
+];
+
+/// Order a library page. `items` arrive in the server's A–Z (SortName) order, which is the A–Z
+/// sort and every tie-break; `date` gives an item's played or added time (0 = none), and items
+/// without one go last in either direction.
+fn order_library(items: &[Item], sort: &str, descending: bool, date: impl Fn(&Item) -> u64) -> Vec<Item> {
+    let mut ranked: Vec<(usize, u64, &Item)> = items.iter().enumerate().map(|(i, item)| (i, date(item), item)).collect();
+    if sort == "played" || sort == "added" {
+        ranked.sort_by(|a, b| {
+            (a.1 == 0).cmp(&(b.1 == 0))
+                .then_with(|| if descending { b.1.cmp(&a.1) } else { a.1.cmp(&b.1) })
+                .then_with(|| a.0.cmp(&b.0))
+        });
+    } else if descending {
+        ranked.reverse();
+    }
+    ranked.into_iter().map(|(_, _, item)| item.clone()).collect()
+}
+
+/// The Playlists page: played merges the server's date with this and the user's other devices.
+fn order_playlists(items: &[Item], activity: &HashMap<String, config::PlaylistActivity>, sort: &str, descending: bool) -> Vec<Item> {
+    order_library(items, sort, descending, |item| match sort {
+        "played" => activity.get(&item.id).map(|e| e.last_played).unwrap_or(0)
+            .max(server_time(item.user_data.as_ref().and_then(|d| d.last_played_date.as_deref()))),
+        "added" => server_time(item.date_created.as_deref()),
+        _ => 0,
+    })
+}
+
+/// The Albums page: an album was last played when any of its tracks was (`played`: id -> ms).
+fn order_albums(items: &[Item], played: &HashMap<String, u64>, sort: &str, descending: bool) -> Vec<Item> {
+    order_library(items, sort, descending, |item| match sort {
+        "played" => played.get(&item.id).copied().unwrap_or(0),
+        "added" => server_time(item.date_created.as_deref()),
+        _ => 0,
+    })
+}
+
+#[cfg(test)]
+mod playlists_order_tests {
+    use super::*;
+
+    #[test]
+    fn playlists_page_sorts_by_name_played_and_added() {
+        let items: Vec<Item> = serde_json::from_str(r#"[
+            {"Id":"a", "DateCreated":"2026-01-03T00:00:00Z"},
+            {"Id":"b", "DateCreated":"2026-01-01T00:00:00Z", "UserData":{"LastPlayedDate":"2026-02-01T00:00:00Z"}},
+            {"Id":"c", "DateCreated":"2026-01-02T00:00:00Z"},
+            {"Id":"d"}
+        ]"#).unwrap();
+        let mut activity = HashMap::new();
+        activity.insert("c".into(), config::PlaylistActivity { last_played: server_time(Some("2026-03-01T00:00:00Z")), ..Default::default() });
+        let ids = |sort: &str, desc: bool| order_playlists(&items, &activity, sort, desc).iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids("name", false), ["a", "b", "c", "d"]);
+        assert_eq!(ids("name", true), ["d", "c", "b", "a"]);
+        // Never played: last either way, in A–Z order.
+        assert_eq!(ids("played", true), ["c", "b", "a", "d"]);
+        assert_eq!(ids("played", false), ["b", "c", "a", "d"]);
+        assert_eq!(ids("added", true), ["a", "c", "b", "d"]);
+        assert_eq!(ids("added", false), ["b", "c", "a", "d"]);
+    }
+
+    #[test]
+    fn albums_page_sorts_by_last_played_track_and_date_added() {
+        let items: Vec<Item> = serde_json::from_str(r#"[
+            {"Id":"a", "DateCreated":"2026-01-03T00:00:00Z"},
+            {"Id":"b", "DateCreated":"2026-01-01T00:00:00Z"},
+            {"Id":"c"}
+        ]"#).unwrap();
+        let played = HashMap::from([("b".to_string(), 5), ("c".to_string(), 9)]);
+        let ids = |sort: &str, desc: bool| order_albums(&items, &played, sort, desc).iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids("played", true), ["c", "b", "a"]);
+        assert_eq!(ids("played", false), ["b", "c", "a"]);
+        assert_eq!(ids("added", true), ["a", "b", "c"]);
+        assert_eq!(ids("name", true), ["c", "b", "a"]);
+    }
+}
+
+/// The search page's track sections: the name matches and the vibe matches ("Sounds like …").
+/// A description (3+ words) or a search with no name matches puts the vibe first; otherwise the
+/// name matches lead. Vibe matches already listed by name are not repeated.
+fn search_sections(query: &str, plain: Vec<Track>, vibe: Vec<Track>) -> Vec<(String, Vec<Track>)> {
+    let vibe: Vec<Track> = vibe.into_iter().filter(|v| !plain.iter().any(|p| p.id == v.id)).collect();
+    if vibe.is_empty() {
+        return vec![(String::new(), plain)];
+    }
+    let sounds_like = (format!("Sounds like “{}”", query.trim()), vibe);
+    if plain.is_empty() {
+        return vec![sounds_like];
+    }
+    let tracks = ("Tracks".to_string(), plain);
+    if crate::medu::looks_like_vibe(query) { vec![sounds_like, tracks] } else { vec![tracks, sounds_like] }
+}
+
+#[cfg(test)]
+mod search_sections_tests {
+    use super::*;
+
+    fn t(id: &str) -> Track {
+        Track { id: id.into(), ..Default::default() }
+    }
+
+    fn shape(sections: &[(String, Vec<Track>)]) -> Vec<(String, Vec<String>)> {
+        sections.iter().map(|(title, tracks)| (title.clone(), tracks.iter().map(|t| t.id.clone()).collect())).collect()
+    }
+
+    #[test]
+    fn short_searches_lead_with_name_matches_and_still_get_vibe() {
+        let s = search_sections("daft punk", vec![t("a"), t("b")], vec![t("b"), t("c")]);
+        assert_eq!(shape(&s), vec![
+            ("Tracks".to_string(), vec!["a".to_string(), "b".to_string()]),
+            ("Sounds like “daft punk”".to_string(), vec!["c".to_string()]),
+        ]);
+    }
+
+    #[test]
+    fn descriptions_and_misses_lead_with_vibe() {
+        let s = search_sections("calm instrumental piano", vec![t("a")], vec![t("c")]);
+        assert_eq!(s[0].0, "Sounds like “calm instrumental piano”");
+        assert_eq!(s[1].0, "Tracks");
+        let s = search_sections("rainy", vec![], vec![t("c")]);
+        assert_eq!(shape(&s), vec![("Sounds like “rainy”".to_string(), vec!["c".to_string()])]);
+    }
+
+    #[test]
+    fn no_vibe_matches_leaves_the_plain_list() {
+        let s = search_sections("daft punk", vec![t("a")], vec![t("a")]);
+        assert_eq!(shape(&s), vec![(String::new(), vec!["a".to_string()])]);
+    }
+}
+
+/// A library page's sort after picking option `index`: the chosen one flips direction, another
+/// starts in its own direction.
+fn pick_library_sort(sort: &mut String, descending: &mut bool, index: i32) {
+    let Some((id, _, first_desc)) = LIBRARY_SORT.get(index as usize) else { return };
+    if sort == id {
+        *descending = !*descending;
+    } else {
+        *sort = (*id).into();
+        *descending = *first_desc;
     }
 }
 
@@ -365,6 +521,7 @@ impl App {
         Rc::new(App {
             ui,
             mini,
+            art_colors_for: RefCell::new(String::new()),
             tray: RefCell::new(None),
             rt,
             cfg: RefCell::new(cfg),
@@ -375,6 +532,8 @@ impl App {
             list_models,
             cards,
             playlist_items: RefCell::new(Vec::new()),
+            album_items: RefCell::new(Vec::new()),
+            album_played: RefCell::new(HashMap::new()),
             images: RefCell::new(HashMap::new()),
             image_order: RefCell::new(VecDeque::new()),
             image_pending: RefCell::new(HashSet::new()),
@@ -413,6 +572,7 @@ impl App {
             party_socket_up: Default::default(),
             remote_queue: RefCell::new((Vec::new(), None)),
             remote_queue_key: RefCell::new(String::new()),
+            remote_queue_retries: Cell::new(0),
             remote_queue_indexes: RefCell::new(Vec::new()),
             remote_art: RefCell::new(HashMap::new()),
             remote_artist: RefCell::new(HashMap::new()),
@@ -845,6 +1005,7 @@ impl App {
                 p.set_art(img.clone());
                 p.set_has_art(true);
             });
+            self.set_art_colors(id, Some(&img));
             self.publish_metadata();
         }
     }
@@ -921,10 +1082,18 @@ impl App {
         }
         match route {
             Route::Page(0) => self.load_home(),
-            Route::Page(1) => self.load_albums(),
+            Route::Page(1) => {
+                self.show_albums_sort();
+                self.refresh_albums();
+                self.load_albums();
+            }
             Route::Page(2) => self.load_artists(),
             Route::Page(3) => self.load_tracks(),
-            Route::Page(4) => self.load_playlists(),
+            Route::Page(4) => {
+                self.show_playlists_sort();
+                self.refresh_playlist_shelves();
+                self.load_playlists();
+            }
             Route::Page(5) => self.load_favorites(),
             Route::Page(6) => self.load_history(),
             Route::Page(7) => self.refresh_downloads(),
@@ -1110,15 +1279,33 @@ impl App {
 
     pub fn load_albums(self: &Rc<Self>) {
         let Some(c) = self.online() else { return };
+        // Play dates change as music plays, so they are fetched on every visit.
+        self.load_album_played();
         if !self.loaded.borrow_mut().insert(1) {
             return;
         }
         self.task(|app| async move {
             match app.fetch(async move { c.albums().await }).await {
-                Some(items) => app.set_cards(&app.cards.albums, &items),
+                Some(items) => {
+                    *app.album_items.borrow_mut() = items;
+                    app.refresh_albums();
+                }
                 None => {
                     app.loaded.borrow_mut().remove(&1);
                 }
+            }
+        });
+    }
+
+    /// When each album was last played, for the Albums page's Recently played sort.
+    fn load_album_played(self: &Rc<Self>) {
+        let Some(c) = self.online() else { return };
+        self.task(|app| async move {
+            let Some(Ok(played)) = app.bg(async move { c.album_last_played().await }).await else { return };
+            let played: HashMap<String, u64> = played.into_iter().map(|(id, date)| (id, server_time(Some(&date)))).collect();
+            if *app.album_played.borrow() != played {
+                *app.album_played.borrow_mut() = played;
+                app.refresh_albums();
             }
         });
     }
@@ -1193,7 +1380,6 @@ impl App {
                         }
                     }
                 }
-                app.set_cards(&app.cards.playlists, &items);
                 let names: Vec<NamedId> = items
                     .iter()
                     .map(|i| NamedId { id: i.id.as_str().into(), name: i.name.as_str().into() })
@@ -1289,6 +1475,87 @@ impl App {
         let (played, updated) = playlist_shelf_items(&items, activity);
         self.set_cards(&self.cards.home_played_playlists, &played);
         self.set_cards(&self.cards.home_updated_playlists, &updated);
+        let page = order_playlists(&items, activity, &cfg.playlists_sort, cfg.playlists_sort_desc);
+        self.set_cards(&self.cards.playlists, &page);
+    }
+
+    /// The Playlists page's Sort menu, showing the saved choice.
+    fn show_playlists_sort(&self) {
+        let (sort, descending) = {
+            let cfg = self.cfg.borrow();
+            (cfg.playlists_sort.clone(), cfg.playlists_sort_desc)
+        };
+        self.show_library_sort(&sort, descending);
+    }
+
+    /// Fill the Sort menu with the library pages' options and the page's choice.
+    fn show_library_sort(&self, sort: &str, descending: bool) {
+        let options: Vec<crate::SortOption> = LIBRARY_SORT.iter()
+            .map(|(_, label, _)| crate::SortOption { label: (*label).into(), directional: true })
+            .collect();
+        let s = self.ui.global::<crate::Sort>();
+        s.set_options(slint::ModelRc::from(std::rc::Rc::new(slint::VecModel::from(options))));
+        s.set_selected(LIBRARY_SORT.iter().position(|(id, _, _)| *id == sort).unwrap_or(2) as i32);
+        s.set_descending(descending);
+    }
+
+    /// Picking the chosen option flips its direction; another option starts in its own direction.
+    fn pick_playlists_sort(&self, index: i32) {
+        {
+            let mut cfg = self.cfg.borrow_mut();
+            let cfg = &mut *cfg;
+            pick_library_sort(&mut cfg.playlists_sort, &mut cfg.playlists_sort_desc, index);
+        }
+        self.show_playlists_sort();
+        self.refresh_playlist_shelves();
+        self.save();
+    }
+
+    /// Open the Playlists (4) or Albums (1) page sorted by `sort` ("played" / "added"), newest
+    /// first: where Home's shelves lead. The choice is saved like one made in the Sort menu.
+    pub fn go_sorted(self: &Rc<Self>, page: i32, sort: &str) {
+        if LIBRARY_SORT.iter().any(|(id, _, _)| *id == sort) && (page == 4 || page == 1) {
+            {
+                let mut cfg = self.cfg.borrow_mut();
+                let cfg = &mut *cfg;
+                let (field, descending) = if page == 4 {
+                    (&mut cfg.playlists_sort, &mut cfg.playlists_sort_desc)
+                } else {
+                    (&mut cfg.albums_sort, &mut cfg.albums_sort_desc)
+                };
+                *field = sort.into();
+                *descending = true;
+            }
+            self.save();
+        }
+        self.navigate(Route::Page(page));
+    }
+
+    /// The Albums page's Sort menu, showing the saved choice.
+    fn show_albums_sort(&self) {
+        let (sort, descending) = {
+            let cfg = self.cfg.borrow();
+            (cfg.albums_sort.clone(), cfg.albums_sort_desc)
+        };
+        self.show_library_sort(&sort, descending);
+    }
+
+    fn pick_albums_sort(&self, index: i32) {
+        {
+            let mut cfg = self.cfg.borrow_mut();
+            let cfg = &mut *cfg;
+            pick_library_sort(&mut cfg.albums_sort, &mut cfg.albums_sort_desc, index);
+        }
+        self.show_albums_sort();
+        self.refresh_albums();
+        self.save();
+    }
+
+    /// Show the Albums page in the saved order.
+    fn refresh_albums(&self) {
+        let cfg = self.cfg.borrow();
+        let page = order_albums(&self.album_items.borrow(), &self.album_played.borrow(), &cfg.albums_sort, cfg.albums_sort_desc);
+        self.set_cards(&self.cards.albums, &page);
     }
 
     pub fn sync_dashboard(&self) {
@@ -1361,8 +1628,8 @@ impl App {
             return;
         }
         let Some(c) = self.online() else { return };
-        // Descriptions ("calm instrumental piano") also go to the server's vibe search.
-        let vibe = (c.medu() && crate::medu::looks_like_vibe(&query)).then(|| {
+        // Every search also goes to the server's vibe search ("Sounds like …").
+        let vibe = c.medu().then(|| {
             let (c, q) = (c.clone(), query.trim().to_string());
             self.bg(async move { c.vibe(&q, 12).await })
         });
@@ -1380,12 +1647,14 @@ impl App {
             let Some(vibe) = vibe else { return };
             // Not ready (409/503) or failed: the section just stays hidden.
             let Some(Ok(picks)) = vibe.await else { return };
-            if picks.tracks.is_empty() || app.route() != Route::Search(query.clone()) {
+            if app.route() != Route::Search(query.clone()) {
                 return;
             }
             let plain = app.search_tracks.borrow().clone();
-            let plain_title = if plain.is_empty() { String::new() } else { "Tracks".to_string() };
-            app.set_list_sections(L_SEARCH, vec![(format!("Sounds like “{}”", query.trim()), picks.tracks), (plain_title, plain)]);
+            let sections = search_sections(&query, plain, picks.tracks);
+            if sections.len() > 1 || sections.first().is_some_and(|(title, _)| !title.is_empty()) {
+                app.set_list_sections(L_SEARCH, sections);
+            }
         });
     }
 
@@ -1394,12 +1663,35 @@ impl App {
         order_playlist_tracks(tracks, descending);
     }
 
+    /// A playlist sorts by one thing: when each song was added (↑ oldest first, ↓ newest first).
+    fn show_playlist_sort(&self, descending: bool) {
+        let s = self.ui.global::<crate::Sort>();
+        s.set_options(slint::ModelRc::from(std::rc::Rc::new(slint::VecModel::from(vec![crate::SortOption {
+            label: "Date added".into(),
+            directional: true,
+        }]))));
+        s.set_selected(0);
+        s.set_descending(descending);
+    }
+
+    /// A sort option was picked in the Sort menu of the page on screen.
+    pub fn sort_pick(&self, index: i32) {
+        match self.route() {
+            // The playlist's only option: picking it again flips the direction.
+            Route::Playlist(_) if index == 0 => self.toggle_playlist_order(),
+            Route::Page(4) => self.pick_playlists_sort(index),
+            Route::Page(1) => self.pick_albums_sort(index),
+            _ => {}
+        }
+    }
+
     pub fn toggle_playlist_order(&self) {
         let Route::Playlist(id) = self.route() else { return };
         let descending = !self.cfg.borrow().playlist_sort_desc.get(&id).copied().unwrap_or(true);
         self.cfg.borrow_mut().playlist_sort_desc.insert(id.clone(), descending);
         self.ui.global::<Lib>().set_playlist_sort_desc(descending);
         self.mini.global::<Lib>().set_playlist_sort_desc(descending);
+        self.show_playlist_sort(descending);
         let mut tracks = self.lists.borrow()[L_DETAIL as usize].clone();
         tracks.reverse();
         self.set_list(L_DETAIL, tracks, false);
@@ -1412,6 +1704,7 @@ impl App {
             let descending = self.cfg.borrow().playlist_sort_desc.get(&id).copied().unwrap_or(true);
             lib.set_playlist_sort_desc(descending);
             self.mini.global::<Lib>().set_playlist_sort_desc(descending);
+            self.show_playlist_sort(descending);
         }
         if lib.get_detail().id != id.as_str() {
             // Show what we already know immediately, then fill in the rest.
@@ -1543,6 +1836,8 @@ impl App {
     /// Forget everything loaded from the server (after sign-in/out or leaving offline mode).
     pub fn reset_library(&self) {
         self.playlist_items.borrow_mut().clear();
+        self.album_items.borrow_mut().clear();
+        self.album_played.borrow_mut().clear();
         self.loaded.borrow_mut().clear();
         for m in self.cards.all() {
             m.set_vec(Vec::new());

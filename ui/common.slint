@@ -83,6 +83,22 @@ export component ElasticScrollView inherits ElasticViewport {
     scroller := ScrollView { @children }
 }
 
+// One way to sort a page: `directional` options have ↑/↓ (picking the chosen one again flips it);
+// the others (a default order) have none.
+export struct SortOption {
+    label: string,
+    directional: bool,
+}
+
+// The sort of the page on screen. The app fills `options` for each page that sorts.
+export global Sort {
+    in property <[SortOption]> options;
+    in property <int> selected;
+    in property <bool> descending;
+    // An option was picked: the app flips the direction (same option) or switches to it.
+    callback pick(int);
+}
+
 export struct Card {
     id: string,
     // 0 = album, 1 = artist, 2 = playlist
@@ -177,6 +193,8 @@ export global Nav {
     in property <bool> loading;
     in-out property <string> query;
     callback go(int);
+    // Open the Playlists (4) or Albums (1) page sorted newest first by "played" or "added".
+    callback go-sorted(int, string);
     callback back();
     callback forward();
     callback open(Card);
@@ -247,6 +265,10 @@ export global Player {
     in property <string> artist-id;
     in property <image> art;
     in property <bool> has-art;
+    // Colours taken from the cover (see art_color.rs): background top and bottom, and a bright accent.
+    in property <color> art-bg: #403a36;
+    in property <color> art-deep: #171514;
+    in property <color> art-accent: #f5bd41;
     in property <bool> playing;
     in property <bool> buffering;
     in property <float> position;
@@ -353,7 +375,7 @@ export global Player {
     callback clear-queue();
     callback sleep(int);
     callback show-mini();
-    // Swap between the full window and the mini player.
+    // Open or close the mini player window (the main window is untouched).
     callback switch-mini();
     callback switch-full();
 }
@@ -430,7 +452,7 @@ export global Party {
 
 // State of the app's context menu (see menu.slint).
 export global Ctx {
-    // 0 = closed, 1 = track, 2 = album / artist / playlist, 3 = queue, 4 = account, 5 = devices
+    // 0 = closed, 1 = track, 2 = album / artist / playlist, 3 = queue, 4 = account, 5 = devices, 6 = sort
     in-out property <int> kind;
     // 0 = main entries, 1 = playlist picker, 2 = sleep timer
     in-out property <int> page;
@@ -454,7 +476,10 @@ export global Ctx {
         self.card = card;
         self.show(2, x, y);
     }
+    // Bumped on every show(): the menu re-anchors itself for each opening.
+    out property <int> serial;
     public function show(kind: int, x: length, y: length) {
+        self.serial += 1;
         self.page = 0;
         self.filter = "";
         self.x = x;
@@ -517,6 +542,8 @@ export global Icons {
     out property <image> plus: @image-url("icons/plus.svg");
     out property <image> sort-asc: @image-url("icons/arrow-up.svg");
     out property <image> sort-desc: @image-url("icons/arrow-down.svg");
+    out property <image> sort: @image-url("icons/arrow-up-down.svg");
+    out property <image> chevron-down: @image-url("icons/chevron-down.svg");
     out property <image> radio: @image-url("icons/radio.svg");
     out property <image> trash: @image-url("icons/trash-2.svg");
     out property <image> check: @image-url("icons/check.svg");
@@ -668,6 +695,10 @@ export component Bar inherits Rectangle {
     in property <bool> accent-always;
     in property <length> thickness: 4px;
     in property <bool> knob: true;
+    in property <color> track-color: Theme.track;
+    in property <color> fill-color: Theme.text;
+    in property <color> hot-color: Theme.accent;
+    in property <color> knob-color: Theme.text;
     out property <bool> dragging: ta.pressed;
     property <float> drag-value;
     property <float> shown: dragging ? drag-value : value;
@@ -679,12 +710,12 @@ export component Bar inherits Rectangle {
         y: (parent.height - self.height) / 2;
         height: root.thickness;
         border-radius: root.thickness / 2;
-        background: Theme.track;
+        background: root.track-color;
         clip: true;
         Rectangle {
             x: 0;
             width: parent.width * root.frac;
-            background: ta.has-hover || root.dragging || root.accent-always ? Theme.accent : Theme.text;
+            background: ta.has-hover || root.dragging || root.accent-always ? root.hot-color : root.fill-color;
         }
     }
 
@@ -699,7 +730,7 @@ export component Bar inherits Rectangle {
         border-radius: 6px;
         x: clamp(root.width * root.frac - 6px, 0px, root.width - 12px);
         y: (parent.height - self.height) / 2;
-        background: Theme.text;
+        background: root.knob-color;
     }
 
     ta := TouchArea {
@@ -779,4 +810,97 @@ export component FadeIn inherits Rectangle {
         easing: ease-out;
     }
     @children
+}
+
+// The app's dropdown selector (in place of std-widgets' ComboBox): a raised field, and a menu in the
+// same raised colour with no outline, right under it, like every other menu in the app.
+export component Select inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index;
+    in property <bool> enabled: true;
+    callback selected(string);
+    height: 32px;
+    border-radius: 8px;
+    background: !root.enabled ? Theme.raised.transparentize(50%) : field.pressed ? Theme.press : field.has-hover ? Theme.hover : Theme.raised;
+    field := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            menu.show();
+        }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 6px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.model[root.current-index];
+            color: root.enabled ? Theme.text : Theme.text-faint;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: Icons.chevron-down;
+                colorize: Theme.text-dim;
+                width: 14px;
+                height: 14px;
+            }
+        }
+    }
+    menu := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: root.width;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.raised;
+            border-radius: 10px;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.menu-shadow;
+        }
+        VerticalLayout {
+            padding: 5px;
+            for item[i] in root.model: Rectangle {
+                height: 30px;
+                border-radius: 6px;
+                background: row.has-hover ? Theme.hover : transparent;
+                row := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.current-index = i;
+                        menu.close();
+                        root.selected(item);
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 6px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: item;
+                        color: i == root.current-index ? Theme.accent-ink : Theme.text;
+                        font-size: 12px;
+                        font-weight: i == root.current-index ? 700 : 500;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if i == root.current-index: VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: Icons.check;
+                            colorize: Theme.accent-ink;
+                            width: 13px;
+                            height: 13px;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -73,6 +73,33 @@ impl Promoter {
     }
 }
 
+/// Raise the calling thread from a helper thread (the caller never waits on D-Bus).
+///
+/// `realtime` threads must sleep at least every few milliseconds: the kernel kills a
+/// real-time thread that runs 200 ms without blocking (RLIMIT_RTTIME). Threads that can
+/// burn CPU in bursts (decoding ahead, downloads) take the top normal priority instead.
+pub fn promote_current(name: &'static str, realtime: bool) {
+    if std::env::var_os("CADENZA_AUDIO_NO_RT").is_some() {
+        return;
+    }
+    // SAFETY: gettid has no preconditions.
+    let tid = unsafe { libc::gettid() } as u64;
+    let _ = std::thread::Builder::new().name("audio-rt".into()).spawn(move || {
+        let result = if realtime { promote(tid, WANTED_PRIORITY) } else { high_priority(tid) };
+        if let Err(error) = result {
+            eprintln!("audio: could not raise {name} priority: {error}");
+        }
+    });
+}
+
+fn high_priority(tid: u64) -> Result<(), String> {
+    let bus = zbus::blocking::Connection::system().map_err(|e| e.to_string())?;
+    let min = rtkit_property(&bus, "MinNiceLevel").unwrap_or(FALLBACK_NICE as i64) as i32;
+    bus.call_method(Some(RTKIT), RTKIT_PATH, Some(RTKIT), "MakeThreadHighPriorityWithPID", &(std::process::id() as u64, tid, FALLBACK_NICE.max(min)))
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
 /// The sound server's deadline is the tightest, so its thread outranks ours.
 const SERVER_PRIORITY: i32 = 15;
 

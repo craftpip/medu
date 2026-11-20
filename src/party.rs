@@ -44,6 +44,8 @@ pub struct Device {
     /// The account's last playback, when it belongs to this device (server `last_state`).
     pub last_state: Option<NowPlaying>,
     pub last_updated: f64,
+    /// How many tracks its queue has (`now_playing.queue_length`): a new queue changes it.
+    pub queue_length: usize,
 }
 
 impl Device {
@@ -115,6 +117,7 @@ pub fn parse_devices(json: &str) -> Result<Vec<Device>> {
                 },
                 last_state: None,
                 last_updated: 0.0,
+                queue_length: d["now_playing"]["queue_length"].as_u64().unwrap_or(0) as usize,
             })
         })
         .collect::<Vec<_>>();
@@ -694,6 +697,7 @@ impl App {
         let img = image_id.as_ref().and_then(|id| self.images.borrow().get(id).cloned());
         let artist_id = self.remote_artist_id().unwrap_or_default();
         let favorite = self.shown_track().map(|t| t.favorite).unwrap_or(false);
+        self.set_art_colors(image_id.as_deref().unwrap_or(""), img.as_ref());
         if let Some(id) = image_id.filter(|id| !id.is_empty()) {
             if img.is_none() {
                 with_app(|app| app.need_image(id));
@@ -748,17 +752,43 @@ impl App {
 
     /// Fetch the active device's queue when its track (or queue) changed.
     fn remote_queue_refresh(self: &Rc<Self>, d: &Device) {
-        let key = format!("{}|{}", d.id, d.now.as_ref().map(|n| n.track.id.as_str()).unwrap_or(""));
+        // A new queue (a radio, an album) changes its length even when the track stays the same.
+        let playing = d.now.as_ref().map(|n| n.track.id.clone()).unwrap_or_default();
+        let key = format!("{}|{}|{}", d.id, playing, d.queue_length);
         if *self.remote_queue_key.borrow() == key {
             return;
         }
         *self.remote_queue_key.borrow_mut() = key.clone();
         let Some(c) = self.online() else { return };
         let id = d.id.clone();
+        let device = d.clone();
         self.task(|app| async move {
             let r = app.bg(async move { c.device_queue_full(&id).await }).await;
             if *app.remote_queue_key.borrow() != key {
                 return;
+            }
+            // The server records a queue from the device's reports: right after a new one starts, it
+            // can still hold the old one. A queue whose current entry isn't the playing track is stale.
+            let stale = matches!(&r, Some(Ok((tracks, index, _))) if !playing.is_empty()
+                && index.and_then(|i| tracks.get(i)).map(|t| t.id != playing).unwrap_or(true));
+            if stale {
+                app.remote_queue_key.borrow_mut().clear();
+                let tries = app.remote_queue_retries.get();
+                if tries < 8 {
+                    app.remote_queue_retries.set(tries + 1);
+                    let d = device.clone();
+                    app.task(|app| async move {
+                        app.bg(async { tokio::time::sleep(Duration::from_millis(700)).await }).await;
+                        if app.remote_target().is_some_and(|t| t.id == d.id) {
+                            let now = app.devices.borrow().iter().find(|x| x.id == d.id).cloned();
+                            if let Some(now) = now {
+                                app.remote_queue_refresh(&now);
+                            }
+                        }
+                    });
+                }
+            } else {
+                app.remote_queue_retries.set(0);
             }
             *app.remote_queue.borrow_mut() = match r {
                 Some(Ok((tracks, index, indexes))) if !tracks.is_empty() => {

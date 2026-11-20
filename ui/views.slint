@@ -124,7 +124,8 @@ export component TrackRowView inherits Rectangle {
     in property <bool> fade-art: true;
     property <bool> hovered: root.hover-enabled && (ta.has-hover || more.has-hover || lead.has-hover);
     property <length> row-height: show-art ? 56px : 43px;
-    property <length> head: item.header != "" ? 34px : 0px;
+    // A section heading above the row; one that follows other rows gets room above it.
+    property <length> head: item.header == "" ? 0px : index > 0 ? 58px : 36px;
     height: head + row-height;
     function want() {
         if (show-art && item.image-id != "" && !item.has-image) {
@@ -138,12 +139,12 @@ export component TrackRowView inherits Rectangle {
         want();
     }
     if item.header != "": Text {
-        x: 4px;
-        y: 0;
-        height: 34px;
+        x: 0px;
+        y: root.head - 36px;
+        height: 36px;
         text: item.header;
-        color: Theme.text-dim;
-        font-size: 12px;
+        color: Theme.text;
+        font-size: 15px;
         font-weight: 700;
         vertical-alignment: center;
     }
@@ -467,11 +468,17 @@ export component Shelf inherits VerticalLayout {
     in property <string> title;
     in property <[Card]> cards;
     in property <int> target: 1;
+    // Open the target page sorted by this, newest first ("played" / "added"); empty: as it is.
+    in property <string> sort;
     spacing: 8px;
     ShelfTitle {
         text: root.title;
         clicked => {
-            Nav.go(root.target);
+            if root.sort != "" {
+                Nav.go-sorted(root.target, root.sort);
+            } else {
+                Nav.go(root.target);
+            }
         }
     }
 
@@ -804,7 +811,8 @@ export component HomePage inherits Rectangle {
                 ShelfTitle {
                     text: Lib.suggestions-title;
                     clicked => {
-                        Nav.go(3);
+                        // For you comes from a MĒDU Server: its Radio page; plain Jellyfin: Tracks.
+                        Nav.go(Prefs.medu-server ? 15 : 3);
                     }
                 }
 
@@ -828,11 +836,12 @@ export component HomePage inherits Rectangle {
                     title: section.title;
                     cards: Lib.home-played-playlists;
                     target: 4;
+                    sort: "played";
                 }
                 if Lib.home-played-playlists.length == 0: VerticalLayout {
                     ShelfTitle {
                         text: section.title;
-                        clicked => { Nav.go(4); }
+                        clicked => { Nav.go-sorted(4, "played"); }
                     }
                     Empty {
                         height: 84px;
@@ -847,11 +856,12 @@ export component HomePage inherits Rectangle {
                     title: section.title;
                     cards: Lib.home-updated-playlists;
                     target: 4;
+                    sort: "added";
                 }
                 if Lib.home-updated-playlists.length == 0: VerticalLayout {
                     ShelfTitle {
                         text: section.title;
-                        clicked => { Nav.go(4); }
+                        clicked => { Nav.go-sorted(4, "added"); }
                     }
                     Empty {
                         height: 84px;
@@ -867,6 +877,7 @@ export component HomePage inherits Rectangle {
             if section.id == "recently-added" && Lib.home-latest.length > 0: Shelf {
                 title: "Recently Added";
                 cards: Lib.home-latest;
+                sort: "added";
             }
             if section.id == "random" && Lib.home-random.length > 0: Shelf {
                 title: "Try This Out";
@@ -944,7 +955,8 @@ export component RadioPage inherits VerticalLayout {
     HorizontalLayout {
         padding-left: 20px;
         padding-right: 20px;
-        padding-bottom: 10px;
+        padding-top: 6px;
+        padding-bottom: 0px;
         spacing: 12px;
         Text {
             horizontal-stretch: 1;

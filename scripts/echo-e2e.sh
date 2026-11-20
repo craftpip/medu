@@ -154,7 +154,7 @@ EXTRA=()
 [ "$WANT" = relay ] && EXTRA+=(CADENZA_ECHO_FORCE_RELAY=1)
 log "starting the test copy"
 env CADENZA_HOME="$WORK/home" CADENZA_SCRIPT="$SCRIPT" CADENZA_ECHO_CAPTURE_TARGET=$SINK "${EXTRA[@]}" \
-  dbus-run-session -- "$BIN" > "$WORK/desktop.txt" 2>&1 &
+  "$(dirname "$0")/isolated-run.sh" "$BIN" > "$WORK/desktop.txt" 2>&1 &
 APP_PID=$!
 
 # Wait for the sender's stream id, then for the receiver to join it.

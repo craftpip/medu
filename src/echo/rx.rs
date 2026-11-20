@@ -188,6 +188,9 @@ struct Net {
 
 impl Net {
     fn run(&mut self) {
+        // Sleeps at most 2 ms per turn (the socket timeout), so it's safe as real-time.
+        #[cfg(target_os = "linux")]
+        crate::audio::realtime::promote_current("echo-rx", true);
         let _ = self.socket.set_read_timeout(Some(Duration::from_millis(2)));
         let probe = self.cipher.seal(PROBE, self.settings.device_id.as_bytes(), 0);
         let mut last_probe = self.t0 - Duration::from_secs(1);
