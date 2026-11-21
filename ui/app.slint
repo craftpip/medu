@@ -812,7 +812,7 @@ component Toolbar inherits Rectangle {
         }
 
         // Sort: an icon-only button; its menu lists the page's options (Sort.options).
-        if (Nav.page == 11 || Nav.page == 4 || Nav.page == 1) && Sort.options.length > 0: VerticalLayout {
+        if (Nav.page == 11 || Nav.page == 4 || Nav.page == 1 || Nav.page == 3) && Sort.options.length > 0: VerticalLayout {
             alignment: center;
             // Round and raised like the toolbar's other buttons; its menu opens right under it.
             sort-button := Rectangle {
@@ -1464,6 +1464,7 @@ component SettingsPage inherits Rectangle {
         }
 
         sv := ElasticScrollView {
+            keep: 0;
             min-width: 0px;
             horizontal-stretch: 1;
             content-width: self.visible-width;
@@ -2143,14 +2144,12 @@ component MiniView inherits Rectangle {
                     drop-shadow-color: #000000a0;
                 }
 
-                cover := TouchArea {
+                // Only a picture: a click does nothing, and a drag moves the window like the rest of the backdrop.
+                Rectangle {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     width: parent.side;
                     height: parent.side;
-                    clicked => {
-                        Player.toggle();
-                    }
                     Art {
                         source: Player.art;
                         has-image: Player.has-art;
