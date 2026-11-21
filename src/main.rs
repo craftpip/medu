@@ -187,12 +187,11 @@ fn signed_in(app: &Rc<App>) {
     app.refresh_downloads();
     load_libraries(app);
     if app.offline() {
-        *app.history.borrow_mut() = vec![Route::Page(7)];
+        app.reset_history(Route::Page(7));
     } else {
-        *app.history.borrow_mut() = vec![Route::Page(0)];
+        app.reset_history(Route::Page(0));
         app.load_playlists();
     }
-    app.history_pos.set(0);
     app.show();
 }
 
@@ -1388,6 +1387,66 @@ fn run_script(app: &Rc<App>, script: String) {
                         q.current().map(|t| t.title.clone()),
                         q.loaded,
                         q.playing
+                    );
+                }
+                // radios: the keys of My radios and Home's Recent radios, as shown.
+                "radios" => {
+                    let lib = app.ui.global::<Lib>();
+                    let keys = |m: slint::ModelRc<Station>| m.iter().map(|s| s.title.to_string()).collect::<Vec<_>>();
+                    println!("RADIOS {arg} mine={:?} recent={:?}", keys(lib.get_my_radios()), keys(lib.get_recent_radios()));
+                }
+                // station-played:mine:N records My radios' Nth as just played, as playing it does,
+                // without playing it or telling the server (a test copy must not change the account).
+                "station-played" => {
+                    let lib = app.ui.global::<Lib>();
+                    let m = if let Some(i) = arg.strip_prefix("recent:") { (lib.get_recent_radios(), i) } else { (lib.get_my_radios(), arg.trim_start_matches("mine:")) };
+                    if let Some(key) = m.0.row_data(m.1.parse().unwrap_or(0)).map(|s| s.key.to_string()) {
+                        if let Some(st) = app.saved_radios().into_iter().find(|s| s.key == key) {
+                            app.remember_station(&st);
+                        }
+                    }
+                }
+                // tracks: the Tracks page's sort, count and first rows.
+                "tracks" => {
+                    let cfg = app.cfg.borrow();
+                    let lists = app.lists.borrow();
+                    let t = &lists[app::L_TRACKS as usize];
+                    println!(
+                        "TRACKS {arg} sort={}{} n={} y={} first={:?}",
+                        cfg.tracks_sort,
+                        if cfg.tracks_sort_desc { "↓" } else { "↑" },
+                        t.len(),
+                        app.ui.global::<Nav>().get_scroll_y(),
+                        t.iter().take(4).map(|x| x.id.clone()).collect::<Vec<_>>()
+                    );
+                }
+                "back" => app.go_back(),
+                "forward" => app.go_forward(),
+                // click:<x>,<y> left-clicks there (opens the card under it, say).
+                "click" => {
+                    let v: Vec<f32> = arg.split(',').filter_map(|x| x.parse().ok()).collect();
+                    if v.len() == 2 {
+                        use slint::platform::{PointerEventButton, WindowEvent};
+                        let position = slint::LogicalPosition::new(v[0], v[1]);
+                        let w = app.ui.window();
+                        w.dispatch_event(WindowEvent::PointerMoved { position });
+                        w.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+                        w.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+                    }
+                }
+                // The page on screen and the scroll it would keep when left.
+                "nav" => {
+                    let nav = app.ui.global::<Nav>();
+                    println!(
+                        "NAV {} route={:?} y={} y2={} row={} within={} shelf0={:?} tab={}",
+                        arg,
+                        app.route(),
+                        nav.get_scroll_y(),
+                        nav.get_scroll_y2(),
+                        nav.get_scroll_row(),
+                        nav.get_scroll_within(),
+                        nav.get_shelf_x().iter().take(4).collect::<Vec<_>>(),
+                        nav.get_fav_tab()
                     );
                 }
                 "quit" => app.quit(),

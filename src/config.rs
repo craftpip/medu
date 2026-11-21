@@ -135,6 +135,9 @@ pub struct Config {
     /// The Albums page's order and direction, as `playlists_sort`.
     pub albums_sort: String,
     pub albums_sort_desc: bool,
+    /// The Tracks page's order: "added", "plays", "released" or "name" (A–Z), and its direction.
+    pub tracks_sort: String,
+    pub tracks_sort_desc: bool,
     pub dashboard_sections: Vec<DashboardSectionConfig>,
     /// Server/user scope -> playlist id -> activity. No authentication data is stored here.
     pub playlist_activity: HashMap<String, HashMap<String, PlaylistActivity>>,
@@ -175,6 +178,8 @@ library: None,
             playlists_sort_desc: false,
             albums_sort: "name".into(),
             albums_sort_desc: false,
+            tracks_sort: "name".into(),
+            tracks_sort_desc: false,
             dashboard_sections: default_dashboard(),
             playlist_activity: HashMap::new(),
             radios: HashMap::new(),
