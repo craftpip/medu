@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")/.."
 cargo build --release
-install -Dm755 target/release/cadenza "$HOME/.local/bin/medu"
+install -Dm755 target/release/medu "$HOME/.local/bin/medu"
 install -Dm644 ui/icons/app.svg "$HOME/.local/share/icons/hicolor/scalable/apps/medu-waveform-outlined.svg"
 install -Dm644 ui/icons/app.svg "$HOME/.local/share/icons/hicolor/scalable/apps/cadenza.svg"
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then

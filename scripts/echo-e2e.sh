@@ -16,7 +16,7 @@
 # The receiver's media volume is 0 for the run and restored afterwards; the test copy's
 # device is removed from the server at the end. The user's own MĒDU and config are untouched.
 #
-# Env: CADENZA_BIN (default target/debug/cadenza), MEDU_CONFIG (default ~/.config/cadenza/config.json),
+# Env: CADENZA_BIN (default target/debug/medu), MEDU_CONFIG (default ~/.config/cadenza/config.json),
 #      ECHO_E2E_KEEP=1 keeps the scratch folder.
 set -uo pipefail
 
@@ -25,7 +25,7 @@ WANT=${2:-udp}
 QUALITY=${3:-${ECHO_E2E_QUALITY:-lossless}}
 case $QUALITY in lossless) Q=0 ;; high) Q=1 ;; standard) Q=2 ;; saver) Q=3 ;; *) echo "quality: lossless|high|standard|saver" >&2; exit 2 ;; esac
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-BIN=${CADENZA_BIN:-$ROOT/target/debug/cadenza}
+BIN=${CADENZA_BIN:-$ROOT/target/debug/medu}
 USER_CONFIG=${MEDU_CONFIG:-$HOME/.config/cadenza/config.json}
 SINK=medu_echo_test
 TONE_SECS=10
