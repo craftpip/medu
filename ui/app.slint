@@ -2313,8 +2313,9 @@ component MiniView inherits Rectangle {
                         }
                     }
                     Image {
-                        // The play triangle's weight sits left of its box.
-                        x: (parent.width - self.width) / 2 + (Player.playing ? 0px : 2px);
+                        // Centred as drawn: Lucide's play triangle already sits right of its box's
+                        // centre to balance its weight, so no extra nudge.
+                        x: (parent.width - self.width) / 2;
                         source: Player.playing ? Icons.pause : Icons.play;
                         colorize: root.deep;
                         width: 24px;
