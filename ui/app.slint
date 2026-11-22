@@ -221,11 +221,65 @@ component NavLabel inherits Text {
     vertical-alignment: bottom;
 }
 
+// Speaker · volume · devices · Echo, all the same small size on one line: under the
+// sidebar's playback controls, or on its own when they are hidden.
+component SidebarVolume {
+    height: 24px;
+    VolumeWheel {
+        height: 24px;
+        HorizontalLayout {
+        spacing: 6px;
+        TouchArea {
+            width: 16px;
+            mouse-cursor: pointer;
+            clicked => {
+                Player.toggle-mute();
+            }
+            Ico {
+                source: Player.volume <= 0 ? Icons.mute : Icons.volume;
+                tint: parent.has-hover ? Theme.text : Theme.text-dim;
+                size: 13px;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Bar {
+                height: 14px;
+                value: Player.volume;
+                maximum: 1;
+                moved(v) => {
+                    Player.set-volume(v);
+                }
+            }
+        }
+
+        if Party.available: DevicesButton {
+            size: 13px;
+            width: 24px;
+            height: 24px;
+        }
+        if Echo.available && Echo.can-send: EchoButton {
+            size: 13px;
+            width: 24px;
+            height: 24px;
+        }
+        }
+    }
+}
+
 component Sidebar inherits Rectangle {
     width: 196px;
     background: Theme.sidebar;
     property <bool> controls: Prefs.sidebar-controls && self.height >= 500px;
-    property <length> art-size: min(196px, self.height - 318px - (Lib.jobs.length > 0 || Nav.page == 13 ? 64px : 0px) - (controls ? 100px : 0px) - 54px - (Player.has-track ? 44px : 0px));
+    // Adaptive: the artwork rolls down out of sight while the mini player (which shows it) is open.
+    property <bool> art-shown: Prefs.sidebar-art == 0 || (Prefs.sidebar-art == 1 && !Player.mini-open);
+    property <float> art-roll: art-shown ? 1 : 0;
+    animate art-roll {
+        duration: 380ms;
+        easing: ease-in-out;
+    }
+    property <length> art-size: min(196px, self.height - 318px - (Lib.jobs.length > 0 || Nav.page == 13 ? 64px : 0px) - (controls ? 100px : 34px) - 54px - (Player.has-track ? 44px : 0px));
     Rectangle {
         x: parent.width - 1px;
         width: 1px;
@@ -376,14 +430,17 @@ component Sidebar inherits Rectangle {
         }
 
         // now playing artwork; tapping it plays or pauses. It shrinks, then hides, in short windows.
-        if root.art-size >= 72px: Rectangle {
+        // Rolling away (Adaptive, mini player open), it slides down behind its shrinking frame.
+        if root.art-size >= 72px && root.art-roll > 0: Rectangle {
             vertical-stretch: 0;
-            height: root.art-size;
+            height: root.art-size * root.art-roll;
+            clip: root.art-roll < 1;
             cover := TouchArea {
                 x: (parent.width - self.width) / 2;
-                y: 10px;
-                width: parent.height - 20px;
-                height: parent.height - 20px;
+                y: 10px + root.art-size * (1 - root.art-roll);
+                width: root.art-size - 20px;
+                height: root.art-size - 20px;
+                opacity: 0.25 + 0.75 * root.art-roll;
                 mouse-cursor: Player.has-track && Prefs.cover-tap ? pointer : default;
                 clicked => {
                     if (Prefs.cover-tap) {
@@ -424,6 +481,8 @@ component Sidebar inherits Rectangle {
             VerticalLayout {
                 padding-left: 12px;
                 padding-right: 12px;
+                // With the artwork rolled away or hidden, room under the line above (grows as it rolls).
+                padding-top: 12px * (1 - root.art-roll);
                 padding-bottom: 8px;
                 SidebarMarquee {
                     text: Player.title;
@@ -512,66 +571,16 @@ component Sidebar inherits Rectangle {
                 }
             }
 
-            // Speaker · volume · devices · Echo, all the same small size on one line.
-            VolumeWheel {
-                height: 24px;
-                HorizontalLayout {
-                spacing: 6px;
-                TouchArea {
-                    width: 16px;
-                    mouse-cursor: pointer;
-                    clicked => {
-                        Player.toggle-mute();
-                    }
-                    Ico {
-                        source: Player.volume <= 0 ? Icons.mute : Icons.volume;
-                        tint: parent.has-hover ? Theme.text : Theme.text-dim;
-                        size: 13px;
-                    }
-                }
-
-                VerticalLayout {
-                    alignment: center;
-                    Bar {
-                        height: 14px;
-                        value: Player.volume;
-                        maximum: 1;
-                        moved(v) => {
-                            Player.set-volume(v);
-                        }
-                    }
-                }
-
-                if Party.available: DevicesButton {
-                    size: 13px;
-                    width: 24px;
-                    height: 24px;
-                }
-                if Echo.available && Echo.can-send: EchoButton {
-                    size: 13px;
-                    width: 24px;
-                    height: 24px;
-                }
-                }
-            }
+            SidebarVolume { }
         }
-        // Without the playback controls, the device and Echo buttons still need a home.
-        if (Party.available || (Echo.available && Echo.can-send)) && !root.controls: HorizontalLayout {
+        // Without the playback controls, the volume (and the device and Echo buttons) stay.
+        if !root.controls: VerticalLayout {
             vertical-stretch: 0;
-            alignment: end;
-            padding-right: 8px;
-            padding-bottom: 4px;
-            spacing: 2px;
-            if Party.available: DevicesButton {
-                size: 13px;
-                width: 24px;
-                height: 24px;
-            }
-            if Echo.available && Echo.can-send: EchoButton {
-                size: 13px;
-                width: 24px;
-                height: 24px;
-            }
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 4px;
+            padding-bottom: 6px;
+            SidebarVolume { }
         }
         Rectangle {
             height: 1px;
@@ -1625,11 +1634,11 @@ component SettingsPage inherits Rectangle {
                         title: "Accent Color";
                         HorizontalLayout {
                             spacing: 7px;
-                            for c[i] in Theme.accents: Rectangle {
+                            for i in Theme.accent-order: Rectangle {
                                 width: 20px;
                                 height: 20px;
                                 border-radius: 10px;
-                                background: c;
+                                background: Theme.accents[i];
                                 border-width: Theme.accent-index == i ? 2px : 0px;
                                 border-color: Theme.text;
                                 TouchArea {
@@ -1644,6 +1653,19 @@ component SettingsPage inherits Rectangle {
                 }
                 if root.tab == 1: Group {
                     title: "Sidebar";
+                    SettingRow {
+                        title: "Artwork";
+                        note: "Adaptive rolls it away while the mini player is open.";
+                        Select {
+                            width: 150px;
+                            model: ["Visible", "Adaptive", "Hidden"];
+                            current-index <=> Prefs.sidebar-art;
+                            selected => {
+                                Prefs.changed();
+                            }
+                        }
+                    }
+
                     SettingRow {
                         title: "Playback Controls";
                         note: "Show seek, previous / next and volume under the artwork.";
@@ -1879,7 +1901,7 @@ component LoginView inherits Rectangle {
                 HorizontalLayout {
                     alignment: center;
                     Image {
-                        source: Theme.dark ? @image-url("icons/app-light.svg") : @image-url("icons/app.svg");
+                        source: Theme.dark ? @image-url("icons/logo-on-dark.svg") : @image-url("icons/logo-on-light.svg");
                         width: 60px;
                         height: 60px;
                     }
@@ -2013,18 +2035,43 @@ component ToastView inherits Rectangle {
     animate opacity {
         duration: 200ms;
     }
-    width: min(label.preferred-width + 36px, 520px);
-    height: 36px;
-    border-radius: 18px;
+    property <color> ink: Theme.dark ? #1d1b1a : #f2f0ee;
+    property <length> lead: Toast.busy ? 26px : 0px;
+    width: min(max(label.preferred-width, sub.preferred-width) + 36px + self.lead, 520px);
+    height: Toast.detail != "" ? 48px : 36px;
+    border-radius: Toast.detail != "" ? 24px : 18px;
     background: Theme.dark ? #f2f0ee : #1d1b1a;
-    label := Text {
-        width: parent.width - 36px;
-        text: Toast.text;
-        color: Theme.dark ? #1d1b1a : #f2f0ee;
-        font-size: 12px;
-        font-weight: 600;
-        horizontal-alignment: center;
-        overflow: elide;
+    if Toast.busy: Image {
+        x: 16px;
+        y: (parent.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        source: @image-url("icons/loader-circle.svg");
+        colorize: Theme.accent;
+        transform-rotation: 360deg * (mod(animation-tick(), 900ms) / 900ms);
+    }
+    VerticalLayout {
+        x: 18px + root.lead;
+        width: parent.width - 36px - root.lead;
+        alignment: center;
+        spacing: 1px;
+        label := Text {
+            text: Toast.text;
+            color: root.ink;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        sub := Text {
+            visible: Toast.detail != "";
+            height: Toast.detail != "" ? self.preferred-height : 0px;
+            text: Toast.detail;
+            color: root.ink.with-alpha(0.7);
+            font-size: 11px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
     }
 }
 
@@ -2348,7 +2395,7 @@ export component AppWindow inherits Window {
     default-font-family: app-font-family;
     default-font-weight: app-font-weight;
     title: Player.has-track ? Player.title + " — " + Player.artist : "MĒDU";
-    icon: Theme.dark ? @image-url("icons/app-light.svg") : @image-url("icons/app.svg");
+    icon: @image-url("icons/app-icon.svg");
     preferred-width: 1180px;
     preferred-height: 760px;
     // Mini mode shrinks this same window to the compact player, so it stays where it is on screen.
@@ -2629,7 +2676,7 @@ export component MiniWindow inherits Window {
     default-font-weight: app-font-weight;
     in property <int> theme;
     title: Player.has-track ? Player.title : "MĒDU";
-    icon: Theme.dark ? @image-url("icons/app-light.svg") : @image-url("icons/app.svg");
+    icon: @image-url("icons/app-icon.svg");
     always-on-top: true;
     preferred-width: 380px;
     preferred-height: 660px;
@@ -2697,31 +2744,47 @@ export component Tray inherits SystemTrayIcon {
     callback previous();
     callback favorite();
     callback quit();
-    icon: Theme.dark ? @image-url("icons/app-light.svg") : @image-url("icons/app.svg");
+    icon: @image-url("icons/app-icon.svg");
     tooltip: now-playing == "" ? "MĒDU" : now-playing;
     title: "MĒDU";
     clicked => {
         root.show-window();
     }
+    // Opening the app comes first (the main window, then the mini player), then the song and its
+    // controls, then Quit.
     Menu {
         MenuItem {
-            title: root.now-playing == "" ? "Not Playing" : root.now-playing;
-            enabled: false;
+            title: "Open MĒDU";
+            activated => {
+                root.show-window();
+            }
+        }
+
+        MenuItem {
+            title: "Show Mini Player";
+            activated => {
+                root.show-player();
+            }
         }
 
         MenuSeparator { }
 
         MenuItem {
-            title: "Like";
-            activated => {
-                root.favorite();
-            }
+            title: root.now-playing == "" ? "Not Playing" : root.now-playing;
+            enabled: false;
         }
 
         MenuItem {
             title: root.playing ? "Pause" : "Play";
             activated => {
                 root.toggle();
+            }
+        }
+
+        MenuItem {
+            title: "Previous";
+            activated => {
+                root.previous();
             }
         }
 
@@ -2733,25 +2796,9 @@ export component Tray inherits SystemTrayIcon {
         }
 
         MenuItem {
-            title: "Previous";
+            title: "Like";
             activated => {
-                root.previous();
-            }
-        }
-
-        MenuSeparator { }
-
-        MenuItem {
-            title: "Browser";
-            activated => {
-                root.show-window();
-            }
-        }
-
-        MenuItem {
-            title: "Player";
-            activated => {
-                root.show-player();
+                root.favorite();
             }
         }
 
