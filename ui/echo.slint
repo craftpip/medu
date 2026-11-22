@@ -36,6 +36,14 @@ export global Echo {
     in property <bool> can-send;
     in property <string> unsupported-text;
 
+    in property <bool> setup-visible;
+    in property <bool> setup-busy;
+    in property <bool> setup-retry;
+    in property <string> setup-message;
+    callback setup-continue();
+    callback setup-settings();
+    callback setup-cancel();
+
     // Settings
     in-out property <bool> mono;
     // 0 = Everything, 1 = Everything except MĒDU's music, 2 = Ask each time
@@ -601,5 +609,31 @@ export component EchoSendBar inherits Rectangle {
                 }
             }
         }
+    }
+}
+
+export component EchoSetup inherits Rectangle {
+    background: Theme.raised;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.border;
+    height: content.preferred-height;
+    content := VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+        alignment: start;
+        Text { text: "Stream sound from this Mac"; color: Theme.text; font-size: 15px; font-weight: 700; }
+        Text { text: Echo.setup-message; color: Theme.text-dim; font-size: 13px; wrap: word-wrap; }
+        Text { text: "System audio only. Your microphone stays off."; color: Theme.text-faint; font-size: 11px; }
+        if Echo.setup-busy: Text { text: "Waiting for macOS audio permission…"; color: Theme.text-dim; }
+        Pill { width: root.width - 40px; has-icon: false; text: "Open System Settings"; clicked => { Echo.setup-settings(); } }
+        Pill {
+            width: root.width - 40px;
+            has-icon: false;
+            text: Echo.setup-busy ? "Waiting…" : (Echo.setup-retry ? "Try Again" : "Allow Audio Capture");
+            primary: true;
+            clicked => { if !Echo.setup-busy { Echo.setup-continue(); } }
+        }
+        if !Echo.setup-busy: Pill { width: root.width - 40px; has-icon: false; text: "Cancel"; clicked => { Echo.setup-cancel(); } }
     }
 }

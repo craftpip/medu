@@ -54,3 +54,26 @@ downloads in the data directory. Set `CADENZA_HOME` to keep everything in one fo
 
 Formats decoded locally: FLAC, MP3, AAC/ALAC (M4A), Vorbis, WAV, AIFF. Anything else (e.g. Opus)
 is transcoded by the server.
+
+### MĒDU Echo on macOS
+
+On macOS 13 or later, use **Stream sound** to send this Mac's system audio to
+other Echo devices on your MĒDU Server. The existing quality, mono, and repeat
+settings apply. No loopback audio driver is needed; microphone audio is not captured.
+
+The setup guide appears only when a MĒDU Server with Echo is connected and you
+choose to start streaming. Choose **Allow Audio Capture** and approve
+the macOS recording prompt. If denied, use **Open System Settings** in the guide
+to enable recording in **Privacy & Security**, then choose **Try Again**.
+Permission may be attributed to the `medu-echo-capture` helper or the terminal
+launching Medu. Capture requires an available display. Older macOS versions can
+still receive Echo.
+
+Building on macOS requires Xcode command line tools (`xcode-select --install`).
+The build compiles and embeds the ScreenCaptureKit helper into Medu, so there is
+no separate helper to install. Cross-compiling the macOS target requires an Apple
+SDK and Swift toolchain.
+
+To build the macOS app bundle, run `scripts/build-macos.sh`. It creates
+`target/macos/MĒDU.app` with a signed executable and the Finder/Dock icon rendered
+from Medu's existing waveform. Copy that bundle into Applications to install it.

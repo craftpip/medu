@@ -1,0 +1,32 @@
+#!/bin/bash
+# Build a self-contained macOS application with its Finder/Dock icon.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ "$(uname -s)" = Darwin ] || { echo 'This script requires macOS.' >&2; exit 1; }
+cargo build --release --no-default-features
+APP="$PWD/target/macos/MĒDU.app"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" target/macos/Medu.iconset
+cp target/release/medu "$APP/Contents/MacOS/medu"
+xcrun swiftc scripts/macos-icon.swift -module-cache-path "$PWD/target/macos/swift-cache" -o target/macos/render-icon
+target/macos/render-icon ui/icons/app.svg target/macos/Medu.iconset
+iconutil -c icns target/macos/Medu.iconset -o "$APP/Contents/Resources/Medu.icns"
+cat > "$APP/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleDisplayName</key><string>MĒDU</string>
+<key>CFBundleName</key><string>MĒDU</string>
+<key>CFBundleExecutable</key><string>medu</string>
+<key>CFBundleIdentifier</key><string>app.cadenza.player</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleIconFile</key><string>Medu.icns</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+</dict></plist>
+PLIST
+codesign --force --deep --sign - "$APP"
+plutil -lint "$APP/Contents/Info.plist"
+codesign --verify --deep --strict "$APP"
+printf 'Built %s\n' "$APP"

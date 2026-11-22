@@ -1,12 +1,14 @@
 //! System-audio capture for the Echo sender.
 //!
 //! Linux uses PipeWire directly (the `pipewire` crate, see `pipewire.rs`); cpal's
-//! ALSA backend can't reliably see monitor sources. Windows and macOS aren't
-//! implemented yet and report [`Unsupported`], so the UI hides sending there.
+//! ALSA backend can't reliably see monitor sources. macOS uses ScreenCaptureKit;
+//! Windows reports [`Unsupported`], so the UI hides sending there.
 //! Support is decided at runtime by [`supported`], not only at compile time.
 
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 mod pipewire;
+#[cfg(target_os = "macos")]
+mod macos;
 
 /// What to send.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,29 +25,32 @@ pub enum Source {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unsupported(pub &'static str);
 
-pub const MACOS: &str = "Streaming this computer's sound isn't supported on macOS yet. You can still receive Echo from your other computers.";
+pub const MACOS: &str = "Streaming this computer’s sound requires macOS 13 or later. You can still receive Echo from your other computers.";
 pub const NO_PIPEWIRE: &str = "MĒDU Echo needs PipeWire to stream this computer's sound.";
 pub const WINDOWS: &str = "Streaming this computer's sound isn't supported on Windows yet. You can still receive Echo from your other computers.";
 
 /// Whether this computer can capture its own sound right now.
 pub fn supported() -> Result<(), Unsupported> {
-    if cfg!(target_os = "macos") {
-        return Err(Unsupported(MACOS));
-    }
-    if cfg!(windows) {
-        return Err(Unsupported(WINDOWS));
-    }
-    #[cfg(all(target_os = "linux", feature = "pipewire"))]
+    #[cfg(target_os = "macos")]
     {
-        if pipewire::running() {
-            return Ok(());
-        }
+        return if macos::supported() { Ok(()) } else { Err(Unsupported(MACOS)) };
     }
-    Err(Unsupported(NO_PIPEWIRE))
+    #[cfg(windows)]
+    { Err(Unsupported(WINDOWS)) }
+    #[cfg(target_os = "linux")]
+    {
+        #[cfg(feature = "pipewire")]
+        if pipewire::running() { return Ok(()); }
+        Err(Unsupported(NO_PIPEWIRE))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    { Err(Unsupported(NO_PIPEWIRE)) }
 }
 
 /// A running capture; dropping it stops capturing.
 pub struct Capture {
+    #[cfg(target_os = "macos")]
+    _macos: macos::Capture,
     #[cfg(all(target_os = "linux", feature = "pipewire"))]
     _inner: pipewire::Capture,
 }
@@ -58,7 +63,11 @@ pub fn start(source: &Source, ring: rtrb::Producer<i16>) -> anyhow::Result<Captu
     {
         Ok(Capture { _inner: pipewire::Capture::start(source.clone(), ring)? })
     }
-    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
+    #[cfg(target_os = "macos")]
+    {
+        Ok(Capture { _macos: macos::Capture::start(source, ring)? })
+    }
+    #[cfg(not(any(target_os = "macos", all(target_os = "linux", feature = "pipewire"))))]
     {
         anyhow::bail!("unsupported")
     }
@@ -76,7 +85,7 @@ pub fn apps() -> Vec<String> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux", feature = "pipewire"))]
 mod tests {
     use super::*;
 

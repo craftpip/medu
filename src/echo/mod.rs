@@ -119,6 +119,10 @@ struct Ctl {
     /// `echo.answer`/`echo.relay` that arrived while the POST was in flight.
     early: Vec<serde_json::Value>,
     starting: bool,
+    #[cfg(target_os = "macos")]
+    setup_done: bool,
+    #[cfg(target_os = "macos")]
+    setup_pending: Option<(Option<Vec<String>>, capture::Source)>,
     targets: Vec<Target>,
     checked: Vec<String>,
     apps: Vec<String>,
@@ -154,6 +158,28 @@ pub fn init(app: &Rc<App>) {
             e.set_can_send(false);
             e.set_unsupported_text(u.0.into());
         }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        e.on_setup_continue(|| with_app(|app| {
+            if ctl(|c| c.starting) { return; }
+            let pending = ctl(|c| {
+                c.setup_done = true;
+                c.setup_pending.clone()
+            });
+            if let Some((to, source)) = pending { start_sending(app, to, source); }
+        }));
+        e.on_setup_cancel(|| with_app(|app| {
+            ctl(|c| { c.setup_pending = None; c.setup_done = false; });
+            app.ui.global::<Echo>().set_setup_visible(false);
+        }));
+        e.on_setup_settings(|| with_app(|app| {
+            if !echo_ready(app) { return; }
+            if let Err(err) = std::process::Command::new("/usr/bin/open")
+                .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture").spawn() {
+                app.toast(format!("Couldn't open System Settings: {err}"));
+            }
+        }));
     }
     load_prefs(app);
     e.on_changed(|| with_app(save_prefs));
@@ -299,6 +325,11 @@ fn tick(app: &Rc<App>) {
     let medu = app.ui.global::<crate::Prefs>().get_medu_server();
     let client = app.online().filter(|_| medu);
     let key = client.as_ref().map(client_key).unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    if key.is_empty() || key != ctl(|c| c.control_key.clone()) {
+        app.ui.global::<Echo>().set_setup_visible(false);
+        ctl(|c| { c.setup_pending = None; c.setup_done = false; });
+    }
     if key != ctl(|c| c.control_key.clone()) {
         let old = ctl(|c| {
             c.control_key = key.clone();
@@ -339,6 +370,11 @@ fn refresh(app: &Rc<App>) {
     let e = app.ui.global::<Echo>();
     let up = ctl(|c| c.up.load(Ordering::Relaxed));
     e.set_available(up);
+    #[cfg(target_os = "macos")]
+    if !up && !ctl(|c| c.starting) {
+        e.set_setup_visible(false);
+        ctl(|c| c.setup_pending = None);
+    }
     let mut live: Vec<EchoLive> = ctl(|c| {
         c.receivers
             .iter()
@@ -768,8 +804,20 @@ fn start_from_picker(app: &Rc<App>) {
     start_sending(app, (!to.is_empty()).then_some(to), source_for(&p, what));
 }
 
+// Check the selected session as well as the socket: the UI may still show the
+// previous server for up to one timer tick after switching accounts/servers.
+fn echo_ready(app: &Rc<App>) -> bool {
+    app.ui.global::<crate::Prefs>().get_medu_server()
+        && app.online().is_some_and(|client| ctl(|c|
+            c.up.load(Ordering::Relaxed) && c.control_key == client_key(&client)))
+}
+
 /// Start streaming this computer's sound to `to` (`None` = all my devices).
 pub fn start_sending(app: &Rc<App>, to: Option<Vec<String>>, source: capture::Source) {
+    if !echo_ready(app) {
+        app.toast("Connect to a MĒDU Server with Echo before streaming");
+        return;
+    }
     if let Err(u) = capture::supported() {
         app.toast(u.0);
         return;
@@ -777,17 +825,69 @@ pub fn start_sending(app: &Rc<App>, to: Option<Vec<String>>, source: capture::So
     if ctl(|c| c.sending.is_some() || c.starting) {
         return;
     }
-    let Some(client) = app.online() else { return };
-    // Start capturing first, so the first moment isn't lost while the stream is set up.
-    let (prod, cons) = rtrb::RingBuffer::<i16>::new(net::RATE as usize * 2);
-    let cap = match capture::start(&source, prod) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("echo: {e:#}");
-            app.toast("Couldn't capture this computer's sound");
+    #[cfg(target_os = "macos")]
+    {
+        if !ctl(|c| c.setup_done) {
+            ctl(|c| c.setup_pending = Some((to, source)));
+            let e = app.ui.global::<Echo>();
+            e.set_setup_retry(false);
+            e.set_setup_message("Send this Mac’s sound to your other MĒDU devices. macOS needs your permission first.\n\n1. Choose Allow Audio Capture.\n2. Approve the macOS recording prompt.\n3. If permission is denied, open System Settings below, enable recording, then try again.".into());
+            e.set_setup_visible(true);
             return;
         }
-    };
+        let session_key = app.online().map(|c| client_key(&c)).unwrap_or_default();
+        ctl(|c| c.starting = true);
+        app.ui.global::<Echo>().set_setup_busy(true);
+        app.task(|app| async move {
+            let source2 = source.clone();
+            let result = app.bg(async move {
+                tokio::task::spawn_blocking(move || {
+                    let (prod, cons) = rtrb::RingBuffer::<i16>::new(net::RATE as usize * 2);
+                    capture::start(&source2, prod).map(|cap| (cap, cons))
+                }).await
+            }).await;
+            ctl(|c| c.starting = false);
+            let e = app.ui.global::<Echo>();
+            e.set_setup_busy(false);
+            if !echo_ready(&app) || app.online().map(|c| client_key(&c)).as_deref() != Some(&session_key) {
+                // Switching away from this server cancels the pending stream.
+                e.set_setup_visible(false);
+                ctl(|c| { c.setup_pending = None; c.setup_done = false; });
+                return;
+            }
+            match result {
+                Some(Ok(Ok((cap, cons)))) => {
+                    e.set_setup_visible(false);
+                    ctl(|c| c.setup_pending = None);
+                    start_captured(&app, to, source, cap, cons);
+                }
+                failure => {
+                    match failure {
+                        Some(Ok(Err(err))) => eprintln!("echo: macOS capture: {err:#}"),
+                        Some(Err(err)) => eprintln!("echo: capture worker: {err}"),
+                        _ => eprintln!("echo: capture worker stopped"),
+                    }
+                    ctl(|c| { c.setup_done = false; c.setup_pending = Some((to, source)); });
+                    e.set_setup_visible(true);
+                    e.set_setup_retry(true);
+                    e.set_setup_message("Audio capture needs your attention.\n\n1. Open System Settings → Privacy & Security → Screen & System Audio Recording.\n2. Enable Medu, medu-echo-capture, or the terminal that launched Medu.\n3. Return here and choose Try Again. If macOS asks you to reopen Medu, do that first.\n\nKeep a display connected and unlocked.".into());
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let (prod, cons) = rtrb::RingBuffer::<i16>::new(net::RATE as usize * 2);
+        match capture::start(&source, prod) {
+            Ok(cap) => start_captured(app, to, source, cap, cons),
+            Err(e) => app.toast(format!("Couldn't capture this computer's sound: {e}")),
+        }
+    }
+}
+
+fn start_captured(app: &Rc<App>, to: Option<Vec<String>>, source: capture::Source,
+    cap: capture::Capture, cons: rtrb::Consumer<i16>) {
+    let Some(client) = app.online() else { return };
     let socket = match net::bind_udp() {
         Ok(s) => s,
         Err(e) => {
@@ -963,6 +1063,12 @@ pub fn stop_sending(app: &Rc<App>, tell_server: bool) {
 /// `echo-quality:N`, `echo-popup`, `echo-settings`.
 pub fn script(app: &Rc<App>, cmd: &str, arg: &str) {
     match cmd {
+        "echo-setup-continue" => app.ui.global::<Echo>().invoke_setup_continue(),
+        "echo-setup-cancel" => app.ui.global::<Echo>().invoke_setup_cancel(),
+        "echo-setup-state" => {
+            let e = app.ui.global::<Echo>();
+            println!("ECHO_SETUP visible={} busy={} retry={}", e.get_setup_visible(), e.get_setup_busy(), e.get_setup_retry());
+        }
         "echo-state" => {
             let (up, recv, send) = ctl(|c| {
                 let recv: Vec<String> = c
