@@ -46,7 +46,7 @@ fn main() -> Result<(), slint::PlatformError> {
             None
         }
     };
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     {
         slint::BackendSelector::new()
             .backend_name("winit".into())
@@ -71,12 +71,14 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.global::<WindowChrome>().set_macos(true);
         mini.global::<WindowChrome>().set_macos(true);
     }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     {
         ui.global::<WindowChrome>().set_enabled(true);
         mini.global::<WindowChrome>().set_enabled(true);
     }
-    #[cfg(target_os = "linux")]
+    // Windows gets the same frameless window as Linux: controls on the left,
+    // rounded corners, a drawn shadow and resize edges (the user wanted it to feel the same).
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
         ui.global::<WindowChrome>().set_linux_style(true);
         mini.global::<WindowChrome>().set_linux_style(true);
@@ -982,7 +984,7 @@ fn wire_windows(app: &Rc<App>) {
             EventResult::Propagate
         });
     }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     {
         app.ui.global::<WindowChrome>().on_action(|action| {
             with_app(|app| handle_window_action(app, false, action.as_str()));
@@ -1090,7 +1092,7 @@ fn observe_native_scroll(
     });
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn handle_window_action(app: &App, mini: bool, action: &str) {
     use slint::winit_030::WinitWindowAccessor;
 
