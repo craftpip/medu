@@ -743,13 +743,36 @@ impl App {
     }
 
     pub fn toast(&self, msg: impl Into<SharedString>) {
+        self.show_toast(msg.into(), "".into(), false, Duration::from_millis(3200));
+    }
+
+    /// A toast with a spinner that stays up until the next toast replaces it
+    /// (or 30 s pass, should the work never report back).
+    pub fn toast_busy(&self, msg: impl Into<SharedString>, detail: impl Into<SharedString>) {
+        self.show_toast(msg.into(), detail.into(), true, Duration::from_secs(30));
+    }
+
+    /// Hide a busy toast without a message of its own (e.g. a failure that already said so).
+    pub fn toast_clear_busy(&self) {
         let t = self.ui.global::<Toast>();
-        t.set_text(msg.into());
+        if t.get_busy() {
+            t.set_busy(false);
+            t.set_shown(false);
+        }
+    }
+
+    fn show_toast(&self, msg: SharedString, detail: SharedString, busy: bool, life: Duration) {
+        let t = self.ui.global::<Toast>();
+        t.set_text(msg);
+        t.set_detail(detail);
+        t.set_busy(busy);
         t.set_shown(true);
         let weak = self.ui.as_weak();
-        self.toast_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(3200), move || {
+        self.toast_timer.start(slint::TimerMode::SingleShot, life, move || {
             if let Some(ui) = weak.upgrade() {
-                ui.global::<Toast>().set_shown(false);
+                let t = ui.global::<Toast>();
+                t.set_shown(false);
+                t.set_busy(false);
             }
         });
     }

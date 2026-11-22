@@ -109,6 +109,7 @@ pub struct Config {
     pub device_id: String,
     /// 0 = follow system, 1 = light, 2 = dark
     pub theme: i32,
+    /// Index into the Theme's accents; 10 = gray, the default.
     pub accent: i32,
     pub volume: f32,
     pub quality: Quality,
@@ -116,6 +117,8 @@ pub struct Config {
     pub eq: EqSettings,
     pub close_to_tray: bool,
     pub sidebar_controls: bool,
+    /// The sidebar's artwork: 0 = visible, 1 = adaptive (rolls away while the mini player is open), 2 = hidden
+    pub sidebar_art: i32,
     pub cover_tap: bool,
     /// 0 = hidden, 1 = queue
     pub panel: i32,
@@ -157,7 +160,7 @@ impl Default for Config {
             session: None,
             device_id: uuid::Uuid::new_v4().to_string(),
             theme: 0,
-            accent: 0,
+            accent: 10,
             volume: 0.8,
 library: None,
                         quality: Quality::Original,
@@ -165,6 +168,7 @@ library: None,
             eq: EqSettings::default(),
             close_to_tray: false,
             sidebar_controls: true,
+            sidebar_art: 1,
             cover_tap: true,
             panel: 1,
             offline: false,

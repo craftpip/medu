@@ -325,12 +325,14 @@ export struct DashboardSection {
 }
 
 export global Theme {
-    in-out property <int> accent-index: 0;
-    out property <[color]> accents: [#f5bd41, #f59a3c, #f0655d, #ee6aa7, #b47ee8, #7f86f0, #4f9ef2, #45c1d6, #4fd0a8, #62c96a];
+    // Gray (the default) was added last so saved choices keep their index; the picker shows it first.
+    in-out property <int> accent-index: 10;
+    out property <[color]> accents: [#f5bd41, #f59a3c, #f0655d, #ee6aa7, #b47ee8, #7f86f0, #4f9ef2, #45c1d6, #4fd0a8, #62c96a, #a3a3a6];
+    out property <[int]> accent-order: [10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
     // "System" (unknown) must resolve exactly as the std widgets do, or they draw
     // light controls (e.g. scrollbars) on a dark app. Fluent's dark background is #1C1C1C.
     out property <bool> dark: Palette.color-scheme == ColorScheme.dark || (Palette.color-scheme != ColorScheme.light && Palette.background == #1C1C1C);
-    out property <color> accent: accents[mod(accent-index, 10)];
+    out property <color> accent: accents[mod(accent-index, 11)];
     out property <color> on-accent: #2a2112;
     // Accent for text and icons: darkened on light backgrounds so it stays readable.
     out property <color> accent-ink: dark ? accent : accent.darker(70%);
@@ -460,6 +462,8 @@ export global Lib {
 
 export global Player {
     in property <bool> has-track;
+    // The mini player window is open (main window only).
+    in property <bool> mini-open;
     in property <string> track-id;
     in property <string> title;
     in property <string> artist;
@@ -597,6 +601,8 @@ export global Prefs {
     in property <[float]> eq-gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     in-out property <bool> close-to-tray;
     in-out property <bool> sidebar-controls: true;
+    // The sidebar's artwork: 0 visible, 1 adaptive (rolls away while the mini player is open), 2 hidden.
+    in-out property <int> sidebar-art: 1;
     in-out property <bool> cover-tap: true;
     in property <string> downloads-info;
     in-out property <bool> offline;
@@ -709,6 +715,10 @@ export global Auth {
 
 export global Toast {
     in property <string> text;
+    // A second, quieter line (e.g. the radio's name under "Starting radio").
+    in property <string> detail;
+    // Something is under way: a spinner leads the text and the toast stays up.
+    in property <bool> busy;
     in property <bool> shown;
 }
 
@@ -1082,8 +1092,8 @@ export component Select inherits Rectangle {
                     mouse-cursor: pointer;
                     clicked => {
                         root.current-index = i;
-                        menu.close();
                         root.selected(item);
+                        menu.close();
                     }
                 }
                 HorizontalLayout {
