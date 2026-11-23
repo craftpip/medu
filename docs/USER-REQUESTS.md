@@ -208,3 +208,6 @@ The plan is `medu-android/docs/REBUILD-PLAN.md`.
     - Root cause: the MĒDU I left running in the Windows 10 VM (device "Desktop", 5b6645d2) was signed in to the account and kept reporting "playing 335d514e at 39s", so it became the active device; the phone followed it (prev/next went to it at 19:28) and it paused meridian at 18:46. Closed it and deleted its start-up task.
     - ✅ (built, not installed: the phone was playing) Android: an unanswered MĒDU probe (no signal, timeout, proxy 502–504) no longer counts as "plain Jellyfin"; it keeps the last answer, and the phone re-checks whenever a network comes up. 2 new tests; 332 pass.
 65. ✅ "commit push all": desktop (play triangle, frameless Windows) and Android (play triangle, probe fix) committed and pushed on main.
+66. ✅ (installed on the phone) Android: Next at the end of the queue says "End of the queue", as the desktop does.
+67. ✅ (installed) "fix the default colors / did u add the gray": gray was in the phone app, but saved settings held the old default (yellow, every field is saved), so the phone stayed yellow. Saved settings still on yellow move to gray once (`grayDefault` marker, so a later yellow pick stays). Desktop config already gray. 4 new tests; 336 pass.
+68. ✅ "commit push all": Android (end-of-queue toast, gray default move) and these notes committed and pushed on main.
