@@ -15,6 +15,132 @@ export component ElasticViewport inherits TouchArea {
     in property <length> content-height;
     in property <length> viewport-height: self.height;
     out property <length> pull;
+    // Keep the scroll position across navigation in Nav.scroll-y (0) or Nav.scroll-y2 (1);
+    // -1 (the default) does not. The component that owns the scroller sets its content-y in
+    // `scroll-to`.
+    in property <int> keep: -1;
+    callback scroll-to(length);
+    // A ListView whose rows differ in height restores by row (only with keep: 0): its owner passes
+    // the row count, brings a row to the top in `scroll-to-row`, and its rows call `top-row`.
+    in property <bool> by-row;
+    in property <int> rows;
+    callback scroll-to-row(int);
+    property <int> target-row;
+    property <length> target-within;
+    // Bringing `target-row` to the top, one layout pass per step: 1 the list's end is being
+    // brought into view (so the row is above it), 2 the row is being brought to the top (a row
+    // above the viewport lands at its top, exactly), then the last few pixels. 0: not seeking.
+    property <int> seeking;
+    // The Nav.restore this viewport last restored for; it reports its position only for that one.
+    property <int> restored: -1;
+    property <int> restore-token: Nav.restore;
+    // The page it belongs to: a page on its way out must not take the next page's position.
+    property <int> page: -1;
+    // Still waiting for enough content to scroll to `target` (a list fills in after the page shows).
+    property <bool> pending;
+    property <length> target;
+    function begin() {
+        if (root.keep < 0) {
+            return;
+        }
+        root.restored = Nav.restore;
+        root.target = root.keep == 0 ? Nav.scroll-y : Nav.scroll-y2;
+        root.target-row = Nav.scroll-row;
+        root.target-within = Nav.scroll-within;
+        root.seeking = 0;
+        root.pending = true;
+        root.attempt();
+    }
+    function attempt() {
+        if (!root.pending || root.seeking > 0) {
+            return;
+        }
+        if (root.by-row && root.keep == 0) {
+            if (root.rows <= root.target-row || root.viewport-height <= 0) {
+                return;
+            }
+            if (root.target-row <= 0) {
+                root.pending = false;
+                root.scroll-to(-root.target-within);
+            } else {
+                root.seeking = 1;
+                root.scroll-to-row(root.rows - 1);
+            }
+            return;
+        }
+        if (-root.target <= max(0px, root.content-height - root.viewport-height) + 1px) {
+            root.pending = false;
+            if (abs(root.content-y - root.target) > 0.5px) {
+                root.scroll-to(root.target);
+            }
+        }
+    }
+    function report() {
+        if (root.keep < 0 || root.pending || root.restored != Nav.restore) {
+            return;
+        }
+        if (root.keep == 0) {
+            Nav.scroll-y = root.content-y;
+        } else {
+            Nav.scroll-y2 = root.content-y;
+        }
+    }
+    // Called by the row at the top of a `by-row` list: its index and how far it is scrolled past.
+    public function top-row(row: int, within: length) {
+        if (root.keep == 0 && root.by-row && !root.pending && root.restored == Nav.restore) {
+            Nav.scroll-row = row;
+            Nav.scroll-within = within;
+        }
+    }
+    init => {
+        root.page = Nav.page;
+        root.begin();
+    }
+    changed restore-token => {
+        // Still on screen for the next route (album to album, a refined search): restore it.
+        if (Nav.page == root.page) {
+            root.begin();
+        }
+    }
+    changed content-height => {
+        root.attempt();
+    }
+    changed viewport-height => {
+        root.attempt();
+    }
+    changed rows => {
+        root.attempt();
+    }
+    changed content-y => {
+        root.report();
+    }
+    seek := Timer {
+        interval: 30ms;
+        running: root.seeking > 0;
+        triggered => {
+            if (root.seeking == 1) {
+                root.seeking = 2;
+                root.scroll-to-row(root.target-row);
+            } else {
+                // The row is at the top now; the rest of the way is short, so exact.
+                root.seeking = 0;
+                root.pending = false;
+                if (root.target-within > 0.5px) {
+                    root.scroll-to(root.content-y - root.target-within);
+                }
+            }
+        }
+    }
+    // The content never grew enough (the list got shorter): stay where the list allows.
+    give-up := Timer {
+        interval: 2.5s;
+        running: root.pending;
+        triggered => {
+            root.pending = false;
+            root.seeking = 0;
+            root.report();
+        }
+    }
     property <bool> returning;
     property <int> scroll-sequence: ScrollInput.sequence;
     changed scroll-sequence => {
@@ -65,6 +191,8 @@ export component ElasticViewport inherits TouchArea {
     }
     Rectangle {
         clip: true;
+        // Not shown while it seeks a row, so the trip through the list's end is not seen.
+        opacity: root.seeking > 0 ? 0 : 1;
         Rectangle {
             y: root.pull;
             width: root.width;
@@ -80,7 +208,40 @@ export component ElasticScrollView inherits ElasticViewport {
     content-y: scroller.content-y;
     content-height: scroller.content-height;
     viewport-height: scroller.visible-height;
+    scroll-to(y) => {
+        scroller.content-y = y;
+    }
     scroller := ScrollView { @children }
+}
+
+// A sideways row (a Home shelf, an artist's albums) that keeps its position in Nav.shelf-x[slot]
+// across navigation; slot -1 does not.
+export component KeptFlickable inherits Flickable {
+    in property <int> slot: -1;
+    property <int> restored: -1;
+    property <int> restore-token: Nav.restore;
+    property <int> page: -1;
+    function begin() {
+        if (root.slot < 0 || root.slot >= Nav.shelf-x.length) {
+            return;
+        }
+        root.restored = Nav.restore;
+        root.content-x = Nav.shelf-x[root.slot];
+    }
+    init => {
+        root.page = Nav.page;
+        root.begin();
+    }
+    changed restore-token => {
+        if (Nav.page == root.page) {
+            root.begin();
+        }
+    }
+    changed content-x => {
+        if (root.slot >= 0 && root.slot < Nav.shelf-x.length && root.restored == Nav.restore) {
+            Nav.shelf-x[root.slot] = root.content-x;
+        }
+    }
 }
 
 // One way to sort a page: `directional` options have ↑/↓ (picking the chosen one again flips it);
@@ -164,12 +325,14 @@ export struct DashboardSection {
 }
 
 export global Theme {
-    in-out property <int> accent-index: 0;
-    out property <[color]> accents: [#f5bd41, #f59a3c, #f0655d, #ee6aa7, #b47ee8, #7f86f0, #4f9ef2, #45c1d6, #4fd0a8, #62c96a];
+    // Gray (the default) was added last so saved choices keep their index; the picker shows it first.
+    in-out property <int> accent-index: 10;
+    out property <[color]> accents: [#f5bd41, #f59a3c, #f0655d, #ee6aa7, #b47ee8, #7f86f0, #4f9ef2, #45c1d6, #4fd0a8, #62c96a, #a3a3a6];
+    out property <[int]> accent-order: [10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
     // "System" (unknown) must resolve exactly as the std widgets do, or they draw
     // light controls (e.g. scrollbars) on a dark app. Fluent's dark background is #1C1C1C.
     out property <bool> dark: Palette.color-scheme == ColorScheme.dark || (Palette.color-scheme != ColorScheme.light && Palette.background == #1C1C1C);
-    out property <color> accent: accents[mod(accent-index, 10)];
+    out property <color> accent: accents[mod(accent-index, 11)];
     out property <color> on-accent: #2a2112;
     // Accent for text and icons: darkened on light backgrounds so it stays readable.
     out property <color> accent-ink: dark ? accent : accent.darker(70%);
@@ -219,6 +382,21 @@ export global Nav {
     callback open(Card);
     callback open-id(int, string);
     callback search(string);
+    // The page's remembered position, so going back finds it as it was. The app sets these
+    // from the history entry and bumps `restore` before it shows a page; the page's scrollers
+    // then scroll there (once their content is laid out) and keep them up to date.
+    // scroll-y: the page's main list; scroll-y2: a second one beside it (Search's results);
+    // shelf-x: the sideways rows (Home's shelves, an artist's albums), by slot.
+    in-out property <length> scroll-y;
+    in-out property <length> scroll-y2;
+    // For a virtualised list whose rows differ in height (an album with its header, sections):
+    // the row at the top and how far it is scrolled past, since its content-y is only an estimate.
+    in-out property <int> scroll-row;
+    in-out property <length> scroll-within;
+    in-out property <[length]> shelf-x;
+    in property <int> restore;
+    // The Favorites page's tab, also kept per history entry.
+    in-out property <int> fav-tab;
 }
 
 export global Lib {
@@ -284,6 +462,8 @@ export global Lib {
 
 export global Player {
     in property <bool> has-track;
+    // The mini player window is open (main window only).
+    in property <bool> mini-open;
     in property <string> track-id;
     in property <string> title;
     in property <string> artist;
@@ -421,6 +601,8 @@ export global Prefs {
     in property <[float]> eq-gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     in-out property <bool> close-to-tray;
     in-out property <bool> sidebar-controls: true;
+    // The sidebar's artwork: 0 visible, 1 adaptive (rolls away while the mini player is open), 2 hidden.
+    in-out property <int> sidebar-art: 1;
     in-out property <bool> cover-tap: true;
     in property <string> downloads-info;
     in-out property <bool> offline;
@@ -533,6 +715,10 @@ export global Auth {
 
 export global Toast {
     in property <string> text;
+    // A second, quieter line (e.g. the radio's name under "Starting radio").
+    in property <string> detail;
+    // Something is under way: a spinner leads the text and the toast stays up.
+    in property <bool> busy;
     in property <bool> shown;
 }
 
@@ -906,8 +1092,8 @@ export component Select inherits Rectangle {
                     mouse-cursor: pointer;
                     clicked => {
                         root.current-index = i;
-                        menu.close();
                         root.selected(item);
+                        menu.close();
                     }
                 }
                 HorizontalLayout {

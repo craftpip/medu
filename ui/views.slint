@@ -1,5 +1,5 @@
 import { ListView, LineEdit, Switch, ComboBox } from "std-widgets.slint";
-import { ElasticViewport, ElasticScrollView } from "common.slint";
+import { ElasticViewport, ElasticScrollView, KeptFlickable } from "common.slint";
 import { Theme, Fmt, Nav, Lib, Player, Prefs, Ctx, Icons, Card, TrackRow, Station, IconButton, Pill, Bar, Art, Ico, Heading, Toggle, FadeIn } from "common.slint";
 
 export component CardView inherits Rectangle {
@@ -394,7 +394,13 @@ export component CardGrid inherits Rectangle {
     property <length> pad: 20px;
     property <int> cols: max(2, floor((self.width - 2 * pad + gap) / (150px + gap)));
     property <length> cell: (self.width - 2 * pad - 12px - (cols - 1) * gap) / cols;
+    // Where it keeps its scroll across navigation (see ElasticViewport).
+    in property <int> keep: 0;
     ElasticViewport {
+        keep: root.keep;
+        scroll-to(y) => {
+            grid-scroll.content-y = y;
+        }
         content-y: grid-scroll.content-y;
         content-height: grid-scroll.content-height;
         viewport-height: grid-scroll.visible-height;
@@ -470,6 +476,8 @@ export component Shelf inherits VerticalLayout {
     in property <int> target: 1;
     // Open the target page sorted by this, newest first ("played" / "added"); empty: as it is.
     in property <string> sort;
+    // Where the row keeps its sideways scroll (Nav.shelf-x); -1: it doesn't.
+    in property <int> slot: -1;
     spacing: 8px;
     ShelfTitle {
         text: root.title;
@@ -482,7 +490,8 @@ export component Shelf inherits VerticalLayout {
         }
     }
 
-    Flickable {
+    KeptFlickable {
+        slot: root.slot;
         height: 164px + 44px;
         content-width: 40px + root.cards.length * (164px + 12px);
         for card[i] in root.cards: CardView {
@@ -787,12 +796,31 @@ export component TrackList inherits Rectangle {
     in property <int> list;
     in property <bool> show-art: true;
     in property <bool> in-playlist;
-    ElasticViewport {
+    // Where it keeps its scroll across navigation (see ElasticViewport).
+    in property <int> keep: 0;
+    kv := ElasticViewport {
+        keep: root.keep;
+        // Section headings make some rows taller.
+        by-row: true;
+        rows: root.rows.length;
+        scroll-to(y) => {
+            tracks-scroll.content-y = y;
+        }
+        scroll-to-row(row) => {
+            tracks-scroll.ensure-row-visible(row, ScrollBehavior.instant);
+        }
         content-y: tracks-scroll.content-y;
         content-height: tracks-scroll.content-height;
         viewport-height: tracks-scroll.visible-height;
       tracks-scroll := ListView {
         for t[i] in root.rows: HorizontalLayout {
+            property <length> top: self.y + tracks-scroll.content-y;
+            property <bool> first-shown: self.top <= 0 && self.top + self.height > 0;
+            changed top => {
+                if (self.first-shown) {
+                    kv.top-row(i, -self.top);
+                }
+            }
             padding-left: 20px;
             padding-right: 20px;
             TrackRowView {
@@ -943,12 +971,29 @@ export component DetailPage inherits Rectangle {
             text: Nav.loading ? "Loading…" : "Nothing here yet";
         }
     }
-    if Lib.detail-tracks.length > 0: ElasticViewport {
+    if Lib.detail-tracks.length > 0: dv := ElasticViewport {
+        keep: 0;
+        // The first row carries the header, and disc headings make others taller.
+        by-row: true;
+        rows: Lib.detail-tracks.length;
+        scroll-to(y) => {
+            detail-scroll.content-y = y;
+        }
+        scroll-to-row(row) => {
+            detail-scroll.ensure-row-visible(row, ScrollBehavior.instant);
+        }
         content-y: detail-scroll.content-y;
         content-height: detail-scroll.content-height;
         viewport-height: detail-scroll.visible-height;
       detail-scroll := ListView {
         for t[i] in Lib.detail-tracks: VerticalLayout {
+            property <length> top: self.y + detail-scroll.content-y;
+            property <bool> first-shown: self.top <= 0 && self.top + self.height > 0;
+            changed top => {
+                if (self.first-shown) {
+                    dv.top-row(i, -self.top);
+                }
+            }
             if i == 0: DetailHeader {
                 playlist: root.playlist;
             }
@@ -970,6 +1015,7 @@ export component DetailPage inherits Rectangle {
 
 export component ArtistPage inherits Rectangle {
     ElasticScrollView {
+        keep: 0;
         VerticalLayout {
             alignment: start;
             spacing: 4px;
@@ -995,7 +1041,8 @@ export component ArtistPage inherits Rectangle {
                 text: "Albums";
                 arrow: false;
             }
-            if Lib.artist-albums.length > 0: Flickable {
+            if Lib.artist-albums.length > 0: KeptFlickable {
+                slot: 0;
                 height: 164px + 44px;
                 content-width: 40px + Lib.artist-albums.length * (164px + 12px);
                 for card[i] in Lib.artist-albums: CardView {
@@ -1029,12 +1076,13 @@ export component HomePage inherits Rectangle {
     // Suggestions are laid out in columns of three, scrolling sideways.
     property <length> col-width: max(220px, min(380px, self.width - 60px));
     ElasticScrollView {
+        keep: 0;
         VerticalLayout {
             alignment: start;
             spacing: 22px;
             padding-top: 12px;
             padding-bottom: 24px;
-            for section in Prefs.dashboard-visible: VerticalLayout {
+            for section[si] in Prefs.dashboard-visible: VerticalLayout {
             if section.id == "suggestions" && Lib.home-recent.length > 0: VerticalLayout {
                 spacing: 4px;
                 ShelfTitle {
@@ -1045,7 +1093,8 @@ export component HomePage inherits Rectangle {
                     }
                 }
 
-                Flickable {
+                KeptFlickable {
+                    slot: si;
                     height: 3 * 56px;
                     content-width: 40px + Math.ceil(Lib.home-recent.length / 3) * (root.col-width + 20px);
                     for t[i] in Lib.home-recent: TrackRowView {
@@ -1068,7 +1117,8 @@ export component HomePage inherits Rectangle {
                     }
                 }
 
-                Flickable {
+                KeptFlickable {
+                    slot: si;
                     height: Math.min(3, Lib.recent-radios.length) * 56px;
                     content-width: 40px + Math.ceil(Lib.recent-radios.length / 3) * (root.col-width + 20px);
                     for st[i] in Lib.recent-radios: RadioRow {
@@ -1083,6 +1133,7 @@ export component HomePage inherits Rectangle {
             if section.id == "played-playlists": VerticalLayout {
                 spacing: 8px;
                 if Lib.home-played-playlists.length > 0: Shelf {
+                    slot: si;
                     title: section.title;
                     cards: Lib.home-played-playlists;
                     target: 4;
@@ -1103,6 +1154,7 @@ export component HomePage inherits Rectangle {
             if section.id == "updated-playlists": VerticalLayout {
                 spacing: 8px;
                 if Lib.home-updated-playlists.length > 0: Shelf {
+                    slot: si;
                     title: section.title;
                     cards: Lib.home-updated-playlists;
                     target: 4;
@@ -1121,19 +1173,23 @@ export component HomePage inherits Rectangle {
                 }
             }
             if section.id == "new-releases" && Lib.home-new.length > 0: Shelf {
+                slot: si;
                 title: "New Releases";
                 cards: Lib.home-new;
             }
             if section.id == "recently-added" && Lib.home-latest.length > 0: Shelf {
+                slot: si;
                 title: "Recently Added";
                 cards: Lib.home-latest;
                 sort: "added";
             }
             if section.id == "random" && Lib.home-random.length > 0: Shelf {
+                slot: si;
                 title: "Try This Out";
                 cards: Lib.home-random;
             }
             if section.id == "new-artists" && Lib.home-artists.length > 0: Shelf {
+                slot: si;
                 title: "New Artists";
                 cards: Lib.home-artists;
                 target: 2;
@@ -1203,6 +1259,7 @@ export component TracksPage inherits VerticalLayout {
 // Radios you made and ones you'd like, then songs to start a radio from.
 export component RadioPage inherits Rectangle {
     ElasticScrollView {
+        keep: 0;
         VerticalLayout {
             alignment: start;
             padding-bottom: 24px;
@@ -1281,7 +1338,7 @@ export component RadioPage inherits Rectangle {
 }
 
 export component FavoritesPage inherits VerticalLayout {
-    property <int> tab: 0;
+    property <int> tab: Nav.fav-tab;
     HorizontalLayout {
         padding-left: 20px;
         padding-bottom: 10px;
@@ -1293,7 +1350,10 @@ export component FavoritesPage inherits VerticalLayout {
             has-icon: false;
             primary: root.tab == i;
             clicked => {
-                root.tab = i;
+                if (Nav.fav-tab != i) {
+                    Nav.scroll-y = 0;
+                    Nav.fav-tab = i;
+                }
             }
         }
     }
@@ -1341,6 +1401,10 @@ export component DownloadedPage inherits Rectangle {
         text: "Download tracks, albums or playlists to play them without a connection";
     }
     if Lib.downloads.length > 0: ElasticViewport {
+        keep: 0;
+        scroll-to(y) => {
+            downloads-scroll.content-y = y;
+        }
         content-y: downloads-scroll.content-y;
         content-height: downloads-scroll.content-height;
         viewport-height: downloads-scroll.visible-height;
@@ -1391,6 +1455,10 @@ export component DownloadingPage inherits VerticalLayout {
         }
     }
     if Lib.jobs.length > 0: ElasticViewport {
+        keep: 0;
+        scroll-to(y) => {
+            jobs-scroll.content-y = y;
+        }
         content-y: jobs-scroll.content-y;
         content-height: jobs-scroll.content-height;
         viewport-height: jobs-scroll.visible-height;
@@ -1475,6 +1543,7 @@ export component SearchPage inherits Rectangle {
         if root.right: Rectangle {
             horizontal-stretch: 1;
             ElasticScrollView {
+                keep: 1;
                 VerticalLayout {
                     alignment: start;
                     padding-bottom: 20px;

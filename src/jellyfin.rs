@@ -569,12 +569,14 @@ impl Client {
     }
 
     /// One page of the full track listing.
-    pub async fn tracks_page(&self, start: usize, limit: usize) -> Result<(Vec<Track>, i64)> {
+    /// `sort_by` is Jellyfin's SortBy list (e.g. "DateCreated,SortName"), sorted one way.
+    pub async fn tracks_page(&self, start: usize, limit: usize, sort_by: &str, descending: bool) -> Result<(Vec<Track>, i64)> {
         let (s, l) = (start.to_string(), limit.to_string());
         let r = self
             .items(&[
                 ("includeItemTypes", "Audio"),
-                ("sortBy", "SortName"),
+                ("sortBy", sort_by),
+                ("sortOrder", if descending { "Descending" } else { "Ascending" }),
                 ("fields", AUDIO_FIELDS),
                 ("startIndex", &s),
                 ("limit", &l),

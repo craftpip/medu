@@ -1,5 +1,5 @@
-// The mini player moves its window when dragged anywhere, but clicks still reach
-// its buttons and the sliders keep their own drags.
+// The mini player moves its window when dragged anywhere (its cover too, which
+// ignores clicks), but clicks still reach its buttons and the sliders keep their own drags.
 use slint::{ComponentHandle, LogicalPosition, platform::{PointerEventButton, WindowEvent}};
 use std::{cell::RefCell, rc::Rc};
 
@@ -52,14 +52,14 @@ fn drags_move_the_window_but_clicks_and_sliders_still_work() {
     release(&ui, 190., 566.);
     assert_eq!(*toggles.borrow(), 1, "play button click was swallowed");
 
-    // A click on the cover still plays/pauses...
+    // The cover is only a picture: a click on it doesn't play or pause...
     press(&ui, 190., 200.);
     release(&ui, 190., 200.);
-    assert_eq!(*toggles.borrow(), 2, "cover click was swallowed");
+    assert_eq!(*toggles.borrow(), 1, "a click on the cover played or paused");
 
-    // ...but dragging from it moves the window instead of clicking.
+    // ...and dragging from it moves the window like the rest of the backdrop.
     drag(&ui, (190., 200.), (250., 260.));
-    assert_eq!(*toggles.borrow(), 2, "a drag on the cover counted as a click");
+    assert_eq!(*toggles.borrow(), 1, "a drag on the cover counted as a click");
 
     // The volume slider follows the drag instead of moving the window.
     drag(&ui, (100., 620.), (250., 620.));

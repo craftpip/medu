@@ -46,7 +46,7 @@ fn main() -> Result<(), slint::PlatformError> {
             None
         }
     };
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     {
         slint::BackendSelector::new()
             .backend_name("winit".into())
@@ -71,12 +71,14 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.global::<WindowChrome>().set_macos(true);
         mini.global::<WindowChrome>().set_macos(true);
     }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     {
         ui.global::<WindowChrome>().set_enabled(true);
         mini.global::<WindowChrome>().set_enabled(true);
     }
-    #[cfg(target_os = "linux")]
+    // Windows gets the same frameless window as Linux: controls on the left,
+    // rounded corners, a drawn shadow and resize edges (the user wanted it to feel the same).
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
         ui.global::<WindowChrome>().set_linux_style(true);
         mini.global::<WindowChrome>().set_linux_style(true);
@@ -143,6 +145,7 @@ fn apply_settings_to_ui(app: &Rc<App>) {
     prefs.set_eq_gains(ModelRc::from(Rc::new(VecModel::from(cfg.eq.gains_db.to_vec()))));
     prefs.set_close_to_tray(cfg.close_to_tray);
     prefs.set_sidebar_controls(cfg.sidebar_controls);
+    prefs.set_sidebar_art(cfg.sidebar_art);
     prefs.set_cover_tap(cfg.cover_tap);
     prefs.set_downloads_info(format!("Downloads are stored in {}", app.paths.downloads.display()).into());
     app.ui.global::<Player>().set_panel(cfg.panel.clamp(0, 1));
@@ -187,12 +190,11 @@ fn signed_in(app: &Rc<App>) {
     app.refresh_downloads();
     load_libraries(app);
     if app.offline() {
-        *app.history.borrow_mut() = vec![Route::Page(7)];
+        app.reset_history(Route::Page(7));
     } else {
-        *app.history.borrow_mut() = vec![Route::Page(0)];
+        app.reset_history(Route::Page(0));
         app.load_playlists();
     }
-    app.history_pos.set(0);
     app.show();
 }
 
@@ -488,10 +490,18 @@ fn create_playlist(app: &Rc<App>, name: String, ids: Vec<String>) {
     });
 }
 
+/// "Rainy evening" → "Rainy evening radio"; a title already ending in "radio" stays.
+fn radio_name(title: &str) -> String {
+    let t = title.trim();
+    if t.to_lowercase().ends_with("radio") { t.to_string() } else { format!("{t} radio") }
+}
+
 /// "Play Station": an endless radio on a MĒDU Server, else Jellyfin's Instant Mix.
 /// `seed` is the track it started from, played first (cards have none).
 fn start_mix(app: &Rc<App>, id: String, seed: Option<Track>, title: String) {
     let Some(c) = app.online() else { return };
+    let name = radio_name(&title);
+    app.toast_busy("Starting radio…", name.clone());
     app.task(|app| async move {
         let shuffle_off = |app: &Rc<App>| {
             if app.q.borrow().shuffle {
@@ -533,11 +543,11 @@ fn start_mix(app: &Rc<App>, id: String, seed: Option<Track>, title: String) {
                         app.refresh_queue();
                         app.update_remaining();
                         app.persist_queue();
-                        app.toast("Radio started");
                     } else {
                         let tracks: Vec<Track> = seed.into_iter().chain(picks_tracks).collect();
                         app.play_tracks(tracks, 0, false);
                     }
+                    app.toast(name);
                     // Radio top-ups run here; another device just gets this first batch.
                     if app.target.borrow().is_none() {
                         app.start_radio(session, title, picks.exhausted);
@@ -548,9 +558,15 @@ fn start_mix(app: &Rc<App>, id: String, seed: Option<Track>, title: String) {
                 _ => {}
             }
         }
-        if let Some(tracks) = app.fetch(async move { c.instant_mix(&id).await }).await {
-            shuffle_off(&app);
-            app.play_tracks(tracks, 0, false);
+        match app.fetch(async move { c.instant_mix(&id).await }).await {
+            Some(tracks) if !tracks.is_empty() => {
+                shuffle_off(&app);
+                app.play_tracks(tracks, 0, false);
+                app.toast(name);
+            }
+            Some(_) => app.toast("Couldn't start the radio"),
+            // `fetch` already said why.
+            None => app.toast_clear_busy(),
         }
     });
 }
@@ -562,6 +578,8 @@ fn start_station(app: &Rc<App>, station: config::SavedStation) {
         return start_mix(app, station.query.clone(), None, station.title.clone());
     }
     let Some(c) = app.online() else { return };
+    let name = radio_name(&station.title);
+    app.toast_busy("Starting radio…", name.clone());
     app.task(|app| async move {
         let (query, steering) = (station.query.clone(), station.steering.clone());
         let found = app
@@ -589,14 +607,14 @@ fn start_station(app: &Rc<App>, station: config::SavedStation) {
                 if app.target.borrow().is_none() {
                     app.start_radio_with(session, station.title.clone(), false, backlog);
                 }
-                app.toast(format!("{} radio", station.title));
+                app.toast(name);
             }
             Some(Ok(_)) => app.toast(format!("Nothing sounds like “{}” yet", station.title)),
             Some(Err(e)) => {
                 eprintln!("MĒDU Server: radio failed: {e:#}");
                 app.toast("Couldn't start the radio");
             }
-            None => {}
+            None => app.toast_clear_busy(),
         }
     });
 }
@@ -689,7 +707,7 @@ fn wire_player(p: Player) {
             };
             let Some(id) = id.filter(|id| !id.is_empty()) else { return };
             // Also reachable from the separate player window and mini mode.
-            let _ = app.mini.hide();
+            app.hide_player_window();
             set_mini_mode(app, false);
             app.show_main();
             app.navigate(Route::Artist(id));
@@ -704,7 +722,7 @@ fn wire_player(p: Player) {
     p.on_switch_mini(|| {
         with_app(|app| {
             if app.mini.window().is_visible() {
-                let _ = app.mini.hide();
+                app.hide_player_window();
             } else {
                 app.show_player_window();
             }
@@ -713,7 +731,7 @@ fn wire_player(p: Player) {
     p.on_switch_full(|| {
         with_app(|app| {
             // Also reachable from the separate player window.
-            let _ = app.mini.hide();
+            app.hide_player_window();
             app.show_main();
             set_mini_mode(app, false);
         })
@@ -879,6 +897,7 @@ fn settings_changed(app: &Rc<App>) {
         cfg.eq.preamp_db = prefs.get_preamp().clamp(-12.0, 12.0);
         cfg.close_to_tray = prefs.get_close_to_tray();
         cfg.sidebar_controls = prefs.get_sidebar_controls();
+        cfg.sidebar_art = prefs.get_sidebar_art();
         cfg.cover_tap = prefs.get_cover_tap();
         cfg.offline = prefs.get_offline();
         cfg.device_name = prefs.get_device_name().trim().to_string();
@@ -965,7 +984,7 @@ fn wire_windows(app: &Rc<App>) {
             EventResult::Propagate
         });
     }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     {
         app.ui.global::<WindowChrome>().on_action(|action| {
             with_app(|app| handle_window_action(app, false, action.as_str()));
@@ -1001,7 +1020,10 @@ fn wire_windows(app: &Rc<App>) {
         });
         slint::CloseRequestResponse::HideWindow
     });
-    app.mini.window().on_close_requested(|| slint::CloseRequestResponse::HideWindow);
+    app.mini.window().on_close_requested(|| {
+        with_app(|app| app.ui.global::<Player>().set_mini_open(false));
+        slint::CloseRequestResponse::HideWindow
+    });
 
     match Tray::new() {
         Ok(tray) => {
@@ -1070,13 +1092,16 @@ fn observe_native_scroll(
     });
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn handle_window_action(app: &App, mini: bool, action: &str) {
     use slint::winit_030::WinitWindowAccessor;
 
     let window = if mini { app.mini.window() } else { app.ui.window() };
     if action == "close" {
-        if mini || (app.cfg.borrow().close_to_tray && app.tray.borrow().is_some()) {
+        if mini {
+            // Through the app, so the main window knows (its Adaptive artwork comes back).
+            app.hide_player_window();
+        } else if app.cfg.borrow().close_to_tray && app.tray.borrow().is_some() {
             let _ = window.hide();
         } else {
             app.quit();
@@ -1187,6 +1212,19 @@ fn run_script(app: &Rc<App>, script: String) {
                 }
                 "eq" => app.ui.global::<Prefs>().invoke_eq_preset(arg.parse().unwrap_or(1)),
                 "mini" => app.ui.global::<Player>().invoke_show_mini(),
+                // Layout checks without a server: the signed-in window with a made-up track.
+                "fake-track" => {
+                    app.ui.global::<Auth>().set_signed_in(true);
+                    let p = app.ui.global::<Player>();
+                    p.set_has_track(true);
+                    p.set_title("Time To Reboot".into());
+                    p.set_artist("Lazer Boomerang".into());
+                }
+                "sidebar-art" => app.ui.global::<Prefs>().set_sidebar_art(arg.parse().unwrap_or(1)),
+                "sidebar-controls" => app.ui.global::<Prefs>().set_sidebar_controls(arg == "1"),
+                // The mini player's own title-bar button: "mini-chrome:close".
+                "mini-chrome" => app.mini.global::<WindowChrome>().invoke_action(arg.into()),
+                "mini-open" => println!("MINI-OPEN {} visible={}", app.ui.global::<Player>().get_mini_open(), app.mini.window().is_visible()),
                 "switchmini" => app.ui.global::<Player>().invoke_switch_mini(),
                 "switchfull" => app.ui.global::<Player>().invoke_switch_full(),
                 "minishot" => {
@@ -1284,6 +1322,11 @@ fn run_script(app: &Rc<App>, script: String) {
                     if let Some(k) = key {
                         app.play_station(&k);
                     }
+                }
+                // "busy-toast:Starting radio|Rainy evening radio" shows the radio's spinner toast.
+                "busy-toast" => {
+                    let (t, d) = arg.split_once('|').unwrap_or((arg, ""));
+                    app.toast_busy(t.to_string(), d.to_string());
                 }
                 "radio-state" => {
                     let r = app.radio.borrow();
@@ -1388,6 +1431,66 @@ fn run_script(app: &Rc<App>, script: String) {
                         q.current().map(|t| t.title.clone()),
                         q.loaded,
                         q.playing
+                    );
+                }
+                // radios: the keys of My radios and Home's Recent radios, as shown.
+                "radios" => {
+                    let lib = app.ui.global::<Lib>();
+                    let keys = |m: slint::ModelRc<Station>| m.iter().map(|s| s.title.to_string()).collect::<Vec<_>>();
+                    println!("RADIOS {arg} mine={:?} recent={:?}", keys(lib.get_my_radios()), keys(lib.get_recent_radios()));
+                }
+                // station-played:mine:N records My radios' Nth as just played, as playing it does,
+                // without playing it or telling the server (a test copy must not change the account).
+                "station-played" => {
+                    let lib = app.ui.global::<Lib>();
+                    let m = if let Some(i) = arg.strip_prefix("recent:") { (lib.get_recent_radios(), i) } else { (lib.get_my_radios(), arg.trim_start_matches("mine:")) };
+                    if let Some(key) = m.0.row_data(m.1.parse().unwrap_or(0)).map(|s| s.key.to_string()) {
+                        if let Some(st) = app.saved_radios().into_iter().find(|s| s.key == key) {
+                            app.remember_station(&st);
+                        }
+                    }
+                }
+                // tracks: the Tracks page's sort, count and first rows.
+                "tracks" => {
+                    let cfg = app.cfg.borrow();
+                    let lists = app.lists.borrow();
+                    let t = &lists[app::L_TRACKS as usize];
+                    println!(
+                        "TRACKS {arg} sort={}{} n={} y={} first={:?}",
+                        cfg.tracks_sort,
+                        if cfg.tracks_sort_desc { "↓" } else { "↑" },
+                        t.len(),
+                        app.ui.global::<Nav>().get_scroll_y(),
+                        t.iter().take(4).map(|x| x.id.clone()).collect::<Vec<_>>()
+                    );
+                }
+                "back" => app.go_back(),
+                "forward" => app.go_forward(),
+                // click:<x>,<y> left-clicks there (opens the card under it, say).
+                "click" => {
+                    let v: Vec<f32> = arg.split(',').filter_map(|x| x.parse().ok()).collect();
+                    if v.len() == 2 {
+                        use slint::platform::{PointerEventButton, WindowEvent};
+                        let position = slint::LogicalPosition::new(v[0], v[1]);
+                        let w = app.ui.window();
+                        w.dispatch_event(WindowEvent::PointerMoved { position });
+                        w.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+                        w.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+                    }
+                }
+                // The page on screen and the scroll it would keep when left.
+                "nav" => {
+                    let nav = app.ui.global::<Nav>();
+                    println!(
+                        "NAV {} route={:?} y={} y2={} row={} within={} shelf0={:?} tab={}",
+                        arg,
+                        app.route(),
+                        nav.get_scroll_y(),
+                        nav.get_scroll_y2(),
+                        nav.get_scroll_row(),
+                        nav.get_scroll_within(),
+                        nav.get_shelf_x().iter().take(4).collect::<Vec<_>>(),
+                        nav.get_fav_tab()
                     );
                 }
                 "quit" => app.quit(),

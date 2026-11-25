@@ -8,7 +8,7 @@ APP="$PWD/target/macos/MĒDU.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" target/macos/Medu.iconset
 cp target/release/medu "$APP/Contents/MacOS/medu"
 xcrun swiftc scripts/macos-icon.swift -module-cache-path "$PWD/target/macos/swift-cache" -o target/macos/render-icon
-target/macos/render-icon ui/icons/app.svg target/macos/Medu.iconset
+target/macos/render-icon ui/icons/app-icon.svg target/macos/Medu.iconset
 iconutil -c icns target/macos/Medu.iconset -o "$APP/Contents/Resources/Medu.icns"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

@@ -7,6 +7,13 @@ try FileManager.default.createDirectory(at: output, withIntermediateDirectories:
 let paths = try NSRegularExpression(pattern: #"<path[^>]*d="([^"]+)"[^>]*stroke="(#[0-9a-fA-F]+)"[^>]*stroke-width="([0-9.]+)""#)
 let tokens = try NSRegularExpression(pattern: #"[MHC]|-?[0-9]+(?:\.[0-9]+)?"#)
 let range = NSRange(svg.startIndex..., in: svg)
+func svgColor(_ hex: String) -> CGColor {
+    let rgb = UInt32(hex.dropFirst(), radix: 16)!
+    return NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255,
+        green: CGFloat((rgb >> 8) & 255) / 255,
+        blue: CGFloat(rgb & 255) / 255, alpha: 1).cgColor
+}
+let circles = try NSRegularExpression(pattern: #"<circle cx="([0-9.]+)" cy="([0-9.]+)" r="([0-9.]+)" fill="(#[0-9a-fA-F]+)""#)
 for (points, scale) in [(16,1),(16,2),(32,1),(32,2),(128,1),(128,2),(256,1),(256,2),(512,1),(512,2)] {
     let size = points * scale
     let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
@@ -18,11 +25,14 @@ for (points, scale) in [(16,1),(16,2),(32,1),(32,2),(128,1),(128,2),(256,1),(256
     let cg = context.cgContext
     cg.clear(CGRect(x: 0, y: 0, width: size, height: size))
     cg.scaleBy(x: CGFloat(size) / 1024, y: CGFloat(size) / 1024)
-    cg.setFillColor(NSColor(srgbRed: 0.114, green: 0.106, blue: 0.102, alpha: 1).cgColor)
-    cg.addPath(CGPath(roundedRect: CGRect(x: 64, y: 64, width: 896, height: 896), cornerWidth: 200, cornerHeight: 200, transform: nil))
-    cg.fillPath()
-    cg.translateBy(x: 64, y: 960)
-    cg.scaleBy(x: 3.5, y: -3.5)
+    cg.translateBy(x: 0, y: 1024)
+    cg.scaleBy(x: 4, y: -4)
+    for match in circles.matches(in: svg, range: range) {
+        func value(_ index: Int) -> String { String(svg[Range(match.range(at: index), in: svg)!]) }
+        let x = Double(value(1))!, y = Double(value(2))!, radius = Double(value(3))!
+        cg.setFillColor(svgColor(value(4)))
+        cg.fillEllipse(in: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2))
+    }
     for match in paths.matches(in: svg, range: range) {
         let d = String(svg[Range(match.range(at: 1), in: svg)!])
         let color = String(svg[Range(match.range(at: 2), in: svg)!])
@@ -43,7 +53,7 @@ for (points, scale) in [(16,1),(16,2),(32,1),(32,2),(128,1),(128,2),(256,1),(256
             default: fatalError("Unsupported waveform SVG command: \(command)")
             }
         }
-        cg.setStrokeColor((color == "#ffffff" ? NSColor.white : NSColor.black).cgColor)
+        cg.setStrokeColor(svgColor(color))
         cg.setLineWidth(width)
         cg.setLineCap(.round)
         cg.setLineJoin(.round)

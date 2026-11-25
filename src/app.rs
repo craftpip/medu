@@ -59,6 +59,49 @@ pub enum Route {
     Similar(String, String),
 }
 
+/// One entry of the back/forward history: the page and how it was left, so going back
+/// shows it exactly as it was.
+#[derive(Clone, Debug)]
+pub struct Visit {
+    pub route: Route,
+    /// The main list's scroll (Nav.scroll-y), a second list's (Nav.scroll-y2), the sideways
+    /// rows' (Nav.shelf-x) and the Favorites tab.
+    scroll: f32,
+    scroll2: f32,
+    /// The row at the top of a list whose rows differ in height, and how far it is scrolled past.
+    row: i32,
+    within: f32,
+    shelves: Vec<f32>,
+    tab: i32,
+}
+
+/// Sideways rows a page can keep (Home's sections; more than it can show).
+const SHELF_SLOTS: usize = 16;
+
+impl Visit {
+    pub fn new(route: Route) -> Self {
+        Visit { route, scroll: 0.0, scroll2: 0.0, row: 0, within: 0.0, shelves: vec![0.0; SHELF_SLOTS], tab: 0 }
+    }
+}
+
+/// What a detail page (album, playlist, artist, similar tracks) showed when it was left,
+/// so going back to it shows it at once instead of clearing and reloading it.
+#[derive(Clone)]
+struct PageSnapshot {
+    detail: Card,
+    meta: SharedString,
+    overview: SharedString,
+    favorite: bool,
+    artist_id: String,
+    list: i32,
+    rows: Vec<TrackRow>,
+    tracks: Vec<Track>,
+    cards: Vec<Card>,
+}
+
+/// Detail pages remembered for going back.
+const PAGE_CACHE: usize = 24;
+
 #[derive(Default)]
 pub struct Detail {
     pub artist_id: String,
@@ -129,8 +172,9 @@ pub struct App {
     /// Jellyfin's own 2×2 collages squeeze non-square covers into their tiles.
     collage_images: RefCell<HashMap<String, String>>,
     image_gate: Arc<tokio::sync::Semaphore>,
-    pub history: RefCell<Vec<Route>>,
+    pub history: RefCell<Vec<Visit>>,
     pub history_pos: Cell<usize>,
+    page_cache: RefCell<VecDeque<(Route, PageSnapshot)>>,
     pub detail: RefCell<Detail>,
     pub downloads: RefCell<Downloads>,
     pub loaded: RefCell<HashSet<i32>>,
@@ -153,10 +197,17 @@ pub struct App {
     /// Home's Recent radios in the order shown; taken when Home opens, so playing one
     /// there doesn't jump it to the front under your finger.
     recent_order: RefCell<Vec<String>>,
+    /// The Radio page's My radios in the order they had when the page was opened (or refreshed):
+    /// playing one doesn't move it to the front under the pointer.
+    mine_order: RefCell<Vec<String>>,
+    /// The next `show` is a new visit (navigated to anew, refreshed), not back/forward.
+    fresh_visit: Cell<bool>,
     /// Words vibe search knows (server vocabulary), fetched once.
     vibe_terms: RefCell<Option<Vec<String>>>,
     /// Bumped per suggestions load, so a slower earlier load cannot win.
     suggestions_gen: Cell<u64>,
+    /// Bumped when the Tracks page starts loading (again), so an older load stops.
+    tracks_gen: Cell<u64>,
     /// The socket that lets the user's other devices control this one (`remote.rs`).
     pub remote_task: RefCell<Option<tokio::task::JoinHandle<()>>>,
     /// Volume to restore when unmuted; set while muted.
@@ -270,6 +321,31 @@ mod dashboard_tests {
 
 /// The sort options of the Playlists and Albums pages, in menu order. The third value is the
 /// direction an option starts in when switched to: the recent ones newest first, A–Z from A.
+/// The Tracks page's orders: id, label, whether it starts descending, and Jellyfin's SortBy.
+/// The server sorts them, since the page loads in pages.
+const TRACKS_SORT: [(&str, &str, bool, &str); 4] = [
+    ("added", "Date added", true, "DateCreated,SortName"),
+    ("plays", "Play count", true, "PlayCount,SortName"),
+    ("released", "Release date", true, "PremiereDate,ProductionYear,SortName"),
+    ("name", "A–Z", false, "SortName"),
+];
+
+/// Jellyfin's SortBy for a Tracks page order (unknown: A–Z).
+fn tracks_sort_by(sort: &str) -> &'static str {
+    TRACKS_SORT.iter().find(|(id, ..)| *id == sort).map(|(.., by)| *by).unwrap_or("SortName")
+}
+
+/// The Tracks page's sort after picking option `index`, as `pick_library_sort`.
+fn pick_tracks_sort(sort: &mut String, descending: &mut bool, index: i32) {
+    let Some((id, _, first_desc, _)) = TRACKS_SORT.get(index as usize) else { return };
+    if sort == id {
+        *descending = !*descending;
+    } else {
+        *sort = (*id).into();
+        *descending = *first_desc;
+    }
+}
+
 const LIBRARY_SORT: [(&str, &str, bool); 3] = [
     ("played", "Recently played", true),
     ("added", "Recently added", true),
@@ -425,6 +501,44 @@ fn order_playlist_tracks(tracks: &mut [Track], descending: bool) {
 }
 
 #[cfg(test)]
+mod tracks_sort_tests {
+    use super::*;
+
+    #[test]
+    fn tracks_sort_options_start_their_own_way_and_flip_when_picked_again() {
+        let (mut sort, mut desc) = ("name".to_string(), false);
+        pick_tracks_sort(&mut sort, &mut desc, 0);
+        assert_eq!((sort.as_str(), desc), ("added", true), "Date added starts newest first");
+        pick_tracks_sort(&mut sort, &mut desc, 0);
+        assert_eq!((sort.as_str(), desc), ("added", false), "picking it again flips it");
+        pick_tracks_sort(&mut sort, &mut desc, 1);
+        assert_eq!((sort.as_str(), desc), ("plays", true), "Play count starts most first");
+        pick_tracks_sort(&mut sort, &mut desc, 2);
+        assert_eq!((sort.as_str(), desc), ("released", true), "Release date starts newest first");
+        pick_tracks_sort(&mut sort, &mut desc, 3);
+        assert_eq!((sort.as_str(), desc), ("name", false), "A–Z starts with A");
+        pick_tracks_sort(&mut sort, &mut desc, 9);
+        assert_eq!((sort.as_str(), desc), ("name", false), "an unknown option changes nothing");
+        assert_eq!(tracks_sort_by("added"), "DateCreated,SortName");
+        assert_eq!(tracks_sort_by("plays"), "PlayCount,SortName");
+        assert_eq!(tracks_sort_by("released"), "PremiereDate,ProductionYear,SortName");
+        assert_eq!(tracks_sort_by("name"), "SortName");
+        assert_eq!(tracks_sort_by("???"), "SortName");
+    }
+
+    #[test]
+    fn tracks_sort_is_saved_and_old_configs_default_to_a_to_z() {
+        let old: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!((old.tracks_sort.as_str(), old.tracks_sort_desc), ("name", false));
+        let mut c = old;
+        c.tracks_sort = "plays".into();
+        c.tracks_sort_desc = true;
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!((back.tracks_sort.as_str(), back.tracks_sort_desc), ("plays", true));
+    }
+}
+
+#[cfg(test)]
 mod playlist_order_tests {
     use super::*;
 
@@ -552,8 +666,9 @@ impl App {
             image_missing: RefCell::new(HashSet::new()),
             collage_images: RefCell::new(HashMap::new()),
             image_gate: Arc::new(tokio::sync::Semaphore::new(8)),
-            history: RefCell::new(vec![Route::Page(0)]),
+            history: RefCell::new(vec![Visit::new(Route::Page(0))]),
             history_pos: Cell::new(0),
+            page_cache: RefCell::new(VecDeque::new()),
             detail: RefCell::new(Detail::default()),
             downloads: RefCell::new(downloads),
             loaded: RefCell::new(HashSet::new()),
@@ -568,8 +683,11 @@ impl App {
             taste_radios: RefCell::new(Vec::new()),
             search_radio: RefCell::new(Vec::new()),
             recent_order: RefCell::new(Vec::new()),
+            mine_order: RefCell::new(Vec::new()),
+            fresh_visit: Cell::new(true),
             vibe_terms: RefCell::new(None),
             suggestions_gen: Cell::new(0),
+            tracks_gen: Cell::new(0),
             remote_task: RefCell::new(None),
             muted_volume: Cell::new(None),
             report_timer: slint::Timer::default(),
@@ -625,13 +743,36 @@ impl App {
     }
 
     pub fn toast(&self, msg: impl Into<SharedString>) {
+        self.show_toast(msg.into(), "".into(), false, Duration::from_millis(3200));
+    }
+
+    /// A toast with a spinner that stays up until the next toast replaces it
+    /// (or 30 s pass, should the work never report back).
+    pub fn toast_busy(&self, msg: impl Into<SharedString>, detail: impl Into<SharedString>) {
+        self.show_toast(msg.into(), detail.into(), true, Duration::from_secs(30));
+    }
+
+    /// Hide a busy toast without a message of its own (e.g. a failure that already said so).
+    pub fn toast_clear_busy(&self) {
         let t = self.ui.global::<Toast>();
-        t.set_text(msg.into());
+        if t.get_busy() {
+            t.set_busy(false);
+            t.set_shown(false);
+        }
+    }
+
+    fn show_toast(&self, msg: SharedString, detail: SharedString, busy: bool, life: Duration) {
+        let t = self.ui.global::<Toast>();
+        t.set_text(msg);
+        t.set_detail(detail);
+        t.set_busy(busy);
         t.set_shown(true);
         let weak = self.ui.as_weak();
-        self.toast_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(3200), move || {
+        self.toast_timer.start(slint::TimerMode::SingleShot, life, move || {
             if let Some(ui) = weak.upgrade() {
-                ui.global::<Toast>().set_shown(false);
+                let t = ui.global::<Toast>();
+                t.set_shown(false);
+                t.set_busy(false);
             }
         });
     }
@@ -711,7 +852,18 @@ impl App {
     }
 
     pub fn set_cards(&self, model: &Rc<VecModel<Card>>, items: &[Item]) {
-        model.set_vec(items.iter().map(|i| self.card(i)).collect::<Vec<_>>());
+        self.replace_cards(model, items.iter().map(|i| self.card(i)).collect());
+    }
+
+    /// Set a card model, touching only the cards that changed when the count is the same, so
+    /// a page reloading what it already shows (going back to it) neither flashes nor jumps.
+    fn replace_cards(&self, model: &Rc<VecModel<Card>>, cards: Vec<Card>) {
+        replace_model(model, cards);
+    }
+
+    /// `replace_cards` for a track list's rows.
+    fn replace_rows(&self, list: i32, rows: Vec<TrackRow>) {
+        replace_model(&self.list_models[list as usize], rows);
     }
 
     /// Replace the contents of a track list. `album_style` numbers the rows
@@ -733,7 +885,7 @@ impl App {
                 self.track_row(t, &number, &header)
             })
             .collect();
-        self.list_models[list as usize].set_vec(rows);
+        self.replace_rows(list, rows);
         self.lists.borrow_mut()[list as usize] = tracks;
     }
 
@@ -769,7 +921,7 @@ impl App {
                 tracks.push(t);
             }
         }
-        self.list_models[list as usize].set_vec(rows);
+        self.replace_rows(list, rows);
         self.lists.borrow_mut()[list as usize] = tracks;
     }
 
@@ -1030,45 +1182,139 @@ impl App {
     // ------------------------------------------------------------ navigation
 
     pub fn route(&self) -> Route {
-        self.history.borrow()[self.history_pos.get()].clone()
+        self.history.borrow()[self.history_pos.get()].route.clone()
+    }
+
+    /// Start the history over at `route` (sign-in, offline).
+    pub fn reset_history(self: &Rc<Self>, route: Route) {
+        *self.history.borrow_mut() = vec![Visit::new(route)];
+        self.history_pos.set(0);
+        self.page_cache.borrow_mut().clear();
+        self.fresh_visit.set(true);
+        self.enter();
     }
 
     pub fn navigate(self: &Rc<Self>, route: Route) {
         {
-            let mut h = self.history.borrow_mut();
             let pos = self.history_pos.get();
-            if h[pos] == route {
-                drop(h);
+            if self.history.borrow()[pos].route == route {
                 self.show();
                 return;
             }
-            // Typing in the search box refines the current search instead of piling up history.
-            if matches!((&h[pos], &route), (Route::Search(_), Route::Search(_))) {
-                h[pos] = route;
+            // Typing in the search box refines the current search instead of piling up history;
+            // the new results start at the top.
+            if matches!((&self.history.borrow()[pos].route, &route), (Route::Search(_), Route::Search(_))) {
+                self.history.borrow_mut()[pos] = Visit::new(route);
             } else {
+                self.leave();
+                let mut h = self.history.borrow_mut();
                 h.truncate(pos + 1);
-                h.push(route);
+                h.push(Visit::new(route));
+                self.fresh_visit.set(true);
                 if h.len() > 100 {
                     h.remove(0);
                 }
                 self.history_pos.set(h.len() - 1);
             }
         }
+        self.enter();
         self.show();
     }
 
     pub fn go_back(self: &Rc<Self>) {
         if self.history_pos.get() > 0 {
+            self.leave();
             self.history_pos.set(self.history_pos.get() - 1);
+            self.enter();
             self.show();
         }
     }
 
     pub fn go_forward(self: &Rc<Self>) {
         if self.history_pos.get() + 1 < self.history.borrow().len() {
+            self.leave();
             self.history_pos.set(self.history_pos.get() + 1);
+            self.enter();
             self.show();
         }
+    }
+
+    /// Remember how the page on screen looks before showing another: its scroll positions and
+    /// tab in its history entry, and a detail page's contents for going back to it.
+    fn leave(&self) {
+        let nav = self.ui.global::<Nav>();
+        let pos = self.history_pos.get();
+        let route = {
+            let mut h = self.history.borrow_mut();
+            let v = &mut h[pos];
+            v.scroll = nav.get_scroll_y();
+            v.scroll2 = nav.get_scroll_y2();
+            v.row = nav.get_scroll_row();
+            v.within = nav.get_scroll_within();
+            v.shelves = nav.get_shelf_x().iter().collect();
+            v.shelves.resize(SHELF_SLOTS, 0.0);
+            v.tab = nav.get_fav_tab();
+            v.route.clone()
+        };
+        let list = match &route {
+            Route::Album(_) | Route::Playlist(_) => L_DETAIL,
+            Route::Artist(_) => L_ARTIST,
+            Route::Similar(..) => L_TOP,
+            _ => return,
+        };
+        let lib = self.ui.global::<Lib>();
+        let snapshot = PageSnapshot {
+            detail: lib.get_detail(),
+            meta: lib.get_detail_meta(),
+            overview: lib.get_detail_overview(),
+            favorite: lib.get_detail_favorite(),
+            artist_id: self.detail.borrow().artist_id.clone(),
+            list,
+            rows: self.list_models[list as usize].iter().collect(),
+            tracks: self.lists.borrow()[list as usize].clone(),
+            cards: if list == L_ARTIST { self.cards.artist_albums.iter().collect() } else { Vec::new() },
+        };
+        let mut cache = self.page_cache.borrow_mut();
+        cache.retain(|(r, _)| *r != route);
+        cache.push_back((route, snapshot));
+        while cache.len() > PAGE_CACHE {
+            cache.pop_front();
+        }
+    }
+
+    /// Hand the page about to show its remembered scroll positions and tab; its scrollers
+    /// restore them once their content is laid out.
+    fn enter(&self) {
+        let nav = self.ui.global::<Nav>();
+        let v = self.history.borrow()[self.history_pos.get()].clone();
+        nav.set_scroll_y(v.scroll);
+        nav.set_scroll_y2(v.scroll2);
+        nav.set_scroll_row(v.row);
+        nav.set_scroll_within(v.within);
+        nav.set_shelf_x(ModelRc::from(Rc::new(VecModel::from(v.shelves))));
+        nav.set_fav_tab(v.tab);
+        nav.set_restore(nav.get_restore().wrapping_add(1));
+    }
+
+    /// Put back what a detail page showed when it was left (true), if it is remembered.
+    fn restore_page(&self, route: &Route) -> bool {
+        let Some(s) = self.page_cache.borrow().iter().find(|(r, _)| r == route).map(|(_, s)| s.clone()) else {
+            return false;
+        };
+        let lib = self.ui.global::<Lib>();
+        if !matches!(route, Route::Similar(..)) {
+            lib.set_detail(s.detail);
+            lib.set_detail_meta(s.meta);
+            lib.set_detail_overview(s.overview);
+            lib.set_detail_favorite(s.favorite);
+            *self.detail.borrow_mut() = Detail { artist_id: s.artist_id, favorite: s.favorite };
+        }
+        if s.list == L_ARTIST {
+            self.replace_cards(&self.cards.artist_albums, s.cards);
+        }
+        self.replace_rows(s.list, s.rows);
+        self.lists.borrow_mut()[s.list as usize] = s.tracks;
+        true
     }
 
     /// Display the current route and load whatever it needs.
@@ -1077,8 +1323,14 @@ impl App {
         if matches!(route, Route::Page(0) | Route::Page(15)) {
             self.sync_radios();
         }
-        if route == Route::Page(0) || self.recent_order.borrow().is_empty() {
+        // Radios keep the order they had when the page was opened: they reorder when it is
+        // opened anew or refreshed, not when one is played or on coming back to the page.
+        let fresh = self.fresh_visit.replace(false);
+        if (route == Route::Page(0) && fresh) || self.recent_order.borrow().is_empty() {
             *self.recent_order.borrow_mut() = self.saved_radios().iter().take(RECENT_RADIOS).map(|s| s.key.clone()).collect();
+        }
+        if route == Route::Page(15) && fresh {
+            *self.mine_order.borrow_mut() = self.saved_radios().iter().filter(|s| s.mine).map(|s| s.key.clone()).collect();
         }
         self.refresh_radios();
         let nav = self.ui.global::<Nav>();
@@ -1104,6 +1356,7 @@ impl App {
                 }
             }
         }
+        let restored = self.restore_page(&route);
         match route {
             Route::Page(0) => self.load_home(),
             Route::Page(1) => {
@@ -1112,7 +1365,10 @@ impl App {
                 self.load_albums();
             }
             Route::Page(2) => self.load_artists(),
-            Route::Page(3) => self.load_tracks(),
+            Route::Page(3) => {
+                self.show_tracks_sort();
+                self.load_tracks();
+            }
             Route::Page(4) => {
                 self.show_playlists_sort();
                 self.refresh_playlist_shelves();
@@ -1128,7 +1384,12 @@ impl App {
             Route::Album(id) => self.load_detail(id, false),
             Route::Playlist(id) => self.load_detail(id, true),
             Route::Artist(id) => self.load_artist(id),
-            Route::Similar(id, _) => self.load_similar(id),
+            Route::Similar(id, _) => {
+                if !restored {
+                    self.set_list(L_TOP, Vec::new(), false);
+                }
+                self.load_similar(id)
+            }
         }
         nav.set_page(page);
     }
@@ -1195,7 +1456,6 @@ impl App {
     }
 
     pub fn load_similar(self: &Rc<Self>, id: String) {
-        self.set_list(L_TOP, Vec::new(), false);
         let Some(c) = self.online() else { return };
         self.task(|app| async move {
             let id2 = id.clone();
@@ -1301,6 +1561,7 @@ impl App {
         if let Route::Page(p) = self.route() {
             self.loaded.borrow_mut().remove(&p);
         }
+        self.fresh_visit.set(true);
         self.show();
     }
 
@@ -1357,14 +1618,26 @@ impl App {
         if !self.loaded.borrow_mut().insert(3) {
             return;
         }
-        self.task(|app| async move {
+        let generation = self.tracks_gen.get() + 1;
+        self.tracks_gen.set(generation);
+        let (sort_by, descending) = {
+            let cfg = self.cfg.borrow();
+            (tracks_sort_by(&cfg.tracks_sort), cfg.tracks_sort_desc)
+        };
+        self.task(move |app| async move {
             let lib = app.ui.global::<Lib>();
             app.set_list(L_TRACKS, Vec::new(), false);
+            lib.set_tracks_status("".into());
             let page = 1000usize;
             loop {
                 let start = app.lists.borrow()[L_TRACKS as usize].len();
                 let c2 = c.clone();
-                let Some((tracks, total)) = app.fetch(async move { c2.tracks_page(start, page).await }).await else {
+                let result = app.fetch(async move { c2.tracks_page(start, page, sort_by, descending).await }).await;
+                // Another order was picked meanwhile: that load owns the list now.
+                if app.tracks_gen.get() != generation {
+                    return;
+                }
+                let Some((tracks, total)) = result else {
                     if start == 0 {
                         app.loaded.borrow_mut().remove(&3);
                     }
@@ -1458,7 +1731,7 @@ impl App {
     }
 
     /// Radios played here or on the user's other devices, newest first (not removed ones).
-    fn saved_radios(&self) -> Vec<crate::config::SavedStation> {
+    pub fn saved_radios(&self) -> Vec<crate::config::SavedStation> {
         let scope = self.playlist_scope();
         self.cfg.borrow().radios.get(&scope).map(|l| l.iter().filter(|s| crate::radios::visible(s)).cloned().collect()).unwrap_or_default()
     }
@@ -1502,7 +1775,8 @@ impl App {
         let medu = self.ui.global::<Prefs>().get_medu_server();
         let saved = if medu { self.saved_radios() } else { Vec::new() };
         let lib = self.ui.global::<Lib>();
-        let mine: Vec<_> = saved.iter().filter(|s| s.mine).cloned().collect();
+        let mut mine: Vec<_> = saved.iter().filter(|s| s.mine).cloned().collect();
+        keep_order(&mut mine, &mut self.mine_order.borrow_mut());
         lib.set_my_radios(self.station_model(&mine));
         let order = self.recent_order.borrow().clone();
         let recent: Vec<_> = order.iter().filter_map(|k| saved.iter().find(|s| &s.key == k).cloned()).collect();
@@ -1624,15 +1898,20 @@ impl App {
     /// Play a radio and keep it in My radios / Recent radios.
     pub fn play_station(self: &Rc<Self>, key: &str) {
         let Some(station) = self.find_station(key) else { return };
+        self.remember_station(&station);
+        self.save();
+        self.sync_radios();
+        crate::start_station(self, station);
+    }
+
+    /// Note a radio as just played (newest first in the saved list) and update the pages.
+    pub fn remember_station(&self, station: &crate::config::SavedStation) {
         {
             let scope = self.playlist_scope();
             let mut cfg = self.cfg.borrow_mut();
             crate::radios::remember(cfg.radios.entry(scope).or_default(), station.clone(), activity_time());
         }
-        self.save();
         self.refresh_radios();
-        self.sync_radios();
-        crate::start_station(self, station);
     }
 
     pub fn forget_station(self: &Rc<Self>, key: &str) {
@@ -1781,6 +2060,38 @@ impl App {
             self.save();
         }
         self.navigate(Route::Page(page));
+    }
+
+    /// The Tracks page's Sort menu, showing the saved choice.
+    fn show_tracks_sort(&self) {
+        let (sort, descending) = {
+            let cfg = self.cfg.borrow();
+            (cfg.tracks_sort.clone(), cfg.tracks_sort_desc)
+        };
+        let options: Vec<crate::SortOption> =
+            TRACKS_SORT.iter().map(|(_, label, ..)| crate::SortOption { label: (*label).into(), directional: true }).collect();
+        let s = self.ui.global::<crate::Sort>();
+        s.set_options(slint::ModelRc::from(std::rc::Rc::new(slint::VecModel::from(options))));
+        s.set_selected(TRACKS_SORT.iter().position(|(id, ..)| *id == sort).unwrap_or(3) as i32);
+        s.set_descending(descending);
+    }
+
+    /// A new order reloads the Tracks page from its first page, at the top.
+    fn pick_tracks_sort(self: &Rc<Self>, index: i32) {
+        {
+            let mut cfg = self.cfg.borrow_mut();
+            let cfg = &mut *cfg;
+            pick_tracks_sort(&mut cfg.tracks_sort, &mut cfg.tracks_sort_desc, index);
+        }
+        self.show_tracks_sort();
+        self.save();
+        let nav = self.ui.global::<Nav>();
+        nav.set_scroll_y(0.0);
+        nav.set_scroll_row(0);
+        nav.set_scroll_within(0.0);
+        nav.set_restore(nav.get_restore().wrapping_add(1));
+        self.loaded.borrow_mut().remove(&3);
+        self.load_tracks();
     }
 
     /// The Albums page's Sort menu, showing the saved choice.
@@ -1938,12 +2249,13 @@ impl App {
     }
 
     /// A sort option was picked in the Sort menu of the page on screen.
-    pub fn sort_pick(&self, index: i32) {
+    pub fn sort_pick(self: &Rc<Self>, index: i32) {
         match self.route() {
             // The playlist's only option: picking it again flips the direction.
             Route::Playlist(_) if index == 0 => self.toggle_playlist_order(),
             Route::Page(4) => self.pick_playlists_sort(index),
             Route::Page(1) => self.pick_albums_sort(index),
+            Route::Page(3) => self.pick_tracks_sort(index),
             _ => {}
         }
     }
@@ -2110,6 +2422,57 @@ impl App {
             self.set_list(l, Vec::new(), false);
         }
         self.ui.global::<Lib>().set_tracks_status("".into());
+    }
+}
+
+/// Show `radios` (newest first) in `order`, the order taken when the page was opened, so
+/// playing one doesn't move it. A radio made or removed changes the set: then the current
+/// order is taken instead.
+fn keep_order(radios: &mut [crate::config::SavedStation], order: &mut Vec<String>) {
+    let same = order.len() == radios.len() && radios.iter().all(|s| order.contains(&s.key));
+    if same {
+        radios.sort_by_key(|s| order.iter().position(|k| *k == s.key));
+    } else {
+        *order = radios.iter().map(|s| s.key.clone()).collect();
+    }
+}
+
+#[cfg(test)]
+mod radio_order_tests {
+    use super::*;
+
+    fn station(key: &str) -> crate::config::SavedStation {
+        crate::config::SavedStation { key: key.into(), mine: true, ..Default::default() }
+    }
+
+    #[test]
+    fn my_radios_keep_their_order_until_the_set_changes() {
+        let mut order = vec!["a".to_string(), "b".into(), "c".into()];
+        // "c" was just played, so the saved list (newest first) has it in front.
+        let mut shown = vec![station("c"), station("a"), station("b")];
+        keep_order(&mut shown, &mut order);
+        assert_eq!(shown.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(), ["a", "b", "c"], "playing one doesn't move it");
+        // A new radio: the set changed, so the current order is taken.
+        let mut shown = vec![station("d"), station("c"), station("a"), station("b")];
+        keep_order(&mut shown, &mut order);
+        assert_eq!(order, ["d", "c", "a", "b"]);
+        // One removed: likewise.
+        let mut shown = vec![station("c"), station("a"), station("b")];
+        keep_order(&mut shown, &mut order);
+        assert_eq!(order, ["c", "a", "b"]);
+    }
+}
+
+/// Replace a model's rows; with the same count only the changed rows are updated (no reset).
+fn replace_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
+    if model.row_count() != rows.len() {
+        model.set_vec(rows);
+        return;
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        if model.row_data(i).as_ref() != Some(&row) {
+            model.set_row_data(i, row);
+        }
     }
 }
 

@@ -1214,6 +1214,13 @@ impl App {
     pub fn show_player_window(&self) {
         let _ = self.mini.show();
         self.mini.window().set_minimized(false);
+        // The main window's sidebar artwork rolls away while the mini player shows it (Adaptive).
+        self.ui.global::<Player>().set_mini_open(true);
+    }
+
+    pub fn hide_player_window(&self) {
+        let _ = self.mini.hide();
+        self.ui.global::<Player>().set_mini_open(false);
     }
 
     /// Tint the mini player with the colours of cover `id` (none: neutral).
