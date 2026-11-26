@@ -431,8 +431,13 @@ fn wire_library(lib: Lib) {
                 }
                 "mix" => start_mix(app, card.id.to_string(), None, card.title.to_string()),
                 _ => {
+                    let generation = app.library_gen.get();
                     app.task(|app| async move {
                         let Some(tracks) = card_tracks(&app, &card).await else { return };
+                        // Another library was picked meanwhile: its queue stays as it is.
+                        if action != "download" && app.library_gen.get() != generation {
+                            return;
+                        }
                         if card.kind == 2 && !tracks.is_empty() && matches!(action.as_str(), "play" | "shuffle") {
                             app.record_playlist_activity(card.id.as_str(), true);
                         }
@@ -453,8 +458,12 @@ fn wire_library(lib: Lib) {
     lib.on_shuffle_all(|| {
         with_app(|app| {
             let Some(c) = app.online() else { return };
+            let generation = app.library_gen.get();
             app.task(|app| async move {
                 if let Some(tracks) = app.fetch(async move { c.random_tracks(300).await }).await {
+                    if app.library_gen.get() != generation {
+                        return;
+                    }
                     app.play_tracks(tracks, 0, true);
                 }
             });
@@ -482,7 +491,17 @@ fn create_playlist(app: &Rc<App>, name: String, ids: Vec<String>) {
     let Some(c) = app.online() else { return };
     app.task(|app| async move {
         let n = name.clone();
+        let c2 = c.clone();
         if let Some(id) = app.fetch(async move { c.create_playlist(&n, &ids).await }).await {
+            // It belongs to the library it was made in (the first claim wins on the server).
+            if c2.medu() && !id.is_empty() {
+                let id = id.clone();
+                app.rt.spawn(async move {
+                    if let Err(e) = c2.claim_playlist_library(&id).await {
+                        eprintln!("MĒDU Server: playlist library failed: {e:#}");
+                    }
+                });
+            }
             app.record_playlist_activity(&id, false);
             app.toast(format!("Created playlist “{name}”"));
             app.load_playlists();
@@ -500,9 +519,23 @@ fn radio_name(title: &str) -> String {
 /// `seed` is the track it started from, played first (cards have none).
 fn start_mix(app: &Rc<App>, id: String, seed: Option<Track>, title: String) {
     let Some(c) = app.online() else { return };
+    start_mix_in(app, c, id, seed, title);
+}
+
+/// As `start_mix`, with `c` limited to the library the radio plays from.
+fn start_mix_in(app: &Rc<App>, c: Client, id: String, seed: Option<Track>, title: String) {
     let name = radio_name(&title);
     app.toast_busy("Starting radio…", name.clone());
+    let generation = app.library_gen.get();
     app.task(|app| async move {
+        // Another library was picked while it started: drop it, that library's queue stays.
+        let switched = |app: &Rc<App>| {
+            let switched = app.library_gen.get() != generation;
+            if switched {
+                app.toast_clear_busy();
+            }
+            switched
+        };
         let shuffle_off = |app: &Rc<App>| {
             if app.q.borrow().shuffle {
                 app.toggle_shuffle();
@@ -517,6 +550,9 @@ fn start_mix(app: &Rc<App>, id: String, seed: Option<Track>, title: String) {
                     anyhow::Ok((session, picks))
                 })
                 .await;
+            if switched(&app) {
+                return;
+            }
             match radio {
                 Some(Ok((session, picks))) if !picks.tracks.is_empty() => {
                     let seed_id = seed.as_ref().map(|t| t.id.clone());
@@ -550,7 +586,7 @@ fn start_mix(app: &Rc<App>, id: String, seed: Option<Track>, title: String) {
                     app.toast(name);
                     // Radio top-ups run here; another device just gets this first batch.
                     if app.target.borrow().is_none() {
-                        app.start_radio(session, title, picks.exhausted);
+                        app.start_radio(session, title, picks.exhausted, c.library.clone());
                     }
                     return;
                 }
@@ -558,7 +594,11 @@ fn start_mix(app: &Rc<App>, id: String, seed: Option<Track>, title: String) {
                 _ => {}
             }
         }
-        match app.fetch(async move { c.instant_mix(&id).await }).await {
+        let mix = app.fetch(async move { c.instant_mix(&id).await }).await;
+        if switched(&app) {
+            return;
+        }
+        match mix {
             Some(tracks) if !tracks.is_empty() => {
                 shuffle_off(&app);
                 app.play_tracks(tracks, 0, false);
@@ -574,12 +614,18 @@ fn start_mix(app: &Rc<App>, id: String, seed: Option<Track>, title: String) {
 /// Start a radio: an artist's goes through `start_mix`; a sound's plays its vibe matches
 /// (shuffled, so each start differs), then carries on from the best match, endlessly.
 fn start_station(app: &Rc<App>, station: config::SavedStation) {
-    if station.kind == "artist" {
-        return start_mix(app, station.query.clone(), None, station.title.clone());
+    let Some(mut c) = app.online() else { return };
+    // A radio plays from the library it was made in ("" = All Libraries), whatever is selected.
+    if let Some(library) = &station.library_id {
+        c.library = Some(library.clone()).filter(|l| !l.is_empty());
     }
-    let Some(c) = app.online() else { return };
+    if station.kind == "artist" {
+        return start_mix_in(app, c, station.query.clone(), None, station.title.clone());
+    }
     let name = radio_name(&station.title);
+    let library = c.library.clone();
     app.toast_busy("Starting radio…", name.clone());
+    let generation = app.library_gen.get();
     app.task(|app| async move {
         let (query, steering) = (station.query.clone(), station.steering.clone());
         let found = app
@@ -594,18 +640,22 @@ fn start_station(app: &Rc<App>, station: config::SavedStation) {
                 anyhow::Ok((picks.tracks, session))
             })
             .await;
+        if app.library_gen.get() != generation {
+            // Another library was picked meanwhile: its queue stays as it is.
+            return app.toast_clear_busy();
+        }
         match found {
             Some(Ok((mut tracks, session))) if !tracks.is_empty() => {
                 use rand::seq::SliceRandom;
                 tracks.shuffle(&mut rand::thread_rng());
                 let backlog = tracks.split_off(tracks.len().min(20));
-                app.set_station_cover(&station.key, &tracks[0].image_id);
+                app.set_station_cover(&station, &tracks[0].image_id);
                 if app.q.borrow().shuffle {
                     app.toggle_shuffle();
                 }
                 app.play_tracks(tracks, 0, false);
                 if app.target.borrow().is_none() {
-                    app.start_radio_with(session, station.title.clone(), false, backlog);
+                    app.start_radio_with(session, station.title.clone(), false, backlog, library.clone());
                 }
                 app.toast(name);
             }
@@ -797,6 +847,9 @@ fn wire_settings(app: &Rc<App>) {
             app.ui.global::<Prefs>().set_medu_server(false);
             app.cfg.borrow_mut().session = None;
             app.cfg.borrow_mut().library = None;
+            app.cfg.borrow_mut().library_name.clear();
+            // The other libraries' queues were this account's, like the one just cleared.
+            app.cfg.borrow_mut().library_queues.clear();
             app.save();
             app.reset_library();
             app.ui.global::<Auth>().set_signed_in(false);
@@ -804,19 +857,18 @@ fn wire_settings(app: &Rc<App>) {
     });
     prefs.on_library_selected(|index| {
         with_app(|app| {
-            let id = if index <= 0 { None } else { LIBRARY_IDS.with(|l| l.borrow().get(index as usize - 1).cloned()) };
-            if app.cfg.borrow().library == id {
-                return;
+            let id = if index <= 0 {
+                None
+            } else {
+                // A library the list (being reloaded) doesn't have: not a choice of All Libraries.
+                let Some((id, name)) = LIBRARY_IDS.with(|l| l.borrow().get(index as usize - 1).cloned()) else { return };
+                app.cfg.borrow_mut().library_name = name;
+                Some(id)
+            };
+            if id.is_none() {
+                app.cfg.borrow_mut().library_name.clear();
             }
-            app.cfg.borrow_mut().library = id.clone();
-            app.save();
-            if let Some(c) = app.client.borrow_mut().as_mut() {
-                c.library = id;
-            }
-            // Everything on screen came from the old selection.
-            app.reset_library();
-            app.load_playlists();
-            app.show();
+            select_library(app, id);
         })
     });
     prefs.on_clear_cache(|| {
@@ -857,6 +909,7 @@ fn wire_settings(app: &Rc<App>) {
                             cfg.session = Some(session.clone());
                             cfg.offline = false;
                             cfg.library = None;
+                            cfg.library_name.clear();
                         }
                         app.ui.global::<Prefs>().set_offline(false);
                         app.save();
@@ -1543,24 +1596,60 @@ fn set_mini_mode(app: &Rc<App>, mini: bool) {
     });
 }
 
+/// Show music library `id` (`None` = All Libraries): its queue and radio come back, the old
+/// one's are kept for later, and the pages load anew.
+fn select_library(app: &Rc<App>, id: Option<String>) {
+    if config::library_key(app.cfg.borrow().library.as_deref()) == config::library_key(id.as_deref()) {
+        app.save();
+        return;
+    }
+    app.switch_library(id);
+    // Everything on screen came from the old selection.
+    app.reset_library();
+    app.load_playlists();
+    app.show();
+}
+
 thread_local! {
-    /// Ids of the music libraries listed in Settings, in the order shown (after "All Libraries").
-    static LIBRARY_IDS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// (id, name) of the music libraries listed in Settings, in the order shown (after "All Libraries").
+    static LIBRARY_IDS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Fill the music-library picker in Settings from the server.
 fn load_libraries(app: &Rc<App>) {
     let prefs = app.ui.global::<Prefs>();
-    prefs.set_library_names(ModelRc::from(Rc::new(VecModel::from(vec![SharedString::from("All Libraries")]))));
-    prefs.set_library_index(0);
+    // Until the server's list is here (or while offline), the selection is shown by its saved name.
+    let mut names = vec![SharedString::from("All Libraries")];
+    if app.cfg.borrow().library.is_some() {
+        let name = app.cfg.borrow().library_name.clone();
+        names.push(if name.is_empty() { "Selected library".into() } else { name.into() });
+    }
+    let index = names.len() as i32 - 1;
+    prefs.set_library_names(ModelRc::from(Rc::new(VecModel::from(names))));
+    prefs.set_library_index(index);
+    // Until the list is here, picking a library is ignored (never taken as All Libraries).
+    LIBRARY_IDS.with(|l| l.borrow_mut().clear());
     let Some(c) = app.client.borrow().clone() else { return };
     app.task(|app| async move {
         let Some(Ok(libs)) = app.bg(async move { c.music_libraries().await }).await else { return };
         let chosen = app.cfg.borrow().library.clone();
         let mut names = vec![SharedString::from("All Libraries")];
         names.extend(libs.iter().map(|(_, n)| SharedString::from(n.as_str())));
-        let index = chosen.and_then(|id| libs.iter().position(|(i, _)| *i == id)).map(|i| i + 1).unwrap_or(0);
-        LIBRARY_IDS.with(|l| *l.borrow_mut() = libs.into_iter().map(|(i, _)| i).collect());
+        let found = chosen.as_deref().and_then(|id| libs.iter().position(|(i, _)| config::norm_library(i) == config::norm_library(id)));
+        let index = found.map(|i| i + 1).unwrap_or(0);
+        if chosen.is_some() && found.is_none() {
+            // That library is gone from the server: back to All Libraries (its queue is kept).
+            app.cfg.borrow_mut().library_name.clear();
+            select_library(&app, None);
+        }
+        if let Some(i) = found {
+            // Renamed on the server, or saved before names were.
+            if app.cfg.borrow().library_name != libs[i].1 {
+                app.cfg.borrow_mut().library_name = libs[i].1.clone();
+                app.save();
+            }
+        }
+        LIBRARY_IDS.with(|l| *l.borrow_mut() = libs);
         let prefs = app.ui.global::<Prefs>();
         prefs.set_library_names(ModelRc::from(Rc::new(VecModel::from(names))));
         prefs.set_library_index(index as i32);

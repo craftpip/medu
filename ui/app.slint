@@ -1517,7 +1517,9 @@ component SettingsPage inherits Rectangle {
                 }
                 if root.tab == 0: Group {
                     title: "Library";
-                    footer: "Choose which Jellyfin music library MĒDU shows. All Libraries combines every library on the server. Playlists are always shown.";
+                    footer: Prefs.medu-server
+                        ? "Each library keeps its own queue, radios and playlists. Switching library hides them, never deletes them. All Libraries shows everything. Downloads always show."
+                        : "Each library keeps its own queue. Switching library hides it, never deletes it. Playlists and downloads always show.";
                     SettingRow {
                         title: "Music Library";
                         Select {

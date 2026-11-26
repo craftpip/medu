@@ -188,6 +188,8 @@ pub struct App {
     pub shown_queue: RefCell<(Option<String>, Vec<String>)>,
     /// The endless MĒDU Server radio feeding the queue, if one is playing.
     pub radio: RefCell<Option<crate::playback::Radio>>,
+    /// Bumped on each library switch: a queue load that started before it is dropped.
+    pub library_gen: Cell<u64>,
     /// Plain search results, kept so vibe matches can be put above them later.
     search_tracks: RefCell<Vec<Track>>,
     /// Radios from what this listener is into (MĒDU Server taste pills).
@@ -679,6 +681,7 @@ impl App {
             tick_timer: slint::Timer::default(),
             shown_queue: RefCell::new((None, Vec::new())),
             radio: RefCell::new(None),
+            library_gen: Cell::new(0),
             search_tracks: RefCell::new(Vec::new()),
             taste_radios: RefCell::new(Vec::new()),
             search_radio: RefCell::new(Vec::new()),
@@ -1327,10 +1330,10 @@ impl App {
         // opened anew or refreshed, not when one is played or on coming back to the page.
         let fresh = self.fresh_visit.replace(false);
         if (route == Route::Page(0) && fresh) || self.recent_order.borrow().is_empty() {
-            *self.recent_order.borrow_mut() = self.saved_radios().iter().take(RECENT_RADIOS).map(|s| s.key.clone()).collect();
+            *self.recent_order.borrow_mut() = self.saved_radios().iter().take(RECENT_RADIOS).map(crate::radios::ui_key).collect();
         }
         if route == Route::Page(15) && fresh {
-            *self.mine_order.borrow_mut() = self.saved_radios().iter().filter(|s| s.mine).map(|s| s.key.clone()).collect();
+            *self.mine_order.borrow_mut() = self.saved_radios().iter().filter(|s| s.mine).map(crate::radios::ui_key).collect();
         }
         self.refresh_radios();
         let nav = self.ui.global::<Nav>();
@@ -1661,9 +1664,11 @@ impl App {
     pub fn load_playlists(self: &Rc<Self>) {
         let Some(c) = self.online() else { return };
         let scope = self.playlist_scope();
+        let library = self.cfg.borrow().library.clone();
         self.task(|app| async move {
             if let Some(items) = app.fetch(async move { c.playlists().await }).await {
-                if app.playlist_scope() != scope {
+                // Signed in again, or another library picked, meanwhile.
+                if app.playlist_scope() != scope || app.cfg.borrow().library != library {
                     return;
                 }
                 {
@@ -1705,7 +1710,7 @@ impl App {
             image_id: s.image_id.clone().into(),
             has_image: image.is_some(),
             image: image.unwrap_or_default(),
-            key: s.key.clone().into(),
+            key: crate::radios::ui_key(s).into(),
             title: s.title.clone().into(),
             subtitle: crate::radios::subtitle(s).into(),
             tags: ModelRc::from(Rc::new(VecModel::from(s.tags.iter().map(|t| SharedString::from(t.as_str())).collect::<Vec<_>>()))),
@@ -1730,10 +1735,13 @@ impl App {
         }
     }
 
-    /// Radios played here or on the user's other devices, newest first (not removed ones).
+    /// Radios played here or on the user's other devices, newest first (not removed ones):
+    /// the selected library's, or with All Libraries every one.
     pub fn saved_radios(&self) -> Vec<crate::config::SavedStation> {
         let scope = self.playlist_scope();
-        self.cfg.borrow().radios.get(&scope).map(|l| l.iter().filter(|s| crate::radios::visible(s)).cloned().collect()).unwrap_or_default()
+        let cfg = self.cfg.borrow();
+        let selected = cfg.library.as_deref();
+        cfg.radios.get(&scope).map(|l| l.iter().filter(|s| crate::radios::visible_in(s, selected)).cloned().collect()).unwrap_or_default()
     }
 
     /// Share radios with the user's other devices through the MĒDU Server (like playlist
@@ -1759,7 +1767,7 @@ impl App {
                         app.save();
                         // Home's order is kept while it's open; a new radio from elsewhere joins.
                         if app.route() == Route::Page(0) {
-                            *app.recent_order.borrow_mut() = app.saved_radios().iter().take(RECENT_RADIOS).map(|s| s.key.clone()).collect();
+                            *app.recent_order.borrow_mut() = app.saved_radios().iter().take(RECENT_RADIOS).map(crate::radios::ui_key).collect();
                         }
                         app.refresh_radios();
                     }
@@ -1779,7 +1787,7 @@ impl App {
         keep_order(&mut mine, &mut self.mine_order.borrow_mut());
         lib.set_my_radios(self.station_model(&mine));
         let order = self.recent_order.borrow().clone();
-        let recent: Vec<_> = order.iter().filter_map(|k| saved.iter().find(|s| &s.key == k).cloned()).collect();
+        let recent: Vec<_> = order.iter().filter_map(|k| saved.iter().find(|s| crate::radios::is_ui_key(s, k)).cloned()).collect();
         lib.set_recent_radios(self.station_model(&recent));
         let taste = if medu { self.taste_radios.borrow().clone() } else { Vec::new() };
         lib.set_taste_radios(self.station_model(&taste));
@@ -1794,9 +1802,10 @@ impl App {
             return;
         }
         let scope = self.playlist_scope();
+        let library = self.cfg.borrow().library.clone();
         self.task(|app| async move {
             match app.bg(async move { c.taste().await }).await {
-                Some(Ok(pills)) if app.playlist_scope() == scope => {
+                Some(Ok(pills)) if app.playlist_scope() == scope && app.cfg.borrow().library == library => {
                     let mut stations: Vec<_> = pills.iter().map(crate::radios::from_pill).collect();
                     // Keep covers already found, so a reload doesn't flash.
                     for s in stations.iter_mut().filter(|s| s.image_id.is_empty()) {
@@ -1829,7 +1838,7 @@ impl App {
                     }
                 }
                 if app.saved_radios().iter().any(|t| t.key == s.key && t.image_id.is_empty()) {
-                    app.set_station_cover(&s.key, &image);
+                    app.set_station_cover(&s, &image);
                 }
                 app.refresh_radios();
             });
@@ -1865,15 +1874,21 @@ impl App {
         });
     }
 
-    /// The radio just started: its cover is the first song's.
-    pub fn set_station_cover(self: &Rc<Self>, key: &str, image_id: &str) {
+    /// The radio just started: its cover is the first song's. A radio not saved yet (Your
+    /// radios, a search's) gives it to the shown saved radio with the same key.
+    pub fn set_station_cover(self: &Rc<Self>, station: &crate::config::SavedStation, image_id: &str) {
         if image_id.is_empty() {
             return;
         }
+        let key = station.key.as_str();
         {
             let scope = self.playlist_scope();
             let mut cfg = self.cfg.borrow_mut();
-            if let Some(s) = cfg.radios.get_mut(&scope).and_then(|l| l.iter_mut().find(|s| s.key == key)) {
+            let selected = cfg.library.clone();
+            let matches = |s: &crate::config::SavedStation| {
+                crate::radios::same(s, station) || (station.library_id.is_none() && s.key == key && crate::radios::visible_in(s, selected.as_deref()))
+            };
+            if let Some(s) = cfg.radios.get_mut(&scope).and_then(|l| l.iter_mut().find(|s| matches(s))) {
                 s.image_id = image_id.into();
             }
         }
@@ -1886,13 +1901,19 @@ impl App {
         self.sync_radios();
     }
 
-    fn find_station(&self, key: &str) -> Option<crate::config::SavedStation> {
+    /// The radio the pages call `ui_key`. One not saved yet is made in the selected library.
+    fn find_station(&self, ui_key: &str) -> Option<crate::config::SavedStation> {
         let search = self.search_radio.borrow().clone();
-        search
+        let mut station = search
             .into_iter()
             .chain(self.saved_radios())
             .chain(self.taste_radios.borrow().iter().cloned())
-            .find(|s| s.key == key)
+            .find(|s| crate::radios::is_ui_key(s, ui_key))?;
+        let saved = self.saved_radios().iter().any(|s| crate::radios::same(s, &station));
+        if !saved && station.library_id.is_none() {
+            station.library_id = Some(self.cfg.borrow().library.clone().unwrap_or_default());
+        }
+        Some(station)
     }
 
     /// Play a radio and keep it in My radios / Recent radios.
@@ -1914,12 +1935,13 @@ impl App {
         self.refresh_radios();
     }
 
-    pub fn forget_station(self: &Rc<Self>, key: &str) {
+    pub fn forget_station(self: &Rc<Self>, ui_key: &str) {
+        let Some(station) = self.saved_radios().into_iter().find(|s| crate::radios::is_ui_key(s, ui_key)) else { return };
         {
             let scope = self.playlist_scope();
             let mut cfg = self.cfg.borrow_mut();
             if let Some(list) = cfg.radios.get_mut(&scope) {
-                crate::radios::remove(list, key, activity_time());
+                crate::radios::remove(list, &station, activity_time());
             }
         }
         self.save();
@@ -1957,6 +1979,8 @@ impl App {
         });
     }
 
+    /// Server/user scope of what is kept per account (playlist activity, radios). Radios are
+    /// told apart by library inside it, by their own `library_id`.
     fn playlist_scope(&self) -> String {
         self.cfg.borrow().session.as_ref()
             .map(|session| format!("{}|{}", session.server.trim_end_matches('/'), session.user_id))
@@ -2418,7 +2442,10 @@ impl App {
         for m in self.cards.all() {
             m.set_vec(Vec::new());
         }
-        for l in [L_TRACKS, L_DETAIL, L_SEARCH, L_FAV, L_HISTORY, L_ARTIST, L_TOP, L_RECENT] {
+        self.search_radio.borrow_mut().clear();
+        self.recent_order.borrow_mut().clear();
+        self.mine_order.borrow_mut().clear();
+        for l in [L_TRACKS, L_DETAIL, L_SEARCH, L_FAV, L_HISTORY, L_ARTIST, L_TOP, L_RECENT, L_RADIO] {
             self.set_list(l, Vec::new(), false);
         }
         self.ui.global::<Lib>().set_tracks_status("".into());
@@ -2429,11 +2456,12 @@ impl App {
 /// playing one doesn't move it. A radio made or removed changes the set: then the current
 /// order is taken instead.
 fn keep_order(radios: &mut [crate::config::SavedStation], order: &mut Vec<String>) {
-    let same = order.len() == radios.len() && radios.iter().all(|s| order.contains(&s.key));
+    let keys: Vec<String> = radios.iter().map(crate::radios::ui_key).collect();
+    let same = order.len() == radios.len() && keys.iter().all(|k| order.contains(k));
     if same {
-        radios.sort_by_key(|s| order.iter().position(|k| *k == s.key));
+        radios.sort_by_key(|s| order.iter().position(|k| crate::radios::is_ui_key(s, k)));
     } else {
-        *order = radios.iter().map(|s| s.key.clone()).collect();
+        *order = keys;
     }
 }
 
@@ -2447,7 +2475,8 @@ mod radio_order_tests {
 
     #[test]
     fn my_radios_keep_their_order_until_the_set_changes() {
-        let mut order = vec!["a".to_string(), "b".into(), "c".into()];
+        let keys = |k: &[&str]| k.iter().map(|k| crate::radios::ui_key(&station(k))).collect::<Vec<_>>();
+        let mut order = keys(&["a", "b", "c"]);
         // "c" was just played, so the saved list (newest first) has it in front.
         let mut shown = vec![station("c"), station("a"), station("b")];
         keep_order(&mut shown, &mut order);
@@ -2455,11 +2484,17 @@ mod radio_order_tests {
         // A new radio: the set changed, so the current order is taken.
         let mut shown = vec![station("d"), station("c"), station("a"), station("b")];
         keep_order(&mut shown, &mut order);
-        assert_eq!(order, ["d", "c", "a", "b"]);
+        assert_eq!(order, keys(&["d", "c", "a", "b"]));
         // One removed: likewise.
         let mut shown = vec![station("c"), station("a"), station("b")];
         keep_order(&mut shown, &mut order);
-        assert_eq!(order, ["c", "a", "b"]);
+        assert_eq!(order, keys(&["c", "a", "b"]));
+        // The same vibe made in another library is another radio.
+        let mut other = station("a");
+        other.library_id = Some("lib".into());
+        let mut shown = vec![station("c"), station("a"), station("b"), other];
+        keep_order(&mut shown, &mut order);
+        assert_eq!(order.len(), 4);
     }
 }
 

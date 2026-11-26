@@ -247,3 +247,17 @@ impl App {
         self.ui.global::<Lib>().set_jobs(ModelRc::from(Rc::new(VecModel::from(jobs))));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn index_entries_with_a_library_still_load() {
+        // Downloads aren't kept per library; an index written while they were still loads.
+        let mut v = serde_json::to_value(Entry { track: Track { id: "a".into(), ..Default::default() }, file: "a.flac".into(), bytes: 1 }).unwrap();
+        v["library_id"] = "liba".into();
+        let e: Entry = serde_json::from_value(v).unwrap();
+        assert_eq!((e.track.id.as_str(), e.file.as_str(), e.bytes), ("a", "a.flac", 1));
+    }
+}
