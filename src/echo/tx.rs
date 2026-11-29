@@ -31,6 +31,9 @@ pub enum Cmd {
 
 /// A receiver that has answered nothing for this long shows as not responding.
 const QUIET: Duration = Duration::from_secs(3);
+/// ...and after this long it is gone (its app was closed, its phone lost the network, or its
+/// BYE was lost): its row goes, and when no receiver is left the stream stops.
+const GONE: Duration = Duration::from_secs(15);
 
 /// One receiver as the UI shows it.
 #[derive(Clone, Debug, Default)]
@@ -54,6 +57,10 @@ pub struct Stats {
     pub level: f32,
     /// The highest peak sent since the stream started, 0–1 (for scripts/echo-e2e.sh).
     pub max_level: f32,
+    /// Receivers that left or went quiet for good, not yet told to the UI.
+    pub gone: Vec<String>,
+    /// A receiver answered at some point (so an empty list means everyone left).
+    pub answered: bool,
 }
 
 struct Rx {
@@ -62,6 +69,8 @@ struct Rx {
     addr: Option<SocketAddr>,
     /// When anything last came back from it (pongs every 500 ms while it listens).
     heard: Option<Instant>,
+    /// When it answered the offer (or first showed up).
+    since: Instant,
 }
 
 pub struct Config {
@@ -185,6 +194,13 @@ impl Net {
                         let r = self.receiver(&device);
                         r.stat.name = name;
                         r.candidates = candidates;
+                        if r.stat.left {
+                            // It left and joined again (a new socket): start over.
+                            r.stat = ReceiverStat { name: r.stat.name.clone(), ..Default::default() };
+                            r.addr = None;
+                            r.heard = None;
+                        }
+                        r.since = Instant::now();
                     }
                     Ok(Cmd::Relay { device, joined }) => {
                         self.receiver(&device).stat.relayed = joined;
@@ -245,7 +261,10 @@ impl Net {
             }
             if now.duration_since(last_stats) >= Duration::from_millis(200) {
                 last_stats = now;
+                let gone = self.drop_gone(now);
                 let mut s = self.stats.lock().unwrap();
+                s.gone.extend(gone);
+                s.answered |= !self.receivers.is_empty();
                 s.receivers = self
                     .receivers
                     .values()
@@ -261,12 +280,33 @@ impl Net {
         }
     }
 
+    /// Forget receivers that said BYE, or that nothing has come back from for [`GONE`]
+    /// (counted from when they answered, for one that never connected). Returns their names.
+    fn drop_gone(&mut self, now: Instant) -> Vec<String> {
+        let gone: Vec<String> = self
+            .receivers
+            .iter()
+            .filter(|(_, r)| r.stat.left || now.duration_since(r.heard.unwrap_or(r.since)) > GONE)
+            .map(|(d, _)| d.clone())
+            .collect();
+        gone.iter()
+            .filter_map(|d| {
+                let r = self.receivers.remove(d)?;
+                self.by_addr.retain(|_, x| x != d);
+                self.relay_listeners.remove(d);
+                eprintln!("echo: {} {}", r.stat.name, if r.stat.left { "left" } else { "stopped answering" });
+                Some(r.stat.name)
+            })
+            .collect()
+    }
+
     fn receiver(&mut self, device: &str) -> &mut Rx {
         self.receivers.entry(device.to_string()).or_insert_with(|| Rx {
             stat: ReceiverStat { name: device.to_string(), ..Default::default() },
             candidates: Vec::new(),
             addr: None,
             heard: None,
+            since: Instant::now(),
         })
     }
 

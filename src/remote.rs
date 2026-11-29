@@ -225,7 +225,7 @@ impl App {
 /// Run a command from another device. It is meant for this computer's own player,
 /// even while this computer controls some other device.
 pub fn handle(app: &Rc<App>, cmd: RemoteCommand) {
-    if std::env::var_os("CADENZA_REMOTE_LOG").is_some() {
+    if std::env::var_os("MEDU_REMOTE_LOG").is_some() {
         let short = match &cmd {
             RemoteCommand::Play { ids, start_index, start_position, mode } => format!("Play {mode:?} {} ids from {start_index} at {start_position:.1}s", ids.len()),
             c => format!("{c:?}"),

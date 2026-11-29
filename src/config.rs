@@ -301,15 +301,28 @@ pub struct Paths {
 
 impl Paths {
     pub fn new() -> Paths {
-        // CADENZA_HOME keeps everything under one folder (portable installs, testing).
-        let (config, cache, data) = match std::env::var_os("CADENZA_HOME") {
+        // MEDU_HOME keeps everything under one folder (portable installs, testing).
+        let (config, cache, data) = match std::env::var_os("MEDU_HOME") {
             Some(home) => {
                 let home = PathBuf::from(home);
                 (home.join("config"), home.join("cache"), home.join("data"))
             }
             None => {
-                let dirs = directories::ProjectDirs::from("", "", "cadenza").expect("home directory");
-                (dirs.config_dir().to_path_buf(), dirs.cache_dir().to_path_buf(), dirs.data_dir().to_path_buf())
+                let dirs = directories::ProjectDirs::from("", "", "medu").expect("home directory");
+                let (config, cache, data) =
+                    (dirs.config_dir().to_path_buf(), dirs.cache_dir().to_path_buf(), dirs.data_dir().to_path_buf());
+                // The app was called "cadenza" before; move its folders over once.
+                if let Some(old) = directories::ProjectDirs::from("", "", "cadenza") {
+                    for (from, to) in [(old.config_dir(), &config), (old.cache_dir(), &cache), (old.data_dir(), &data)] {
+                        if from != to.as_path() && from.exists() && !to.exists() {
+                            if let Some(parent) = to.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                            let _ = std::fs::rename(from, to);
+                        }
+                    }
+                }
+                (config, cache, data)
             }
         };
         let p = Paths {

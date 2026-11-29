@@ -53,7 +53,7 @@ fn main() -> Result<(), slint::PlatformError> {
             .select()?;
     }
     #[cfg(target_os = "linux")]
-    slint::set_xdg_app_id("cadenza")?;
+    slint::set_xdg_app_id("medu")?;
 
     let paths = config::Paths::new();
     let cfg = config::Config::load(&paths);
@@ -114,7 +114,7 @@ fn main() -> Result<(), slint::PlatformError> {
     app.restore_queue();
     if app.client.borrow().is_some() {
         signed_in(&app);
-    } else if let Some(s) = std::env::var("CADENZA_SERVER").ok().filter(|s| !s.is_empty()) {
+    } else if let Some(s) = std::env::var("MEDU_SERVER").ok().filter(|s| !s.is_empty()) {
         app.ui.global::<Auth>().set_server(s.into());
     }
 
@@ -123,7 +123,7 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(instance) = &instance {
         instance.ready();
     }
-    if let Ok(script) = std::env::var("CADENZA_SCRIPT") {
+    if let Ok(script) = std::env::var("MEDU_SCRIPT") {
         run_script(&app, script);
     }
     slint::run_event_loop_until_quit()?;
@@ -1208,7 +1208,7 @@ fn setup_media_controls(app: &Rc<App>) {
     if hwnd.is_none() {
         return;
     }
-    let config = souvlaki::PlatformConfig { dbus_name: "cadenza", display_name: jellyfin::CLIENT_NAME, hwnd };
+    let config = souvlaki::PlatformConfig { dbus_name: "medu", display_name: jellyfin::CLIENT_NAME, hwnd };
     match souvlaki::MediaControls::new(config) {
         Ok(mut controls) => {
             let attached = controls.attach(|ev| {
@@ -1222,7 +1222,7 @@ fn setup_media_controls(app: &Rc<App>) {
     }
 }
 
-/// Tiny automation hook used for testing: `CADENZA_SCRIPT="wait:2;page:1;shot:/tmp/a.png;quit"`.
+/// Tiny automation hook used for testing: `MEDU_SCRIPT="wait:2;page:1;shot:/tmp/a.png;quit"`.
 fn run_script(app: &Rc<App>, script: String) {
     app.task(|app| async move {
         for step in script.split(';') {
@@ -1265,6 +1265,11 @@ fn run_script(app: &Rc<App>, script: String) {
                 }
                 "eq" => app.ui.global::<Prefs>().invoke_eq_preset(arg.parse().unwrap_or(1)),
                 "mini" => app.ui.global::<Player>().invoke_show_mini(),
+                // Play on this computer: stop following another device, without moving its music.
+                "here" => {
+                    app.party_hold.set(Some(std::time::Instant::now() + Duration::from_secs(30)));
+                    app.release_target();
+                }
                 // Layout checks without a server: the signed-in window with a made-up track.
                 "fake-track" => {
                     app.ui.global::<Auth>().set_signed_in(true);

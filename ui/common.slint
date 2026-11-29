@@ -910,7 +910,8 @@ export component Bar inherits Rectangle {
     in property <bool> knob: true;
     in property <color> track-color: Theme.track;
     in property <color> fill-color: Theme.text;
-    in property <color> hot-color: Theme.accent;
+    // Not the accent: the gray default made the played part and the hover too faint to read.
+    in property <color> hot-color: Theme.text;
     in property <color> knob-color: Theme.text;
     out property <bool> dragging: ta.pressed;
     property <float> drag-value;

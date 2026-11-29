@@ -7,8 +7,8 @@
 #
 # 1. A private null sink (medu_echo_test) and a 10 s, 1 kHz tone at amplitude 0.5 played into it.
 # 2. A scratch test copy of MĒDU ("Echo Test", its own device id, volume 0, Echo receiving off)
-#    that captures that sink (CADENZA_ECHO_CAPTURE_TARGET) and streams it to the receiver;
-#    `relay` adds CADENZA_ECHO_FORCE_RELAY=1.
+#    that captures that sink (MEDU_ECHO_CAPTURE_TARGET) and streams it to the receiver;
+#    `relay` adds MEDU_ECHO_FORCE_RELAY=1.
 # 3. The receiver's `EchoStats` lines (tag MEDU) from adb logcat, the sender's `echo-state`.
 # 4. PASS when: audio frames received ≥ 90 % of the sound frames sent, the received peak is
 #    within ±3 dB of 0.5, and the path is the expected one.
@@ -16,7 +16,7 @@
 # The receiver's media volume is 0 for the run and restored afterwards; the test copy's
 # device is removed from the server at the end. The user's own MĒDU and config are untouched.
 #
-# Env: CADENZA_BIN (default target/debug/cadenza), MEDU_CONFIG (default ~/.config/cadenza/config.json),
+# Env: MEDU_BIN (default target/debug/medu), MEDU_CONFIG (default ~/.config/medu/config.json),
 #      ECHO_E2E_KEEP=1 keeps the scratch folder.
 set -uo pipefail
 
@@ -25,8 +25,8 @@ WANT=${2:-udp}
 QUALITY=${3:-${ECHO_E2E_QUALITY:-lossless}}
 case $QUALITY in lossless) Q=0 ;; high) Q=1 ;; standard) Q=2 ;; saver) Q=3 ;; *) echo "quality: lossless|high|standard|saver" >&2; exit 2 ;; esac
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-BIN=${CADENZA_BIN:-$ROOT/target/debug/cadenza}
-USER_CONFIG=${MEDU_CONFIG:-$HOME/.config/cadenza/config.json}
+BIN=${MEDU_BIN:-$ROOT/target/debug/medu}
+USER_CONFIG=${MEDU_CONFIG:-$HOME/.config/medu/config.json}
 SINK=medu_echo_test
 TONE_SECS=10
 LEAD_SECS=4        # after echo-start: join, path settles (the relay fallback takes ~1.5 s)
@@ -151,9 +151,9 @@ SCRIPT="wait:4;echo-state;echo-start:all@$RID"
 for _ in $(seq 1 "$STATE_SECS"); do SCRIPT+=";wait:1;echo-state"; done
 SCRIPT+=";echo-stop;wait:2;echo-state;quit"
 EXTRA=()
-[ "$WANT" = relay ] && EXTRA+=(CADENZA_ECHO_FORCE_RELAY=1)
+[ "$WANT" = relay ] && EXTRA+=(MEDU_ECHO_FORCE_RELAY=1)
 log "starting the test copy"
-env CADENZA_HOME="$WORK/home" CADENZA_SCRIPT="$SCRIPT" CADENZA_ECHO_CAPTURE_TARGET=$SINK "${EXTRA[@]}" \
+env MEDU_HOME="$WORK/home" MEDU_SCRIPT="$SCRIPT" MEDU_ECHO_CAPTURE_TARGET=$SINK "${EXTRA[@]}" \
   "$(dirname "$0")/isolated-run.sh" "$BIN" > "$WORK/desktop.txt" 2>&1 &
 APP_PID=$!
 
