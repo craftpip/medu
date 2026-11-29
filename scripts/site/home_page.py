@@ -38,9 +38,9 @@ page("index.html", "Home",
   <div class="shade" aria-hidden="true"></div>
   <div class="wrap">
     <img class="hero-logo themed reveal in" src="assets/logo-on-dark.svg" data-dark="assets/logo-on-dark.svg" data-light="assets/logo-on-light.svg" width="220" height="220" alt="MĒDU logo">
-    <span class="eyebrow reveal in">The Jellyfin music player</span>
-    <h1 data-split>Your music <em>deserves this.</em></h1>
-    <p class="lede reveal" style="--d:500">MĒDU is a native player for the music you own, on Linux, Windows, macOS and Android. Made with love, and polished until there was nothing left to polish. We think it's the best Jellyfin music player there is, and we'd love you to hear why.</p>
+    <span class="eyebrow reveal in">Made with love, only for Jellyfin</span>
+    <h1 data-split>Your Jellyfin music <em>deserves this.</em></h1>
+    <p class="lede reveal" style="--d:500">MĒDU is a music player made only for Jellyfin: a native player for the music on your own Jellyfin server, on Linux, Windows, macOS and Android. Made with love, and polished until there was nothing left to polish. We think it's the best Jellyfin music player there is, and we'd love you to hear why.</p>
     <div class="cta reveal" style="--d:700">
       <a class="btn primary" href="download.html"><svg><use href="#i-download"/></svg>Download MĒDU</a>
       <a class="btn ghost" href="#meet">See it move <svg><use href="#i-arrow"/></svg></a>

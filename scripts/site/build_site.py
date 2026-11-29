@@ -62,7 +62,7 @@ CUR = ' aria-current="page"'
 def page(file, title, description, body, og="assets/shots/desktop-d-home.webp"):
     links = "\n      ".join(
         f'<a href="{href}"{CUR if href == file else ""}>{name}</a>' for href, name in NAV)
-    full_title = "MĒDU · The Jellyfin music player, made with love" if file == "index.html" else f"{title} · MĒDU"
+    full_title = "MĒDU · The Jellyfin music player, made with love" if file == "index.html" else f"{title} · MĒDU for Jellyfin"
     html = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -224,9 +224,9 @@ page("desktop.html", "Desktop",
 <header class="page-hero">
   <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
   <div class="wrap">
-    <span class="eyebrow"><svg width="18" height="18"><use href="#i-monitor"/></svg>Desktop · Linux, Windows &amp; macOS</span>
-    <h1 data-split>Fast, native, and <em>built for big libraries.</em></h1>
-    <p class="lede">Written in Rust with a Slint interface, with no browser engine inside. It opens instantly, scrolls through tens of thousands of tracks without a stutter, and copes with a slow connection by buffering instead of breaking up.</p>
+    <span class="eyebrow"><svg width="18" height="18"><use href="#i-monitor"/></svg>Desktop · for Jellyfin · Linux, Windows &amp; macOS</span>
+    <h1 data-split>The Jellyfin player <em>your desktop deserves.</em></h1>
+    <p class="lede">Made only for Jellyfin, and built for big libraries. Written in Rust with a Slint interface, with no browser engine inside. It opens instantly, scrolls through tens of thousands of tracks without a stutter, and copes with a slow connection by buffering instead of breaking up.</p>
     <div class="cta"><a class="btn primary" href="download.html"><svg><use href="#i-download"/></svg>Download for desktop</a></div>
   </div>
 </header>
@@ -314,8 +314,8 @@ page("android.html", "Android",
   <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
   <div class="wrap split" style="align-items:center">
     <div>
-      <span class="eyebrow"><svg width="18" height="18"><use href="#i-phone"/></svg>Android</span>
-      <h1 data-split>The same player, <em>in your pocket.</em></h1>
+      <span class="eyebrow"><svg width="18" height="18"><use href="#i-phone"/></svg>Android · for Jellyfin</span>
+      <h1 data-split>Your Jellyfin music, <em>in your pocket.</em></h1>
       <p class="lede">Built with Kotlin, Jetpack Compose and Media3. It looks and feels like the desktop app, down to the colours, and it's made for the real world: patchy mobile data, a locked screen, and a pocket.</p>
       <div class="cta"><a class="btn primary" href="download.html"><svg><use href="#i-download"/></svg>Download the APK</a></div>
     </div>
@@ -369,7 +369,7 @@ page("echo.html", "MĒDU Echo",
 <header class="page-hero">
   <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
   <div class="wrap">
-    <span class="eyebrow"><svg width="18" height="18"><use href="#i-speaker"/></svg>MĒDU Echo · with MĒDU Server</span>
+    <span class="eyebrow"><svg width="18" height="18"><use href="#i-speaker"/></svg>MĒDU Echo · for Jellyfin, with MĒDU Server</span>
     <h1 data-split>Your computer's sound, <em>wherever you are.</em></h1>
     <p class="lede">Echo sends whatever your computer is playing (a film, a match, a game, a video call) live to your phone or another computer in the house. It plays over the music that's already on, so nothing pauses and nothing needs pairing.</p>
   </div>
@@ -457,7 +457,7 @@ page("party.html", "MĒDU Party",
   <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
   <div class="wrap split" style="align-items:center">
     <div>
-      <span class="eyebrow"><svg width="18" height="18"><use href="#i-cast"/></svg>MĒDU Party · with MĒDU Server</span>
+      <span class="eyebrow"><svg width="18" height="18"><use href="#i-cast"/></svg>MĒDU Party · for Jellyfin, with MĒDU Server</span>
       <h1 data-split>Start on the desk. <em>Finish on the phone.</em></h1>
       <p class="lede">Every device you're signed in on shows up in one list. Control any of them from any other, or bring what's playing to the device in your hand, same song, same second, same queue.</p>
     </div>
@@ -510,8 +510,8 @@ page("server.html", "MĒDU Server",
 <header class="page-hero">
   <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
   <div class="wrap">
-    <span class="eyebrow"><svg width="18" height="18"><use href="#i-server"/></svg>MĒDU Server · optional</span>
-    <h1 data-split>Discovery for the library <em>you already own.</em></h1>
+    <span class="eyebrow"><svg width="18" height="18"><use href="#i-server"/></svg>MĒDU Server · for Jellyfin · optional</span>
+    <h1 data-split>Discovery for your <em>Jellyfin library.</em></h1>
     <p class="lede"><b style="color:var(--text)">Optional.</b> MĒDU plays your Jellyfin library without it. Add it for rich suggestions, radio, MĒDU Echo and MĒDU Party. It's a gateway that sits in front of your Jellyfin server. Point any MĒDU app at it, sign in with your usual Jellyfin account, and your library starts to understand what you like. It all runs on your own hardware.</p>
     <div class="cta">
       <a class="btn primary" href="#setup"><svg><use href="#i-terminal"/></svg>Set it up</a>
@@ -691,7 +691,7 @@ page("download.html", "Download",
   <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
   <div class="wrap">
     <span class="eyebrow"><svg width="18" height="18"><use href="#i-download"/></svg>Download</span>
-    <h1 data-split>Get <em>MĒDU.</em></h1>
+    <h1 data-split>Get MĒDU <em>for Jellyfin.</em></h1>
     <p class="lede">Bring your own Jellyfin server. MĒDU plays what's already on it, beautifully.</p>
   </div>
 </header>
