@@ -791,44 +791,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
-name = "cadenza"
-version = "0.1.0"
-dependencies = [
- "aes-gcm",
- "anyhow",
- "chrono",
- "cpal",
- "directories",
- "futures-util",
- "i-slint-backend-testing",
- "image",
- "libc",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "opus",
- "pipewire",
- "rand 0.8.8",
- "raw-window-handle",
- "reqwest",
- "rtrb",
- "rubato",
- "serde",
- "serde_json",
- "slint",
- "slint-build",
- "socket2 0.5.10",
- "souvlaki",
- "symphonia",
- "tokio",
- "tokio-tungstenite",
- "urlencoding",
- "uuid",
- "wayland-client",
- "wayland-protocols",
- "zbus 5.19.0",
-]
-
-[[package]]
 name = "calloop"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3381,6 +3343,44 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "62bb907fe88d54d8d9ce32a3cceab4218ed2f6b7d35617cafe9adf84e43919cb"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "medu"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "chrono",
+ "cpal",
+ "directories",
+ "futures-util",
+ "i-slint-backend-testing",
+ "image",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "opus",
+ "pipewire",
+ "rand 0.8.8",
+ "raw-window-handle",
+ "reqwest",
+ "rtrb",
+ "rubato",
+ "serde",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "socket2 0.5.10",
+ "souvlaki",
+ "symphonia",
+ "tokio",
+ "tokio-tungstenite",
+ "urlencoding",
+ "uuid",
+ "wayland-client",
+ "wayland-protocols",
+ "zbus 5.19.0",
 ]
 
 [[package]]

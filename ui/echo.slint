@@ -545,19 +545,11 @@ export component EchoPanel inherits VerticalLayout {
 export component EchoSendBar inherits Rectangle {
     height: 44px;
     background: Theme.panel;
-    // Hairline on top, like the other panel edges; the live level runs along it.
+    // Hairline on top, like the other panel edges.
     Rectangle {
         y: 0;
         height: 1px;
         background: Theme.border;
-    }
-    Rectangle {
-        y: 0;
-        x: 0;
-        height: 2px;
-        width: parent.width * clamp(Echo.send-level * 1.4, 0, 1);
-        background: Theme.accent;
-        animate width { duration: 120ms; }
     }
     HorizontalLayout {
         padding-left: 16px;
@@ -572,6 +564,24 @@ export component EchoSendBar inherits Rectangle {
                 background: Theme.danger;
                 // A slow pulse: live.
                 opacity: 0.55 + 0.45 * abs(sin(360deg * animation-tick() / 1600ms));
+            }
+        }
+        // The sound being sent, as a little equalizer: bars that bounce with it and lie
+        // flat in silence (a line filling up read as a progress bar, not as audio).
+        HorizontalLayout {
+            width: 18px;
+            horizontal-stretch: 0;
+            spacing: 2px;
+            for i in 4: Rectangle {
+                property <float> level: clamp(Echo.send-level * 1.4, 0, 1);
+                property <float> wobble: 0.45 + 0.55 * abs(sin(360deg * animation-tick() / (520ms + i * 170ms) + i * 70deg));
+                y: (parent.height - self.height) / 2;
+                width: 3px;
+                height: 3px + 13px * self.level * self.wobble;
+                border-radius: 1.5px;
+                background: Theme.text;
+                opacity: self.level > 0.01 ? 0.9 : 0.4;
+                animate opacity { duration: 200ms; }
             }
         }
         Text {

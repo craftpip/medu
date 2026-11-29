@@ -105,7 +105,7 @@ impl Engine {
             on_event: Box::new(on_event),
         };
         std::thread::Builder::new()
-            .name("cadenza-audio".into())
+            .name("medu-audio".into())
             .spawn(move || {
                 // Decodes ahead in bursts, so the top normal priority, not real-time.
                 #[cfg(target_os = "linux")]
@@ -253,7 +253,7 @@ struct Output {
 }
 
 fn build_output(out: &Arc<Out>) -> Result<Output> {
-    if std::env::var_os("CADENZA_NULL_AUDIO").is_some() {
+    if std::env::var_os("MEDU_NULL_AUDIO").is_some() {
         // Test mode: a thread stands in for the sound card.
         let rate = 48_000u32;
         let (prod, cons) = rtrb::RingBuffer::<f32>::new(rate as usize * 4);
@@ -976,7 +976,7 @@ mod tests {
             .map_err(|(e, _)| e)
             .expect("device must accept the requested buffer");
         stream.play().unwrap();
-        let hold = std::env::var("CADENZA_HOLD_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(0.3);
+        let hold = std::env::var("MEDU_HOLD_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(0.3);
         std::thread::sleep(Duration::from_secs_f64(hold));
         assert!(!out.broken.load(Ordering::SeqCst));
         println!("buffer {frames} frames at {} Hz (supported {:?})", supported.sample_rate().0, supported.buffer_size());

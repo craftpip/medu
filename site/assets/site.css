@@ -99,7 +99,7 @@ kbd { font: 500 12.5px var(--mono); padding: 3px 8px; border-radius: 7px; backgr
 .reveal.in { opacity: 1; transform: none; }
 
 /* ---------- Hero ---------- */
-.hero { min-height: 100svh; display: grid; place-items: center; text-align: center; padding: 120px 0 80px; overflow: hidden; }
+.hero { position: relative; min-height: 100svh; display: grid; place-items: center; text-align: center; padding: 120px 0 80px; overflow: hidden; }
 .hero h1 { margin-inline: auto; max-width: 12ch; }
 .hero .lede { margin-inline: auto; }
 .aurora { position: absolute; inset: -20%; z-index: -2; filter: blur(90px) saturate(1.3); opacity: .75; pointer-events: none; }
@@ -152,16 +152,18 @@ kbd { font: 500 12.5px var(--mono); padding: 3px 8px; border-radius: 7px; backgr
 .marquee .row em { font-weight: 700; }
 
 /* Horizontal gallery driven by vertical scroll. */
-.hgallery { height: 420vh; }
+/* The track finishes moving at --travel of the scroll; the rest holds the last panel (the Android
+   phones) in view for about a screen of scrolling before the page moves on. */
+.hgallery { height: 560vh; --travel: .72; }
 .hgallery .sticky { place-items: center start; }
-.hgallery .track { display: flex; gap: 4vw; padding: 0 6vw; transform: translateX(calc(var(--p) * -1 * var(--overflow, 0px))); will-change: transform; align-items: center; }
+.hgallery .track { display: flex; gap: 4vw; padding: 0 6vw; transform: translateX(calc(min(1, var(--p) / var(--travel)) * -1 * var(--overflow, 0px))); will-change: transform; align-items: center; }
 .hgallery .panel { flex: none; width: min(78vw, 1100px); }
 .hgallery .panel.text { width: min(520px, 80vw); }
 .hgallery .panel img { border-radius: 14px; box-shadow: var(--shadow), 0 0 0 1px var(--line2); }
 .hgallery .panel .cap { display: flex; gap: 14px; align-items: baseline; margin-top: 18px; color: var(--dim); }
 .hgallery .panel .cap b { font: 500 13px var(--mono); color: var(--accent-ink); }
 .hgallery .progress { position: absolute; bottom: 7svh; left: 6vw; right: 6vw; height: 2px; background: var(--line); }
-.hgallery .progress i { display: block; height: 100%; background: var(--accent); transform-origin: 0 50%; transform: scaleX(var(--p)); }
+.hgallery .progress i { display: block; height: 100%; background: var(--accent); transform-origin: 0 50%; transform: scaleX(min(1, var(--p) / var(--travel))); }
 
 /* Words light up as you read. */
 .scrub { font-size: clamp(28px, 4.2vw, 58px); line-height: 1.18; font-weight: 700; letter-spacing: -.03em; max-width: 22ch; margin: 0 auto; text-align: center; }
@@ -436,5 +438,55 @@ nav.top .icon-btn + .icon-btn { margin-left: -14px; }
 .no-fade .aurora i, .no-fade .now-colour i { transition: none !important; }
 
 /* Scrollbar: space always reserved (no jump between pages) and coloured to match. */
+/* Nothing may make the page wider than the screen: decorations that bleed past the edge
+   (the aurora, the floating phone) made phones lay the page out wider and zoom out. */
+html { overflow-x: clip; }
 html { scrollbar-gutter: stable; scrollbar-color: #3a3632 var(--bg); }
 :root[data-theme="light"] { scrollbar-color: #c9c2b8 var(--bg); }
+
+/* ---------- Phones: layouts that fit but read badly at ~360–430px. ---------- */
+@media (max-width: 600px) {
+  /* The hero's "Lit by cover colours" line: one wrapped sentence, not two squeezed columns. */
+  .now-colour { display: block; max-width: 30ch; margin-inline: auto; line-height: 1.7; }
+  .now-colour i { display: inline-block; vertical-align: -1px; margin-right: 8px; }
+
+  /* Tables: tighter cells, and the first column may wrap so the others stay on screen. */
+  .table { font-size: 14.5px; }
+  .table th, .table td { padding: 12px 8px; }
+  .table td:first-child { white-space: normal; }
+  /* Two-column tables (what it needs / what for) read better stacked: name, then its line. */
+  .table:not(:has(th:nth-child(3))) tr { display: block; padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .table:not(:has(th:nth-child(3))) tr:first-child { display: none; }
+  .table:not(:has(th:nth-child(3))) td { display: block; padding: 0; border: 0; }
+  .table:not(:has(th:nth-child(3))) td + td { margin-top: 4px; }
+}
+@media (max-width: 760px) {
+  /* MĒDU Party scene: the two-line headline needs room above the desk, the phone is bigger,
+     and the song card fits the screen on its way from the desk to the phone. */
+  .party-board { margin-top: 26svh !important; height: 62svh; }
+  .party-board .desk { width: 100%; top: 0; }
+  .party-board .handset { width: 40%; right: 0; border-width: 4px; border-radius: 22px; }
+  .song-card { min-width: 0; width: min(270px, 74%); padding: 10px 14px 10px 10px; left: calc(2% + var(--t) * 20%); }
+  .song-card .art { width: 38px; height: 38px; }
+}
+
+/* Server page: one row per dashboard screen. */
+.dash-row { margin-top: 110px; }
+.split.dash-row { grid-template-columns: .8fr 1.45fr; gap: 64px; }
+.split.rev.dash-row { grid-template-columns: 1.45fr .8fr; }
+.dash-row .dash-h { font-size: clamp(26px, 3.2vw, 40px); line-height: 1.08; letter-spacing: -.03em; font-weight: 800; margin: 10px 0 14px; }
+.dash-row p { color: var(--dim); }
+.dash-row .shot { border-radius: 14px; box-shadow: var(--shadow), 0 0 0 1px var(--line2); }
+@media (max-width: 960px) {
+  .dash-row { margin-top: 72px; }
+  .split.dash-row, .split.rev.dash-row { grid-template-columns: 1fr; gap: 36px; }
+  /* Stacked: text first, then its screen, on every row. */
+  .dash-row.rev > :first-child { order: 2; }
+}
+
+/* Phones: reveals are quicker and shorter. Boxes are tall on a small screen and grids are one
+   column, so desktop's one-second rise and per-item stagger left you waiting for content. */
+@media (max-width: 760px) {
+  .reveal { transform: translateY(18px); transition-duration: .45s, .45s; transition-delay: calc(var(--d, 0) * .25ms); }
+  .split-words .w > span { transition-duration: .5s; transition-delay: calc(var(--i) * 22ms); }
+}

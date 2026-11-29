@@ -39,7 +39,7 @@ impl Promoter {
     /// Promote the callback thread once it has run.
     pub fn spawn(&self) {
         // Escape hatch, and lets the stress test measure the difference.
-        if std::env::var_os("CADENZA_AUDIO_NO_RT").is_some() {
+        if std::env::var_os("MEDU_AUDIO_NO_RT").is_some() {
             return;
         }
         let tid = self.tid.clone();
@@ -79,7 +79,7 @@ impl Promoter {
 /// real-time thread that runs 200 ms without blocking (RLIMIT_RTTIME). Threads that can
 /// burn CPU in bursts (decoding ahead, downloads) take the top normal priority instead.
 pub fn promote_current(name: &'static str, realtime: bool) {
-    if std::env::var_os("CADENZA_AUDIO_NO_RT").is_some() {
+    if std::env::var_os("MEDU_AUDIO_NO_RT").is_some() {
         return;
     }
     // SAFETY: gettid has no preconditions.

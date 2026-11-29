@@ -109,7 +109,7 @@ impl Graph {
 
     /// Create the links that should exist and aren't there yet.
     fn reconcile(&mut self, core: &pw::core::CoreRc) {
-        if std::env::var_os("CADENZA_ECHO_DEBUG").is_some() {
+        if std::env::var_os("MEDU_ECHO_DEBUG").is_some() {
             let wanted: Vec<u32> = self.nodes.keys().copied().filter(|n| self.is_wanted(*n)).collect();
             eprintln!("echo graph: pid={} clients={:?} own={:?} wanted={wanted:?} all={:?} links={}", std::process::id(), self.clients, self.own_node, self.nodes.keys().collect::<Vec<_>>(), self.links.len());
         }
@@ -203,7 +203,7 @@ fn run(source: Source, ring: rtrb::Producer<i16>, quit: pw::channel::Receiver<()
     } else {
         props.insert(*pw::keys::STREAM_CAPTURE_SINK, "true");
         // Testing aid: capture a given sink (e.g. a null sink) instead of the default.
-        if let Ok(target) = std::env::var("CADENZA_ECHO_CAPTURE_TARGET") {
+        if let Ok(target) = std::env::var("MEDU_ECHO_CAPTURE_TARGET") {
             props.insert("target.object", target);
         }
     }

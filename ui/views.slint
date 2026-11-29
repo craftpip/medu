@@ -536,13 +536,6 @@ export component RadioBlock inherits Rectangle {
             : transparent;
     }
 
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            Lib.play-station(root.station);
-        }
-    }
-
     Rectangle {
         background: ta.pressed ? #00000030 : ta.has-hover ? #ffffff14 : transparent;
     }
@@ -599,35 +592,48 @@ export component RadioBlock inherits Rectangle {
         }
     }
 
-    play := IconButton {
-        visible: ta.has-hover || self.has-hover;
-        x: parent.width - 46px;
-        y: 8px;
-        icon: Icons.play;
-        filled: true;
-        size: 18px;
+    // Play and Forget live inside the card's TouchArea so its hover holds while the pointer
+    // is on them.
+    ta := TouchArea {
+        mouse-cursor: pointer;
         clicked => {
             Lib.play-station(root.station);
         }
-    }
 
-    forget := TouchArea {
-        visible: root.station.mine && (ta.has-hover || self.has-hover);
-        x: parent.width - 76px;
-        y: 14px;
-        width: 24px;
-        height: 24px;
-        mouse-cursor: pointer;
-        clicked => {
-            Lib.forget-station(root.station.key);
+        play := IconButton {
+            visible: ta.has-hover;
+            x: parent.width - 46px;
+            y: 8px;
+            icon: Icons.play;
+            filled: true;
+            size: 18px;
+            clicked => {
+                Lib.play-station(root.station);
+            }
         }
-        Rectangle {
-            border-radius: 12px;
-            background: parent.has-hover ? #00000080 : #00000045;
-            Ico {
-                source: Icons.close;
-                tint: white;
-                size: 12px;
+
+        forget := TouchArea {
+            // Always there to click on your own radios, only shown on hover: after a forget
+            // the next radio slides under a still pointer, and Slint won't mark it hovered
+            // until the mouse moves, so a hover-gated X let the next click play it instead.
+            visible: root.station.mine;
+            opacity: ta.has-hover || self.has-hover || self.pressed ? 1 : 0;
+            x: parent.width - 76px;
+            y: 14px;
+            width: 24px;
+            height: 24px;
+            mouse-cursor: pointer;
+            clicked => {
+                Lib.forget-station(root.station.key);
+            }
+            Rectangle {
+                border-radius: 12px;
+                background: parent.has-hover ? #00000080 : #00000045;
+                Ico {
+                    source: Icons.close;
+                    tint: white;
+                    size: 12px;
+                }
             }
         }
     }

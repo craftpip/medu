@@ -1315,12 +1315,20 @@ async fn devices_socket(c: Client, up: std::sync::Arc<std::sync::atomic::AtomicB
             let (mut tx, mut rx) = ws.split();
             up.store(true, Ordering::Relaxed);
             failures = 0;
-            let mut ping = tokio::time::interval(Duration::from_secs(25));
+            // The server answers each ping with a pong: without any message for DEAD_AFTER the
+            // connection is dead (network gone), though TCP may not notice for minutes. Meanwhile
+            // `up` would stay true and the list would only be polled every 30 s.
+            const DEAD_AFTER: Duration = Duration::from_secs(25);
+            let mut ping = tokio::time::interval(Duration::from_secs(10));
             ping.tick().await;
+            let deadline = tokio::time::sleep(DEAD_AFTER);
+            tokio::pin!(deadline);
             loop {
                 tokio::select! {
+                    _ = &mut deadline => anyhow::bail!("no message from the server for {} s", DEAD_AFTER.as_secs()),
                     msg = rx.next() => {
                         let Some(msg) = msg else { anyhow::bail!("closed") };
+                        deadline.as_mut().reset(tokio::time::Instant::now() + DEAD_AFTER);
                         match msg? {
                             Message::Text(t) => {
                                 let v: serde_json::Value = serde_json::from_str(&t).unwrap_or_default();
@@ -1335,7 +1343,7 @@ async fn devices_socket(c: Client, up: std::sync::Arc<std::sync::atomic::AtomicB
                             _ => {}
                         }
                     }
-                    _ = ping.tick() => tx.send(Message::Ping(Vec::new().into())).await?,
+                    _ = ping.tick() => tx.send(Message::text(r#"{"type":"ping"}"#)).await?,
                 }
             }
         }

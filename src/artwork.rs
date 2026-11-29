@@ -295,11 +295,11 @@ mod tests {
         assert!(squared(&cover, false).is_none());
     }
 
-    /// Dev check over a real image cache: `CADENZA_ART_DIR=... cargo test -- --ignored real_cache --nocapture`.
+    /// Dev check over a real image cache: `MEDU_ART_DIR=... cargo test -- --ignored real_cache --nocapture`.
     #[test]
     #[ignore]
     fn real_cache_square_covers_report() {
-        let dir = std::env::var("CADENZA_ART_DIR").expect("CADENZA_ART_DIR");
+        let dir = std::env::var("MEDU_ART_DIR").expect("MEDU_ART_DIR");
         let mut changed = Vec::new();
         for entry in std::fs::read_dir(dir).unwrap().flatten() {
             let Ok(img) = image::open(entry.path()) else { continue };
