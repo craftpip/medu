@@ -92,8 +92,8 @@ kbd { font: 500 12.5px var(--mono); padding: 3px 8px; border-radius: 7px; backgr
 /* Words that rise into place (split by site.js). */
 /* Room around each word (cancelled by negative margins) so italic overhangs and descenders
    aren't clipped by the mask; the word starts low enough to stay hidden inside it. */
-.split-words .w { display: inline-block; overflow: hidden; vertical-align: top; padding: .02em .16em .24em .1em; margin: -.02em -.16em -.24em -.1em; }
-.split-words .w > span { display: inline-block; transform: translateY(140%); transition: transform 1s cubic-bezier(.16,1,.3,1); transition-delay: calc(var(--i) * 55ms); }
+.split-words .w { display: inline-block; overflow: hidden; vertical-align: top; padding: .02em .2em .36em .12em; margin: -.02em -.2em -.36em -.12em; }
+.split-words .w > span { display: inline-block; transform: translateY(160%); transition: transform 1s cubic-bezier(.16,1,.3,1); transition-delay: calc(var(--i) * 55ms); }
 .split-words.in .w > span { transform: none; }
 
 /* Generic reveal with stagger. */
