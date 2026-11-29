@@ -1,0 +1,1126 @@
+import { Palette, ListView, ScrollView } from "std-widgets.slint";
+
+// Native scroll events are observed before Flickable captures a trackpad gesture.
+export global ScrollInput {
+    in property <bool> native;
+    in property <length> pointer-x;
+    in property <length> pointer-y;
+    in property <length> delta-y;
+    in property <bool> released;
+    in property <int> sequence;
+}
+
+export component ElasticViewport inherits TouchArea {
+    in property <length> content-y;
+    in property <length> content-height;
+    in property <length> viewport-height: self.height;
+    out property <length> pull;
+    // Keep the scroll position across navigation in Nav.scroll-y (0) or Nav.scroll-y2 (1);
+    // -1 (the default) does not. The component that owns the scroller sets its content-y in
+    // `scroll-to`.
+    in property <int> keep: -1;
+    callback scroll-to(length);
+    // A ListView whose rows differ in height restores by row (only with keep: 0): its owner passes
+    // the row count, brings a row to the top in `scroll-to-row`, and its rows call `top-row`.
+    in property <bool> by-row;
+    in property <int> rows;
+    callback scroll-to-row(int);
+    property <int> target-row;
+    property <length> target-within;
+    // Bringing `target-row` to the top, one layout pass per step: 1 the list's end is being
+    // brought into view (so the row is above it), 2 the row is being brought to the top (a row
+    // above the viewport lands at its top, exactly), then the last few pixels. 0: not seeking.
+    property <int> seeking;
+    // The Nav.restore this viewport last restored for; it reports its position only for that one.
+    property <int> restored: -1;
+    property <int> restore-token: Nav.restore;
+    // The page it belongs to: a page on its way out must not take the next page's position.
+    property <int> page: -1;
+    // Still waiting for enough content to scroll to `target` (a list fills in after the page shows).
+    property <bool> pending;
+    property <length> target;
+    function begin() {
+        if (root.keep < 0) {
+            return;
+        }
+        root.restored = Nav.restore;
+        root.target = root.keep == 0 ? Nav.scroll-y : Nav.scroll-y2;
+        root.target-row = Nav.scroll-row;
+        root.target-within = Nav.scroll-within;
+        root.seeking = 0;
+        root.pending = true;
+        root.attempt();
+    }
+    function attempt() {
+        if (!root.pending || root.seeking > 0) {
+            return;
+        }
+        if (root.by-row && root.keep == 0) {
+            if (root.rows <= root.target-row || root.viewport-height <= 0) {
+                return;
+            }
+            if (root.target-row <= 0) {
+                root.pending = false;
+                root.scroll-to(-root.target-within);
+            } else {
+                root.seeking = 1;
+                root.scroll-to-row(root.rows - 1);
+            }
+            return;
+        }
+        if (-root.target <= max(0px, root.content-height - root.viewport-height) + 1px) {
+            root.pending = false;
+            if (abs(root.content-y - root.target) > 0.5px) {
+                root.scroll-to(root.target);
+            }
+        }
+    }
+    function report() {
+        if (root.keep < 0 || root.pending || root.restored != Nav.restore) {
+            return;
+        }
+        if (root.keep == 0) {
+            Nav.scroll-y = root.content-y;
+        } else {
+            Nav.scroll-y2 = root.content-y;
+        }
+    }
+    // Called by the row at the top of a `by-row` list: its index and how far it is scrolled past.
+    public function top-row(row: int, within: length) {
+        if (root.keep == 0 && root.by-row && !root.pending && root.restored == Nav.restore) {
+            Nav.scroll-row = row;
+            Nav.scroll-within = within;
+        }
+    }
+    init => {
+        root.page = Nav.page;
+        root.begin();
+    }
+    changed restore-token => {
+        // Still on screen for the next route (album to album, a refined search): restore it.
+        if (Nav.page == root.page) {
+            root.begin();
+        }
+    }
+    changed content-height => {
+        root.attempt();
+    }
+    changed viewport-height => {
+        root.attempt();
+    }
+    changed rows => {
+        root.attempt();
+    }
+    changed content-y => {
+        root.report();
+    }
+    seek := Timer {
+        interval: 30ms;
+        running: root.seeking > 0;
+        triggered => {
+            if (root.seeking == 1) {
+                root.seeking = 2;
+                root.scroll-to-row(root.target-row);
+            } else {
+                // The row is at the top now; the rest of the way is short, so exact.
+                root.seeking = 0;
+                root.pending = false;
+                if (root.target-within > 0.5px) {
+                    root.scroll-to(root.content-y - root.target-within);
+                }
+            }
+        }
+    }
+    // The content never grew enough (the list got shorter): stay where the list allows.
+    give-up := Timer {
+        interval: 2.5s;
+        running: root.pending;
+        triggered => {
+            root.pending = false;
+            root.seeking = 0;
+            root.report();
+        }
+    }
+    property <bool> returning;
+    property <int> scroll-sequence: ScrollInput.sequence;
+    changed scroll-sequence => {
+        if (ScrollInput.native && Ctx.kind == 0
+            && ScrollInput.pointer-x >= self.absolute-position.x
+            && ScrollInput.pointer-x < self.absolute-position.x + self.width
+            && ScrollInput.pointer-y >= self.absolute-position.y
+            && ScrollInput.pointer-y < self.absolute-position.y + self.height) {
+            if (ScrollInput.released) {
+                root.release();
+            } else if (content-height > viewport-height
+                && ((ScrollInput.delta-y > 0px && content-y >= -0.5px)
+                    || (ScrollInput.delta-y < 0px && content-y <= viewport-height - content-height + 0.5px))) {
+                root.stretch(ScrollInput.delta-y);
+            } else if (pull != 0px) {
+                root.release();
+            }
+        }
+    }
+    public function stretch(delta: length) {
+        root.returning = false;
+        root.pull = clamp(root.pull + delta * 0.18 / (1 + abs(root.pull / 24px)), -28px, 28px);
+        settle.start();
+        settle.restart();
+    }
+    public function release() {
+        settle.stop();
+        root.returning = true;
+        root.pull = 0px;
+    }
+    animate pull {
+        duration: returning ? 180ms : 25ms;
+        easing: ease-out;
+    }
+    scroll-event(event) => {
+        if (ScrollInput.native || event.delta-y == 0) {
+            return reject;
+        }
+        root.stretch(event.delta-y);
+        return accept;
+    }
+    settle := Timer {
+        running: false;
+        interval: 80ms;
+        triggered => {
+            root.release();
+        }
+    }
+    Rectangle {
+        clip: true;
+        // Not shown while it seeks a row, so the trip through the list's end is not seen.
+        opacity: root.seeking > 0 ? 0 : 1;
+        Rectangle {
+            y: root.pull;
+            width: root.width;
+            height: root.height;
+            @children
+        }
+    }
+}
+
+export component ElasticScrollView inherits ElasticViewport {
+    out property <length> visible-width <=> scroller.visible-width;
+    in-out property <length> content-width <=> scroller.content-width;
+    content-y: scroller.content-y;
+    content-height: scroller.content-height;
+    viewport-height: scroller.visible-height;
+    scroll-to(y) => {
+        scroller.content-y = y;
+    }
+    scroller := ScrollView { @children }
+}
+
+// A sideways row (a Home shelf, an artist's albums) that keeps its position in Nav.shelf-x[slot]
+// across navigation; slot -1 does not.
+export component KeptFlickable inherits Flickable {
+    in property <int> slot: -1;
+    property <int> restored: -1;
+    property <int> restore-token: Nav.restore;
+    property <int> page: -1;
+    function begin() {
+        if (root.slot < 0 || root.slot >= Nav.shelf-x.length) {
+            return;
+        }
+        root.restored = Nav.restore;
+        root.content-x = Nav.shelf-x[root.slot];
+    }
+    init => {
+        root.page = Nav.page;
+        root.begin();
+    }
+    changed restore-token => {
+        if (Nav.page == root.page) {
+            root.begin();
+        }
+    }
+    changed content-x => {
+        if (root.slot >= 0 && root.slot < Nav.shelf-x.length && root.restored == Nav.restore) {
+            Nav.shelf-x[root.slot] = root.content-x;
+        }
+    }
+}
+
+// One way to sort a page: `directional` options have ↑/↓ (picking the chosen one again flips it);
+// the others (a default order) have none.
+export struct SortOption {
+    label: string,
+    directional: bool,
+}
+
+// The sort of the page on screen. The app fills `options` for each page that sorts.
+export global Sort {
+    in property <[SortOption]> options;
+    in property <int> selected;
+    in property <bool> descending;
+    // An option was picked: the app flips the direction (same option) or switches to it.
+    callback pick(int);
+}
+
+export struct Card {
+    id: string,
+    // 0 = album, 1 = artist, 2 = playlist
+    kind: int,
+    title: string,
+    subtitle: string,
+    image-id: string,
+    image: image,
+    has-image: bool,
+}
+
+export struct TrackRow {
+    id: string,
+    title: string,
+    artist: string,
+    album: string,
+    number: string,
+    duration: string,
+    image-id: string,
+    image: image,
+    has-image: bool,
+    favorite: bool,
+    // 0 = not downloaded, 1 = queued, 2 = downloaded
+    download: int,
+    // Section heading drawn above this row (e.g. "Disc 2")
+    header: string,
+}
+
+export struct DownloadJob {
+    title: string,
+    detail: string,
+    progress: float,
+}
+
+export struct NamedId {
+    id: string,
+    name: string,
+}
+
+// A radio: endless music from a sound ("electronic"), an artist or a search.
+export struct Station {
+    key: string,
+    title: string,
+    // "Vibe radio", "Artist radio", "From your search"
+    subtitle: string,
+    // Taste words shown as pills on the block.
+    tags: [string],
+    // The block's colours, light corner to dark corner.
+    tint: color,
+    deep: color,
+    // Made by you (from a search): can be removed.
+    mine: bool,
+    // Cover of the radio's first song (an artist radio: the artist).
+    image-id: string,
+    image: image,
+    has-image: bool,
+}
+
+export struct DashboardSection {
+    id: string,
+    title: string,
+    shown: bool,
+}
+
+export global Theme {
+    // Gray (the default) was added last so saved choices keep their index; the picker shows it first.
+    in-out property <int> accent-index: 10;
+    out property <[color]> accents: [#f5bd41, #f59a3c, #f0655d, #ee6aa7, #b47ee8, #7f86f0, #4f9ef2, #45c1d6, #4fd0a8, #62c96a, #a3a3a6];
+    out property <[int]> accent-order: [10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    // "System" (unknown) must resolve exactly as the std widgets do, or they draw
+    // light controls (e.g. scrollbars) on a dark app. Fluent's dark background is #1C1C1C.
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark || (Palette.color-scheme != ColorScheme.light && Palette.background == #1C1C1C);
+    out property <color> accent: accents[mod(accent-index, 11)];
+    out property <color> on-accent: #2a2112;
+    // Accent for text and icons: darkened on light backgrounds so it stays readable.
+    out property <color> accent-ink: dark ? accent : accent.darker(70%);
+    out property <color> bg: dark ? #2a2827 : #f6f5f3;
+    out property <color> sidebar: dark ? #232120 : #eceae7;
+    out property <color> panel: dark ? #2e2c2b : #f0eeeb;
+    out property <color> menu: dark ? #45413f : #ffffff;
+    out property <color> menu-border: dark ? #ffffff45 : #00000038;
+    out property <color> menu-shadow: dark ? #000000d0 : #00000060;
+    out property <color> raised: dark ? #3b3937 : #e3e0dc;
+    out property <color> hover: dark ? #ffffff10 : #0000000c;
+    out property <color> press: dark ? #ffffff1e : #00000018;
+    out property <color> border: dark ? #ffffff14 : #00000014;
+    out property <color> track: dark ? #ffffff24 : #00000020;
+    out property <color> text: dark ? #f2f0ee : #1d1b1a;
+    out property <color> text-dim: dark ? #aaa6a2 : #6b6763;
+    out property <color> text-faint: dark ? #7a7672 : #9d9994;
+    out property <color> danger: #f0655d;
+    public function apply(pref: int) {
+        Palette.color-scheme = pref == 1 ? ColorScheme.light : pref == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+}
+
+export global Fmt {
+    public pure function time(s: float) -> string {
+        Math.floor(max(s, 0) / 60) + ":" + (Math.mod(Math.floor(max(s, 0)), 60) < 10 ? "0" : "") + Math.mod(Math.floor(max(s, 0)), 60)
+    }
+}
+
+export global Nav {
+    // 0 home, 1 albums, 2 artists, 3 tracks, 4 playlists, 5 favorites, 6 history,
+    // 7 downloaded, 8 search, 9 album, 10 artist, 11 playlist, 12 settings,
+    // 13 downloading, 14 similar tracks
+    in property <int> page;
+    in property <string> title;
+    in-out property <bool> sidebar-open: true;
+    callback refresh();
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    in property <bool> loading;
+    in-out property <string> query;
+    callback go(int);
+    // Open the Playlists (4) or Albums (1) page sorted newest first by "played" or "added".
+    callback go-sorted(int, string);
+    callback back();
+    callback forward();
+    callback open(Card);
+    callback open-id(int, string);
+    callback search(string);
+    // The page's remembered position, so going back finds it as it was. The app sets these
+    // from the history entry and bumps `restore` before it shows a page; the page's scrollers
+    // then scroll there (once their content is laid out) and keep them up to date.
+    // scroll-y: the page's main list; scroll-y2: a second one beside it (Search's results);
+    // shelf-x: the sideways rows (Home's shelves, an artist's albums), by slot.
+    in-out property <length> scroll-y;
+    in-out property <length> scroll-y2;
+    // For a virtualised list whose rows differ in height (an album with its header, sections):
+    // the row at the top and how far it is scrolled past, since its content-y is only an estimate.
+    in-out property <int> scroll-row;
+    in-out property <length> scroll-within;
+    in-out property <[length]> shelf-x;
+    in property <int> restore;
+    // The Favorites page's tab, also kept per history entry.
+    in-out property <int> fav-tab;
+}
+
+export global Lib {
+    in property <[Card]> home-played-playlists;
+    in property <[Card]> home-updated-playlists;
+    in property <[Card]> home-latest;
+    in property <[Card]> home-random;
+    in property <[Card]> home-new;
+    in property <[Card]> home-artists;
+    in property <[Card]> albums;
+    in property <[Card]> artists;
+    in property <[Card]> playlists;
+    in property <[Card]> fav-albums;
+    in property <[Card]> fav-artists;
+    in property <[Card]> search-cards;
+    in property <[Card]> artist-albums;
+    // Track lists; the number is the list id used by play-list / track-action.
+    in property <[TrackRow]> tracks;          // 0
+    in property <[TrackRow]> detail-tracks;   // 1
+    in property <[TrackRow]> search-tracks;   // 2
+    in property <[TrackRow]> fav-tracks;      // 3
+    in property <[TrackRow]> history;         // 4
+    in property <[TrackRow]> downloads;       // 5
+    in property <[TrackRow]> queue;           // 6 (what plays after the current track)
+    in property <[TrackRow]> queue-history;   // 10 (already played, most recent first)
+    in property <[TrackRow]> artist-tracks;   // 7
+    in property <[TrackRow]> home-top;        // 8
+    in property <[TrackRow]> home-recent;     // 9
+    in property <string> suggestions-title: "Suggestions";
+    in property <[TrackRow]> radio-tracks;    // 12
+    // Radios from what you're into (MĒDU Server taste), ones you made, recent ones
+    // (Home) and the one a search offers.
+    in property <[Station]> taste-radios;
+    in property <[Station]> my-radios;
+    in property <[Station]> recent-radios;
+    in property <[Station]> search-radio;
+    callback play-station(Station);
+    callback forget-station(string);
+    in property <[DownloadJob]> jobs;
+    in property <[NamedId]> playlist-names;
+    // True when `name` contains `query`, ignoring case.
+    pure callback matches(string, string) -> bool;
+    in property <Card> detail;
+    in property <string> detail-meta;
+    in property <string> detail-overview;
+    in property <bool> detail-favorite;
+    in property <bool> playlist-sort-desc: true;
+    callback toggle-playlist-order();
+    in property <string> tracks-status;
+    in property <string> downloads-status;
+    callback need-image(string);
+    callback play-list(int, int);
+    // actions: play, next, queue, mix, favorite, download, playlist:<id>, new-playlist,
+    // album, artist, remove-from-playlist, delete, q-remove, q-up, q-down, q-jump
+    callback track-action(int, int, string);
+    // actions: play, shuffle, next, queue, mix, download, favorite, delete
+    callback card-action(Card, string);
+    callback shuffle-all();
+    callback new-playlist(string);
+    // Play a whole track list (list id, shuffled?)
+    callback play-all(int, bool);
+}
+
+export global Player {
+    in property <bool> has-track;
+    // The mini player window is open (main window only).
+    in property <bool> mini-open;
+    in property <string> track-id;
+    in property <string> title;
+    in property <string> artist;
+    in property <string> album;
+    in property <string> album-id;
+    in property <string> artist-id;
+    in property <image> art;
+    in property <bool> has-art;
+    // Colours taken from the cover (see art_color.rs): background top and bottom, and a bright accent.
+    in property <color> art-bg: #403a36;
+    in property <color> art-deep: #171514;
+    in property <color> art-accent: #f5bd41;
+    in property <bool> playing;
+    in property <bool> buffering;
+    in property <float> position;
+    in property <float> duration;
+    in property <bool> favorite;
+    in property <float> volume: 0.8;
+    in property <bool> shuffle;
+    in property <int> repeat;
+    in property <int> queue-index: -1;
+    in property <string> sleep-text;
+    in property <string> queue-remaining;
+    // "Radio" while a MĒDU Server radio keeps the queue going.
+    in property <string> radio;
+    callback clear-upcoming();
+    callback show-main();
+    in-out property <float> unmuted: 0.8;
+    in-out property <bool> show-history;
+    // Every one-row move of the queue so far: +1 per Next, -1 per Previous (a running total, so
+    // quick presses can never be missed). The queue list glides by the change.
+    in property <int> queue-moves;
+    // The current track's row: it slides out at the top of Next Up (and of History).
+    in property <TrackRow> queue-current;
+    // YouTube-style playback keys. Returns true when the key was used.
+    public function handle-key(text: string, ctrl: bool, shift: bool, alt: bool) -> bool {
+        if (ctrl || alt) {
+            return false;
+        }
+        if (text == " " || text == "k" || text == "K") {
+            toggle();
+            return true;
+        }
+        if (shift && (text == "N" || text == "n")) {
+            next();
+            return true;
+        }
+        if (shift && (text == "P" || text == "p")) {
+            previous();
+            return true;
+        }
+        if (text == "j" || text == "J") {
+            seek(max(0, position - 10));
+            return true;
+        }
+        if (text == "l" || text == "L") {
+            seek(min(max(0, duration - 1), position + 10));
+            return true;
+        }
+        if (text == Key.LeftArrow) {
+            seek(max(0, position - 5));
+            return true;
+        }
+        if (text == Key.RightArrow) {
+            seek(min(max(0, duration - 1), position + 5));
+            return true;
+        }
+        if (text == Key.UpArrow) {
+            set-volume(min(1, volume + 0.05));
+            return true;
+        }
+        if (text == Key.DownArrow) {
+            set-volume(max(0, volume - 0.05));
+            return true;
+        }
+        if (text == "m" || text == "M") {
+            toggle-mute();
+            return true;
+        }
+        if (text == Key.Home) {
+            seek(0);
+            return true;
+        }
+        if (text == Key.End) {
+            next();
+            return true;
+        }
+        if (text.character-count == 1 && text.is-float() && text != "." && text != "-" && text != "+") {
+            seek(duration * text.to-float() / 10);
+            return true;
+        }
+        return false;
+    }
+    // 0 = hidden, 1 = queue
+    in-out property <int> panel: 0;
+    callback toggle();
+    callback next();
+    callback previous();
+    callback seek(float);
+    callback set-volume(float);
+    public function toggle-mute() {
+        if (volume > 0) {
+            unmuted = volume;
+            set-volume(0);
+        } else {
+            set-volume(unmuted > 0 ? unmuted : 0.8);
+        }
+    }
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback toggle-favorite();
+    // Open the artist page of what is playing (when the artist is known).
+    callback open-artist();
+    // Open the track menu for the current track at (x, y).
+    callback track-menu(length, length);
+    callback clear-queue();
+    callback sleep(int);
+    callback show-mini();
+    // Open or close the mini player window (the main window is untouched).
+    callback switch-mini();
+    callback switch-full();
+}
+
+export global Prefs {
+    in property <[DashboardSection]> dashboard-sections;
+    in property <[DashboardSection]> dashboard-visible;
+    callback dashboard-toggle(int);
+    callback dashboard-move(int, int);
+    callback dashboard-reset();
+    in-out property <int> theme;
+    in-out property <int> quality;
+    in-out property <bool> normalize: true;
+    in-out property <bool> eq-enabled;
+    in-out property <float> preamp;
+    in property <[float]> eq-gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    in-out property <bool> close-to-tray;
+    in-out property <bool> sidebar-controls: true;
+    // The sidebar's artwork: 0 visible, 1 adaptive (rolls away while the mini player is open), 2 hidden.
+    in-out property <int> sidebar-art: 1;
+    in-out property <bool> cover-tap: true;
+    in property <string> downloads-info;
+    in-out property <bool> offline;
+    in-out property <string> device-name;
+    in property <string> default-device-name;
+    in-out property <bool> remote-control: true;
+    in property <string> server;
+    in property <string> server-name;
+    // The server is a MĒDU Server (radio, For you, vibe search, Not for me).
+    in property <bool> medu-server;
+    in property <string> server-host;
+    in property <string> user;
+    in property <string> version;
+    in property <string> cache-info;
+    // Music libraries on the server; the first entry is "All Libraries".
+    in property <[string]> library-names: ["All Libraries"];
+    in-out property <int> library-index;
+    callback library-selected(int);
+    callback changed();
+    callback set-band(int, float);
+    callback eq-preset(int);
+    callback logout();
+    callback clear-cache();
+}
+
+// One row of the MĒDU Party device picker.
+export struct PartyDevice {
+    id: string, // "" = this computer
+    name: string,
+    kind: int, // 0 = computer, 1 = phone, 2 = browser
+    status: string,
+    playing: bool,
+    selectable: bool,
+    selected: bool,
+    offline: bool,
+    can-continue: bool,
+}
+
+// MĒDU Party: play on any of your devices, control it from any of them.
+export global Party {
+    // On a MĒDU Server and online.
+    in property <bool> available;
+    in property <[PartyDevice]> devices;
+    // There is at least one other device to show.
+    in property <bool> has-others;
+    // The device in control, when it isn't this computer.
+    in property <string> target-name;
+    // The picker sends a track ("Play on…") instead of moving the music.
+    in property <bool> sending;
+    callback pick(string);
+    // An offline device's "Continue here": play what it played last on this computer.
+    callback continue-here(string);
+    callback opened();
+    callback closed();
+}
+
+// State of the app's context menu (see menu.slint).
+export global Ctx {
+    // 0 = closed, 1 = track, 2 = album / artist / playlist, 3 = queue, 4 = account, 5 = devices, 6 = sort
+    in-out property <int> kind;
+    // 0 = main entries, 1 = playlist picker, 2 = sleep timer
+    in-out property <int> page;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <TrackRow> track;
+    in-out property <int> list;
+    in-out property <int> index;
+    in-out property <bool> in-playlist;
+    in-out property <Card> card;
+    // What is typed in the playlist picker's search field.
+    in-out property <string> filter;
+    public function open-track(list: int, index: int, track: TrackRow, in-playlist: bool, x: length, y: length) {
+        self.list = list;
+        self.index = index;
+        self.track = track;
+        self.in-playlist = in-playlist;
+        self.show(1, x, y);
+    }
+    public function open-card(card: Card, x: length, y: length) {
+        self.card = card;
+        self.show(2, x, y);
+    }
+    // Bumped on every show(): the menu re-anchors itself for each opening.
+    out property <int> serial;
+    public function show(kind: int, x: length, y: length) {
+        self.serial += 1;
+        self.page = 0;
+        self.filter = "";
+        self.x = x;
+        self.y = y;
+        self.kind = kind;
+    }
+    public function close() {
+        if (self.kind == 5) {
+            Party.closed();
+        }
+        self.kind = 0;
+        self.page = 0;
+    }
+}
+
+export global Auth {
+    in property <bool> signed-in;
+    in property <bool> busy;
+    in property <string> error;
+    in-out property <string> server;
+    in-out property <string> user;
+    callback login(string, string, string);
+}
+
+export global Toast {
+    in property <string> text;
+    // A second, quieter line (e.g. the radio's name under "Starting radio").
+    in property <string> detail;
+    // Something is under way: a spinner leads the text and the toast stays up.
+    in property <bool> busy;
+    in property <bool> shown;
+}
+
+export global Icons {
+    out property <image> home: @image-url("icons/house.svg");
+    out property <image> cast: @image-url("icons/cast.svg");
+    out property <image> computer: @image-url("icons/monitor.svg");
+    out property <image> phone: @image-url("icons/smartphone.svg");
+    out property <image> globe: @image-url("icons/globe.svg");
+    out property <image> album: @image-url("icons/disc-3.svg");
+    out property <image> artist: @image-url("icons/mic-vocal.svg");
+    out property <image> music: @image-url("icons/music.svg");
+    out property <image> playlist: @image-url("icons/list-music.svg");
+    out property <image> heart: @image-url("icons/heart.svg");
+    out property <image> history: @image-url("icons/history.svg");
+    out property <image> download: @image-url("icons/download.svg");
+    out property <image> search: @image-url("icons/search.svg");
+    out property <image> settings: @image-url("icons/settings.svg");
+    out property <image> play: @image-url("icons/play.svg");
+    out property <image> pause: @image-url("icons/pause.svg");
+    out property <image> prev: @image-url("icons/skip-back.svg");
+    out property <image> next: @image-url("icons/skip-forward.svg");
+    out property <image> shuffle: @image-url("icons/shuffle.svg");
+    out property <image> repeat: @image-url("icons/repeat.svg");
+    out property <image> repeat-one: @image-url("icons/repeat-1.svg");
+    out property <image> volume: @image-url("icons/volume-2.svg");
+    out property <image> mute: @image-url("icons/volume-x.svg");
+    out property <image> queue: @image-url("icons/list-video.svg");
+    out property <image> mini: @image-url("icons/picture-in-picture-2.svg");
+    out property <image> back: @image-url("icons/chevron-left.svg");
+    out property <image> forward: @image-url("icons/chevron-right.svg");
+    out property <image> more: @image-url("icons/ellipsis.svg");
+    out property <image> close: @image-url("icons/x.svg");
+    out property <image> plus: @image-url("icons/plus.svg");
+    out property <image> sort-asc: @image-url("icons/arrow-up.svg");
+    out property <image> sort-desc: @image-url("icons/arrow-down.svg");
+    out property <image> sort: @image-url("icons/arrow-up-down.svg");
+    out property <image> chevron-down: @image-url("icons/chevron-down.svg");
+    out property <image> radio: @image-url("icons/radio.svg");
+    out property <image> trash: @image-url("icons/trash-2.svg");
+    out property <image> check: @image-url("icons/check.svg");
+    out property <image> offline: @image-url("icons/cloud-off.svg");
+    out property <image> logout: @image-url("icons/log-out.svg");
+    out property <image> sliders: @image-url("icons/sliders-vertical.svg");
+    out property <image> timer: @image-url("icons/timer.svg");
+    out property <image> expand: @image-url("icons/maximize-2.svg");
+    out property <image> user: @image-url("icons/circle-user.svg");
+    out property <image> sidebar: @image-url("icons/panel-left.svg");
+    out property <image> inspector: @image-url("icons/chevrons-right.svg");
+    out property <image> list: @image-url("icons/list.svg");
+    out property <image> downloading: @image-url("icons/cloud-download.svg");
+    out property <image> downloaded: @image-url("icons/circle-arrow-down.svg");
+    out property <image> info: @image-url("icons/info.svg");
+    out property <image> audio: @image-url("icons/audio-lines.svg");
+    out property <image> palette: @image-url("icons/palette.svg");
+    out property <image> behavior: @image-url("icons/sliders-horizontal.svg");
+    out property <image> cloud: @image-url("icons/cloud.svg");
+    out property <image> window: @image-url("icons/app-window.svg");
+}
+
+export component Toggle inherits Rectangle {
+    in-out property <bool> checked;
+    callback toggled();
+    width: 38px;
+    height: 22px;
+    border-radius: 11px;
+    background: checked ? Theme.accent : Theme.track;
+    animate background {
+        duration: 120ms;
+    }
+    Rectangle {
+        x: root.checked ? 18px : 2px;
+        y: 2px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: white;
+        drop-shadow-blur: 2px;
+        drop-shadow-color: #00000040;
+        animate x {
+            duration: 120ms;
+            easing: ease-out;
+        }
+    }
+
+    TouchArea {
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+}
+
+export component Ico inherits Rectangle {
+    in property <image> source;
+    in property <color> tint: Theme.text;
+    in property <length> size: 16px;
+    width: size;
+    Image {
+        source: root.source;
+        colorize: root.tint;
+        width: root.size;
+        height: root.size;
+    }
+}
+
+export component Heading inherits HorizontalLayout {
+    in property <string> text;
+    padding-left: 28px;
+    padding-right: 28px;
+    Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: 18px;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+}
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <length> size: 18px;
+    in property <bool> active;
+    in property <bool> filled;
+    in property <color> tint: active ? Theme.accent-ink : Theme.text-dim;
+    callback clicked();
+    out property <bool> has-hover: ta.has-hover;
+    width: size + 18px;
+    height: size + 18px;
+    border-radius: self.height / 2;
+    background: filled ? (ta.pressed ? Theme.accent.darker(15%) : Theme.accent) : ta.pressed ? Theme.press : ta.has-hover ? Theme.hover : transparent;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    Image {
+        source: root.icon;
+        colorize: root.filled ? Theme.on-accent : (ta.has-hover && !root.active ? Theme.text : root.tint);
+        width: root.size;
+        height: root.size;
+    }
+}
+
+export component Pill inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon: true;
+    in property <bool> primary;
+    in property <bool> active;
+    callback clicked();
+    height: 36px;
+    width: row.preferred-width;
+    border-radius: 18px;
+    background: primary ? (ta.pressed ? Theme.accent.darker(15%) : ta.has-hover ? Theme.accent.brighter(8%) : Theme.accent) : active ? Theme.press : ta.pressed ? Theme.press : ta.has-hover ? Theme.hover : Theme.raised;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    row := HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 18px;
+        spacing: 8px;
+        alignment: center;
+        if root.has-icon: Ico {
+            source: root.icon;
+            tint: root.primary ? Theme.on-accent : Theme.text;
+        }
+        Text {
+            text: root.text;
+            color: root.primary ? Theme.on-accent : Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component Bar inherits Rectangle {
+    in property <float> value;
+    in property <float> maximum: 1;
+    in property <bool> accent-always;
+    in property <length> thickness: 4px;
+    in property <bool> knob: true;
+    in property <color> track-color: Theme.track;
+    in property <color> fill-color: Theme.text;
+    // Not the accent: the gray default made the played part and the hover too faint to read.
+    in property <color> hot-color: Theme.text;
+    in property <color> knob-color: Theme.text;
+    out property <bool> dragging: ta.pressed;
+    property <float> drag-value;
+    property <float> shown: dragging ? drag-value : value;
+    property <float> frac: maximum > 0 ? clamp(shown / maximum, 0, 1) : 0;
+    callback released(float);
+    callback moved(float);
+    height: 16px;
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: root.thickness;
+        border-radius: root.thickness / 2;
+        background: root.track-color;
+        clip: true;
+        Rectangle {
+            x: 0;
+            width: parent.width * root.frac;
+            background: ta.has-hover || root.dragging || root.accent-always ? root.hot-color : root.fill-color;
+        }
+    }
+
+    Rectangle {
+        opacity: root.knob && (ta.has-hover || root.dragging) ? 1 : 0;
+        animate opacity {
+            duration: 150ms;
+            easing: ease-out;
+        }
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        x: clamp(root.width * root.frac - 6px, 0px, root.width - 12px);
+        y: (parent.height - self.height) / 2;
+        background: root.knob-color;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                root.drag-value = clamp(self.mouse-x / self.width, 0, 1) * root.maximum;
+                root.moved(root.drag-value);
+            } else if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                root.released(root.drag-value);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.drag-value = clamp(self.mouse-x / self.width, 0, 1) * root.maximum;
+                root.moved(root.drag-value);
+            }
+        }
+    }
+}
+
+// Wraps the volume controls so the mouse wheel over them changes the volume.
+export component VolumeWheel inherits TouchArea {
+    scroll-event(e) => {
+        if (e.delta-y == 0) {
+            return reject;
+        }
+        // One wheel notch (60px) is 5 %; touchpads send smaller steps.
+        Player.set-volume(clamp(Player.volume + clamp(e.delta-y / 60px, -1, 1) * 0.05, 0, 1));
+        accept
+    }
+    @children
+}
+
+export component Art inherits Rectangle {
+    in property <image> source;
+    in property <bool> has-image;
+    in property <bool> round;
+    in property <image> placeholder: Icons.music;
+    // Off where rows are reused for other tracks (the sliding queue), so a cover that
+    // takes a placeholder's place does not flash in.
+    in property <bool> fade-in: true;
+    // Set once the placeholder has been shown. A cover that is already in memory when
+    // the row is made (a list being replaced, a page reopened) appears without fading.
+    property <bool> waited;
+    border-radius: round ? self.width / 2 : min(8px, self.width / 8);
+    clip: true;
+    background: Theme.raised;
+    if !root.has-image: Image {
+        init => {
+            root.waited = true;
+        }
+        source: root.placeholder;
+        colorize: Theme.text-faint;
+        width: min(root.width * 0.4, 48px);
+        height: self.width;
+    }
+    // Covers fade in as they arrive instead of popping.
+    if root.has-image: Image {
+        source: root.source;
+        width: 100%;
+        height: 100%;
+        image-fit: cover;
+        opacity: root.fade-in && root.waited ? 0 : 1;
+        init => {
+            self.opacity = 1;
+        }
+        animate opacity {
+            duration: 220ms;
+            easing: ease-out;
+        }
+    }
+}
+
+// Content that eases in when it is created (page changes).
+export component FadeIn inherits Rectangle {
+    opacity: 0;
+    init => {
+        self.opacity = 1;
+    }
+    animate opacity {
+        duration: 160ms;
+        easing: ease-out;
+    }
+    @children
+}
+
+// The app's dropdown selector (in place of std-widgets' ComboBox): a raised field, and a menu in the
+// same raised colour with no outline, right under it, like every other menu in the app.
+export component Select inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index;
+    in property <bool> enabled: true;
+    callback selected(string);
+    height: 32px;
+    border-radius: 8px;
+    background: !root.enabled ? Theme.raised.transparentize(50%) : field.pressed ? Theme.press : field.has-hover ? Theme.hover : Theme.raised;
+    field := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            menu.show();
+        }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 6px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.model[root.current-index];
+            color: root.enabled ? Theme.text : Theme.text-faint;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: Icons.chevron-down;
+                colorize: Theme.text-dim;
+                width: 14px;
+                height: 14px;
+            }
+        }
+    }
+    menu := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: root.width;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.raised;
+            border-radius: 10px;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.menu-shadow;
+        }
+        VerticalLayout {
+            padding: 5px;
+            for item[i] in root.model: Rectangle {
+                height: 30px;
+                border-radius: 6px;
+                background: row.has-hover ? Theme.hover : transparent;
+                row := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.current-index = i;
+                        root.selected(item);
+                        menu.close();
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 6px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: item;
+                        color: i == root.current-index ? Theme.accent-ink : Theme.text;
+                        font-size: 12px;
+                        font-weight: i == root.current-index ? 700 : 500;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if i == root.current-index: VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: Icons.check;
+                            colorize: Theme.accent-ink;
+                            width: 13px;
+                            height: 13px;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

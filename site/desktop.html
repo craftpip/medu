@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Desktop · MĒDU</title>
+<meta name="description" content="MĒDU for Linux, Windows and macOS: a native Jellyfin music player written in Rust, with gapless playback, a 10-band equaliser, a cover-coloured player window and offline downloads.">
+<meta property="og:title" content="Desktop · MĒDU">
+<meta property="og:description" content="MĒDU for Linux, Windows and macOS: a native Jellyfin music player written in Rust, with gapless playback, a 10-band equaliser, a cover-coloured player window and offline downloads.">
+<meta property="og:image" content="assets/shots/desktop-d-home.webp">
+<link rel="icon" href="assets/app-icon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="dark">
+<script>try { const t = localStorage.getItem("medu-theme"); if (t) { document.documentElement.dataset.theme = t; if (t === "light") document.querySelector('meta[name="color-scheme"]').content = "light"; } } catch {}</script>
+<style>html { background: #0b0a09; scrollbar-gutter: stable; } html[data-theme="light"] { background: #f6f3ee; }</style>
+<link rel="preload" href="assets/fonts/inter-tight-normal-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/playfair-display-italic-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/inter-tight-normal-latin-ext.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/fonts.css">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<div class="scroll-bar" aria-hidden="true"></div>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <!-- Lucide icons (ISC), the same set the app uses -->
+  <symbol id="wave" viewBox="20 60 226 120"><path d="M30 128 H41 C46 128 47 126 50 118 C52 112 54 108 56 114 C59 122 60 145 64 149 C68 154 70 133 73 111 C76 88 78 70 82 70 C86 70 88 94 91 119 C94 145 96 167 100 172 C104 176 107 153 110 136 C113 118 115 100 119 99 C123 98 125 114 128 128 C131 141 133 145 136 144 C140 143 142 125 146 120 C149 116 151 120 153 127 C156 135 157 139 160 137 C164 135 166 110 170 107 C174 104 176 116 179 127 C182 139 184 144 188 141 C192 138 195 119 199 118 C203 117 205 126 208 130 C211 135 213 134 216 129 C219 124 221 124 224 127 C227 130 228 130 231 130 H236" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4"/></symbol>
+  <symbol id="i-github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.7 9a1 1 0 0 1-.7 0C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.2-2.7a1.2 1.2 0 0 1 1.6 0C14.5 3.8 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01M6 18h.01"/></symbol>
+  <symbol id="i-sparkles" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.9 15.5a2 2 0 0 0-1.4-1.4L2.4 12.5a.5.5 0 0 1 0-1l6.1-1.6A2 2 0 0 0 9.9 8.5l1.6-6.1a.5.5 0 0 1 1 0l1.6 6.1a2 2 0 0 0 1.4 1.4l6.1 1.6a.5.5 0 0 1 0 1l-6.1 1.6a2 2 0 0 0-1.4 1.4l-1.6 6.1a.5.5 0 0 1-1 0z"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19h8"/><path d="m4 17 6-6-6-6"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" /></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" /></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3" /> <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /> <path d="m7 10 5 5 5-5" /></symbol>
+  <symbol id="i-lines" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10v3" /> <path d="M6 6v11" /> <path d="M10 3v18" /> <path d="M14 8v7" /> <path d="M18 5v13" /> <path d="M22 10v3" /></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 8h4" /> <path d="M12 21v-9" /> <path d="M12 8V3" /> <path d="M17 16h4" /> <path d="M19 12V3" /> <path d="M19 21v-5" /> <path d="M3 14h4" /> <path d="M5 10V3" /> <path d="M5 21v-7" /></symbol>
+  <symbol id="i-cloud-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.94 5.274A7 7 0 0 1 15.71 10h1.79a4.5 4.5 0 0 1 4.222 6.057" /> <path d="M18.796 18.81A4.5 4.5 0 0 1 17.5 19H9A7 7 0 0 1 5.79 5.78" /> <path d="m2 2 20 20" /></symbol>
+  <symbol id="i-radio" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16.247 7.761a6 6 0 0 1 0 8.478" /> <path d="M19.075 4.933a10 10 0 0 1 0 14.134" /> <path d="M4.925 19.067a10 10 0 0 1 0-14.134" /> <path d="M7.753 16.239a6 6 0 0 1 0-8.478" /> <circle cx="12" cy="12" r="2" /></symbol>
+  <symbol id="i-cast" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6" /> <path d="M2 12a9 9 0 0 1 8 8" /> <path d="M2 16a5 5 0 0 1 4 4" /> <line x1="2" x2="2.01" y1="20" y2="20" /></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 21-4.34-4.34" /> <circle cx="11" cy="11" r="8" /></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5" /></symbol>
+  <symbol id="i-disc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /> <path d="M6 12c0-1.7.7-3.2 1.8-4.2" /> <circle cx="12" cy="12" r="2" /> <path d="M18 12c0 1.7-.7 3.2-1.8 4.2" /></symbol>
+  <symbol id="i-palette" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z" /> <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" /> <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" /> <circle cx="6.5" cy="12.5" r=".5" fill="currentColor" /> <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" /></symbol>
+  <symbol id="i-speaker" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="16" height="20" x="4" y="2" rx="2" /> <path d="M12 6h.01" /> <circle cx="12" cy="14" r="4" /> <path d="M12 14h.01" /></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2" /> <line x1="8" x2="16" y1="21" y2="21" /> <line x1="12" x2="12" y1="17" y2="21" /></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="20" x="5" y="2" rx="2" ry="2" /> <path d="M12 18h.01" /></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /> <path d="M3 3v5h5" /> <path d="M12 7v5l4 2" /></symbol>
+  <symbol id="i-timer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="10" x2="14" y1="2" y2="2" /> <line x1="12" x2="15" y1="14" y2="11" /> <circle cx="12" cy="14" r="8" /></symbol>
+  <symbol id="i-pip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4" /> <rect width="10" height="7" x="12" y="13" rx="2" /></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 5H3" /> <path d="M11 12H3" /> <path d="M11 19H3" /> <path d="M21 16V5" /> <circle cx="18" cy="16" r="3" /></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z" /> <path d="M16 9a5 5 0 0 1 0 6" /> <path d="M19.364 18.364a9 9 0 0 0 0-12.728" /></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /> <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" /> <path d="M2 12h20" /></symbol>
+  <symbol id="i-shuffle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 14 4 4-4 4" /> <path d="m18 2 4 4-4 4" /> <path d="M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22" /> <path d="M2 6h1.972a4 4 0 0 1 3.6 2.2" /> <path d="M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45" /></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" /> <path d="M9 3v18" /></symbol>
+</svg>
+
+<nav class="top">
+  <div class="wrap">
+    <a class="brand" href="index.html"><svg class="mark"><use href="#wave"/></svg>MĒDU</a>
+    <div class="links">
+      <a href="desktop.html" aria-current="page">Desktop</a>
+      <a href="android.html">Android</a>
+      <a href="echo.html">Echo</a>
+      <a href="party.html">Party</a>
+      <a href="server.html">Server</a>
+    </div>
+    <a class="btn primary" href="download.html"><svg><use href="#i-download"/></svg>Download</a>
+    <a class="icon-btn" href="https://github.com/craftpip/medu" aria-label="MĒDU on GitHub" title="MĒDU on GitHub"><svg><use href="#i-github"/></svg></a>
+    <button class="icon-btn" id="theme" aria-label="Switch light or dark"><svg><use href="#i-moon"/></svg></button>
+  </div>
+</nav>
+
+<header class="page-hero">
+  <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
+  <div class="wrap">
+    <span class="eyebrow"><svg width="18" height="18"><use href="#i-monitor"/></svg>Desktop · Linux, Windows &amp; macOS</span>
+    <h1 data-split>Fast, native, and <em>built for big libraries.</em></h1>
+    <p class="lede">Written in Rust with a Slint interface, with no browser engine inside. It opens instantly, scrolls through tens of thousands of tracks without a stutter, and copes with a slow connection by buffering instead of breaking up.</p>
+    <div class="cta"><a class="btn primary" href="download.html"><svg><use href="#i-download"/></svg>Download for desktop</a></div>
+  </div>
+</header>
+
+<section style="padding-top:40px">
+  <div class="wrap reveal">
+    <div class="tabs" role="tablist" aria-label="Screens" data-target="desk-shot"><button class="tab" role="tab" aria-selected="true" data-light="assets/shots/desktop-l-home.webp" data-dark="assets/shots/desktop-d-home.webp">Home</button><button class="tab" role="tab" aria-selected="false" data-light="assets/shots/desktop-l-albums.webp" data-dark="assets/shots/desktop-d-albums.webp">Albums</button><button class="tab" role="tab" aria-selected="false" data-light="assets/shots/desktop-l-album.webp" data-dark="assets/shots/desktop-d-album.webp">Album</button></div>
+    <div class="shot-frame tilt"><img id="desk-shot" class="shot themed" width="1800" height="1106" alt="MĒDU desktop: Home" data-light="assets/shots/desktop-l-home.webp" data-dark="assets/shots/desktop-d-home.webp" src="assets/shots/desktop-l-home.webp"></div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <div class="head reveal">
+      <span class="eyebrow">Sound</span>
+      <h2 data-split>The music first. Always.</h2>
+      <p>Playback is the part we were most careful with. Decoding happens on your machine, so what you hear is your file, as it was made.</p>
+    </div>
+    <div class="grid">
+      <div class="feature reveal"><div class="ic"><svg><use href="#i-lines"/></svg></div><h3>Gapless, normalised</h3><p>Live albums and DJ mixes flow without a click between tracks, and loudness is evened out using the gain data Jellyfin already has.</p></div>
+      <div class="feature reveal"><div class="ic"><svg><use href="#i-sliders"/></svg></div><h3>10-band equaliser</h3><p>Presets or your own curve, with a preamp. FLAC, MP3, AAC, ALAC, Vorbis, WAV and AIFF are all decoded locally.</p></div>
+      <div class="feature reveal"><div class="ic"><svg><use href="#i-cloud-off"/></svg></div><h3>Offline when you need it</h3><p>Save tracks, albums and playlists to your computer and play them without an internet connection.</p></div>
+      <div class="feature reveal"><div class="ic"><svg><use href="#i-radio"/></svg></div><h3>Radio that keeps going</h3><p>Start a radio from any song, artist or search. It keeps finding music that fits, and follows you to your other devices. <a class='needs' href='server.html'><svg><use href='#i-server'/></svg>With MĒDU Server</a></p></div>
+      <div class="feature reveal"><div class="ic"><svg><use href="#i-timer"/></svg></div><h3>Sleep timer</h3><p>Fall asleep to an album. The music stops when you asked it to, not three songs later.</p></div>
+      <div class="feature reveal"><div class="ic"><svg><use href="#i-history"/></svg></div><h3>A queue that remembers</h3><p>History, Now Playing and Next Up, restored exactly where you left them, even after a restart.</p></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap split">
+    <div class="reveal">
+      <span class="eyebrow">The player window</span>
+      <h2 data-split>A little window that takes its colours from the cover.</h2>
+      <p class="lede left">Press <kbd>Ctrl</kbd>+<kbd>P</kbd> and MĒDU folds into a compact player that floats above your work. Its background is painted from the album art, a calm neutral grey when there's none, and you can drag it from anywhere.</p>
+      <ul class="list">
+        <li><svg><use href="#i-panel"/></svg><span><b>Adaptive sidebar art:</b> the cover in the main window rolls away while the player window is open, and comes back when it closes. Or keep it always visible, or hidden.</span></li>
+        <li><svg><use href="#i-disc"/></svg><span><b>A tray that stays out of the way:</b> open the library, show the player, play, skip or like a song without opening a window.</span></li>
+        <li><svg><use href="#i-volume"/></svg><span><b>Media keys everywhere:</b> through MPRIS on Linux and the system media controls on Windows and macOS.</span></li>
+      </ul>
+    </div>
+    <div class="reveal" style="display:flex;justify-content:center">
+      <img class="shot themed" style="max-width:360px" width="560" height="872" alt="The player window, coloured from the cover" loading="lazy" data-light="assets/shots/desktop-l-mini.webp" data-dark="assets/shots/desktop-d-mini.webp" src="assets/shots/desktop-l-mini.webp">
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <div class="head reveal">
+      <span class="eyebrow">Details</span>
+      <h2 data-split>Small things, done properly.</h2>
+    </div>
+    <div class="grid">
+      <div class="feature reveal"><div class="ic"><svg><use href="#i-palette"/></svg></div><h3>Yours to tune</h3><p>Auto, light or dark, and eleven accent colours, with a quiet grey by default.</p></div>
+      <div class="feature reveal"><div class="ic"><svg><use href="#i-search"/></svg></div><h3>Search that understands</h3><p>Search by name, or, with MĒDU Server, describe a vibe like “late night drive” and get songs that sound like it.</p></div>
+      <div class="feature reveal"><div class="ic"><svg><use href="#i-list"/></svg></div><h3>Sort it your way</h3><p>Albums, playlists and tracks by name, date added, play count or release date, and every page keeps its place when you go back.</p></div>
+      <div class="feature reveal"><div class="ic"><svg><use href="#i-speaker"/></svg></div><h3>MĒDU Echo</h3><p>Stream this computer's sound live to your phone or another computer. <a href='echo.html'>How it works →</a></p></div>
+      <div class="feature reveal"><div class="ic"><svg><use href="#i-cast"/></svg></div><h3>MĒDU Party</h3><p>See and control every device you're playing on, and move the music between them. <a href='party.html'>More →</a></p></div>
+      <div class="feature reveal"><div class="ic"><svg><use href="#i-shield"/></svg></div><h3>Your account, your music</h3><p>Signs in to your own Jellyfin as you. Your password is never saved, only the sign-in token Jellyfin hands back.</p></div>
+    </div>
+    <div class="reveal" style="margin-top:56px">
+      <h3 style="font-size:22px;margin-bottom:14px">Keys you already know</h3>
+      <div class="keys" style="margin-top:0">
+        <span><kbd>Space</kbd> / <kbd>K</kbd> play / pause</span>
+        <span><kbd>J</kbd> <kbd>L</kbd> ±10 s</span>
+        <span><kbd>←</kbd> <kbd>→</kbd> ±5 s</span>
+        <span><kbd>↑</kbd> <kbd>↓</kbd> volume</span>
+        <span><kbd>M</kbd> mute</span>
+        <span><kbd>Shift</kbd>+<kbd>N</kbd> / <kbd>P</kbd> next / previous</span>
+        <span><kbd>Ctrl</kbd>+<kbd>P</kbd> player window</span>
+        <span><kbd>/</kbd> search</span>
+      </div>
+    </div>
+  </div>
+</section>
+<section style="padding:0 0 80px"><div class="wrap next"><a class="btn ghost" href="index.html">← Home</a><a class="btn ghost" href="android.html">MĒDU for Android <svg><use href="#i-arrow"/></svg></a></div></section>
+
+<footer>
+  <div class="wrap">
+    <span class="brand"><svg class="mark" style="width:26px;height:26px"><use href="#wave"/></svg>MĒDU</span>
+    <span>Made with love for Jellyfin. Not affiliated with the Jellyfin project. Icons by Lucide.</span>
+    <nav>
+      <a href="desktop.html">Desktop</a>
+      <a href="android.html">Android</a>
+      <a href="echo.html">Echo</a>
+      <a href="party.html">Party</a>
+      <a href="server.html">Server</a>
+      <a href="download.html">Download</a>
+      <a href="https://github.com/craftpip/medu/issues/new">Report a bug</a>
+      <a href="https://github.com/craftpip/medu" class="gh"><svg><use href="#i-github"/></svg>GitHub</a>
+    </nav>
+  </div>
+</footer>
+
+<script src="assets/site.js"></script>
+</body>
+</html>

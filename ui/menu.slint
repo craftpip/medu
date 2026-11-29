@@ -1,0 +1,687 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Nav, Lib, Player, Prefs, Ctx, Icons, Toggle, Party, PartyDevice, Sort, SortOption } from "common.slint";
+
+component MenuRow inherits Rectangle {
+    in property <string> text;
+    in property <bool> submenu;
+    in property <bool> back;
+    in property <bool> danger;
+    in property <bool> checkable;
+    in-out property <bool> checked;
+    callback clicked();
+    callback toggled();
+    height: checkable ? 34px : 27px;
+    border-radius: 6px;
+    background: ta.has-hover ? (checkable ? Theme.hover : Theme.accent) : transparent;
+    ta := TouchArea {
+        clicked => {
+            if (root.checkable) {
+                root.checked = !root.checked;
+                root.toggled();
+            } else {
+                root.clicked();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 6px;
+        if root.back: Rectangle {
+            width: 12px;
+            Image {
+                source: Icons.back;
+                colorize: ta.has-hover ? Theme.on-accent : Theme.text-dim;
+                width: 12px;
+                height: 12px;
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: ta.has-hover && !root.checkable ? Theme.on-accent : root.danger ? Theme.danger : Theme.text;
+            font-size: 12px;
+            font-weight: root.back ? 700 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.checkable: VerticalLayout {
+            alignment: center;
+            Toggle {
+                checked <=> root.checked;
+                toggled => { root.toggled(); }
+            }
+        }
+        if root.submenu: Rectangle {
+            width: 12px;
+            Image {
+                source: Icons.forward;
+                colorize: ta.has-hover ? Theme.on-accent : Theme.text-faint;
+                width: 12px;
+                height: 12px;
+            }
+        }
+    }
+}
+
+// Search field at the top of the playlist picker; it takes the keyboard as soon as it appears.
+component MenuSearch inherits Rectangle {
+    height: 36px;
+    Rectangle {
+        x: 3px;
+        y: 4px;
+        width: parent.width - 6px;
+        height: 27px;
+        border-radius: 6px;
+        // The menu itself is raised: the field sits a step deeper.
+        background: Theme.hover;
+        border-width: 1px;
+        border-color: input.has-focus ? Theme.accent : transparent;
+        Image {
+            x: 8px;
+            source: Icons.search;
+            colorize: Theme.text-faint;
+            width: 12px;
+            height: 12px;
+        }
+
+        FocusScope {
+            x: 26px;
+            width: parent.width - 34px;
+            key-pressed(e) => {
+                if (e.text == Key.Escape) {
+                    Ctx.close();
+                    return accept;
+                }
+                return reject;
+            }
+            if Ctx.filter == "": Text {
+                x: 0;
+                width: parent.width;
+                text: "Search playlists";
+                color: Theme.text-faint;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            input := TextInput {
+                x: 0;
+                width: parent.width;
+                height: parent.height;
+                text <=> Ctx.filter;
+                color: Theme.text;
+                font-size: 12px;
+                single-line: true;
+                vertical-alignment: center;
+                selection-background-color: Theme.accent;
+                init => {
+                    self.focus();
+                }
+            }
+        }
+    }
+}
+
+// A device in the MĒDU Party picker.
+component DeviceRow inherits Rectangle {
+    in property <PartyDevice> device;
+    callback clicked();
+    callback continue-here();
+    // An offline row still answers a click (it says why it can't play there).
+    property <bool> usable: device.selectable || device.offline;
+    height: 44px;
+    border-radius: 6px;
+    background: ta.has-hover && root.usable ? Theme.hover : transparent;
+    opacity: root.usable ? 1 : 0.55;
+    ta := TouchArea {
+        mouse-cursor: root.usable ? pointer : default;
+        clicked => {
+            if (root.usable) {
+                root.clicked();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: device.kind == 1 ? Icons.phone : device.kind == 2 ? Icons.globe : Icons.computer;
+                colorize: device.selected ? Theme.accent-ink : Theme.text-dim;
+                width: 16px;
+                height: 16px;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: device.name;
+                color: device.selected ? Theme.accent-ink : Theme.text;
+                font-size: 12px;
+                font-weight: device.selected ? 700 : 600;
+                overflow: elide;
+            }
+            Text {
+                text: device.status;
+                color: Theme.text-dim;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        if device.playing: VerticalLayout {
+            alignment: center;
+            Image {
+                source: Icons.audio;
+                colorize: Theme.accent-ink;
+                width: 13px;
+                height: 13px;
+            }
+        }
+        if device.can-continue: Rectangle {
+            width: cont.preferred-width + 16px;
+            border-radius: 4px;
+            background: cta.has-hover ? Theme.hover : transparent;
+            cont := Text {
+                text: "Continue here";
+                color: cta.has-hover ? Theme.accent-ink : Theme.text-dim;
+                font-size: 11px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            cta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.continue-here();
+                }
+            }
+        }
+    }
+}
+
+// A sort option: its name, and ↑/↓ (or a tick for an option without a direction) when chosen.
+component SortRow inherits Rectangle {
+    in property <SortOption> option;
+    in property <bool> chosen;
+    callback clicked();
+    height: 32px;
+    border-radius: 6px;
+    background: ta.has-hover ? Theme.hover : transparent;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            text: option.label;
+            color: root.chosen ? Theme.accent-ink : Theme.text;
+            font-size: 12px;
+            font-weight: root.chosen ? 700 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        // Directional options always show which way they would sort; the chosen one in accent.
+        if option.directional: Rectangle {
+            width: 22px;
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                border-radius: 11px;
+                background: root.chosen ? Theme.raised : transparent;
+                Image {
+                    source: root.chosen && Sort.descending ? Icons.sort-desc : Icons.sort-asc;
+                    colorize: root.chosen ? Theme.accent-ink : Theme.text-faint;
+                    width: 14px;
+                    height: 14px;
+                }
+            }
+        }
+        if !option.directional && root.chosen: Image {
+            y: (parent.height - self.height) / 2;
+            source: Icons.check;
+            colorize: Theme.accent-ink;
+            width: 14px;
+            height: 14px;
+        }
+    }
+}
+
+component MenuLine inherits Rectangle {
+    height: 9px;
+    Rectangle {
+        x: 8px;
+        width: parent.width - 16px;
+        height: 1px;
+        background: Theme.dark ? #ffffff26 : #00000020;
+    }
+}
+
+// The app's one context menu, raised above the page with its own surface and outline.
+// It scrolls inside itself when it is taller than the space available.
+export component MenuOverlay inherits Rectangle {
+    in property <bool> main-window: true;
+    if Ctx.kind != 0: TouchArea {
+        clicked => {
+            Ctx.close();
+        }
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.right && e.kind == PointerEventKind.down) {
+                Ctx.close();
+            }
+        }
+        scroll-event(e) => {
+            Ctx.close();
+            return accept;
+        }
+    }
+    if Ctx.kind != 0: Rectangle {
+        property <length> wanted: col.preferred-height;
+        width: Ctx.kind == 5 ? 290px : 214px;
+        height: min(self.wanted, min(520px, root.height - 16px));
+        x: max(8px, min(Ctx.x, root.width - self.width - 8px));
+        // Steady while its content changes (a page, a filter, a list update): within one opening
+        // the top edge never moves down; it only moves up when the menu grows past the bottom.
+        property <length> tallest;
+        property <int> serial: Ctx.serial;
+        changed serial => {
+            self.tallest = 0;
+        }
+        changed height => {
+            if self.height > self.tallest {
+                self.tallest = self.height;
+            }
+        }
+        y: max(8px, min(Ctx.y, root.height - max(self.tallest, self.height) - 8px));
+        border-radius: 10px;
+        // Every menu: the raised colour, no outline (Select and the Echo picker match).
+        background: Theme.raised;
+        drop-shadow-blur: 32px;
+        drop-shadow-offset-y: 12px;
+        drop-shadow-color: Theme.menu-shadow;
+        opacity: 0;
+        init => {
+            self.opacity = 1;
+        }
+        animate opacity {
+            duration: 110ms;
+            easing: ease-out;
+        }
+        // swallow clicks on the menu's own padding
+        TouchArea { }
+
+        ScrollView {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            content-width: self.visible-width;
+            col := VerticalLayout {
+                x: 0px;
+                width: parent.visible-width;
+                padding: 5px;
+                alignment: start;
+                // ---------------- sort
+                if Ctx.kind == 6: HorizontalLayout {
+                    padding-left: 10px;
+                    height: 26px;
+                    Text {
+                        text: "Sort by";
+                        color: Theme.text-faint;
+                        font-size: 11px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+                if Ctx.kind == 6: VerticalLayout {
+                    for o[i] in Sort.options: SortRow {
+                        option: o;
+                        chosen: i == Sort.selected;
+                        // Stays open: picking the chosen option again flips ↑/↓ in place.
+                        clicked => {
+                            Sort.pick(i);
+                        }
+                    }
+                }
+                // ---------------- devices (MĒDU Party)
+                if Ctx.kind == 5: HorizontalLayout {
+                    padding-left: 10px;
+                    height: 26px;
+                    Text {
+                        text: Party.sending ? "Play on" : "Play on a device";
+                        color: Theme.text-faint;
+                        font-size: 11px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+                if Ctx.kind == 5: VerticalLayout {
+                    for d in Party.devices: DeviceRow {
+                        device: d;
+                        clicked => {
+                            Party.pick(d.id);
+                            Ctx.close();
+                        }
+                        continue-here => {
+                            Party.continue-here(d.id);
+                            Ctx.close();
+                        }
+                    }
+                }
+                if Ctx.kind == 5 && !Party.has-others: HorizontalLayout {
+                  padding-left: 10px;
+                  padding-right: 10px;
+                  padding-top: 6px;
+                  padding-bottom: 6px;
+                  Text {
+                    text: "No other devices yet. Open MĒDU on your phone or another computer, signed in to this server.";
+                    color: Theme.text-dim;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                  }
+                }
+                // ---------------- track
+                // Listening controls first: radio, similar, like / dislike. On a MĒDU
+                // Server they shape recommendations; on Jellyfin, radio is an Instant Mix.
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: "Start Radio";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "mix");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: "Similar Tracks";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "similar");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: Prefs.medu-server ? (Ctx.track.favorite ? "Unlike" : "Like") : (Ctx.track.favorite ? "Unfavorite" : "Favorite");
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "favorite");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0 && Prefs.medu-server: MenuRow {
+                    text: "Dislike";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "not-for-me");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuLine { }
+                if Ctx.kind == 1 && Ctx.page == 0 && Ctx.track.album != "": MenuRow {
+                    text: Ctx.track.album;
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "album");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: Ctx.track.artist;
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "artist");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuLine { }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: "Add to Playlist";
+                    submenu: true;
+                    clicked => {
+                        Ctx.page = 1;
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0 && Party.available && Party.has-others: MenuRow {
+                    text: "Play on…";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "play-on");
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuLine { }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: "Insert into Queue";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "next");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: "Append to Queue";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "queue");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuLine { }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: "Play Now";
+                    clicked => {
+                        Lib.play-list(Ctx.list, Ctx.index);
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuLine { }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: Ctx.track.download == 0 ? "Download" : "Remove Download";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "download");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0 && Ctx.in-playlist: MenuRow {
+                    text: "Remove from Playlist";
+                    danger: true;
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "remove-from-playlist");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
+                    text: "Delete from Jellyfin";
+                    danger: true;
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "delete");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0 && Ctx.list == 6: MenuLine { }
+                if Ctx.kind == 1 && Ctx.page == 0 && Ctx.list == 6: MenuRow {
+                    text: "Move Up";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "q-up");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0 && Ctx.list == 6: MenuRow {
+                    text: "Move Down";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "q-down");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 0 && Ctx.list == 6: MenuRow {
+                    text: "Remove from Queue";
+                    danger: true;
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "q-remove");
+                        Ctx.close();
+                    }
+                }
+                // ---------------- track: playlist picker
+                if Ctx.kind == 1 && Ctx.page == 1: MenuRow {
+                    text: "Add to Playlist";
+                    back: true;
+                    clicked => {
+                        Ctx.page = 0;
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 1: MenuSearch { }
+                if Ctx.kind == 1 && Ctx.page == 1 && Ctx.filter == "": MenuRow {
+                    text: "New Playlist…";
+                    clicked => {
+                        Lib.track-action(Ctx.list, Ctx.index, "new-playlist");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 1 && Ctx.page == 1: VerticalLayout {
+                    for p in Lib.playlist-names: VerticalLayout {
+                        if Ctx.filter == "" || Lib.matches(p.name, Ctx.filter): MenuRow {
+                            text: p.name;
+                            clicked => {
+                                Lib.track-action(Ctx.list, Ctx.index, "playlist:" + p.id);
+                                Ctx.close();
+                            }
+                        }
+                    }
+                }
+                // ---------------- album / artist / playlist
+                if Ctx.kind == 2: MenuRow {
+                    text: "Play Now";
+                    clicked => {
+                        Lib.card-action(Ctx.card, "play");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 2: MenuRow {
+                    text: "Shuffle";
+                    clicked => {
+                        Lib.card-action(Ctx.card, "shuffle");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 2: MenuRow {
+                    text: "Start Radio";
+                    clicked => {
+                        Lib.card-action(Ctx.card, "mix");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 2: MenuLine { }
+                if Ctx.kind == 2: MenuRow {
+                    text: "Insert into Queue";
+                    clicked => {
+                        Lib.card-action(Ctx.card, "next");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 2: MenuRow {
+                    text: "Append to Queue";
+                    clicked => {
+                        Lib.card-action(Ctx.card, "queue");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 2: MenuLine { }
+                if Ctx.kind == 2: MenuRow {
+                    text: "Download";
+                    clicked => {
+                        Lib.card-action(Ctx.card, "download");
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 2 && Ctx.card.kind == 2: MenuRow {
+                    text: "Delete Playlist";
+                    danger: true;
+                    clicked => {
+                        Lib.card-action(Ctx.card, "delete");
+                        Ctx.close();
+                    }
+                }
+                // ---------------- queue
+                if Ctx.kind == 3 && Ctx.page == 0 && root.main-window: MenuRow {
+                    text: "Open Player Window";
+                    clicked => {
+                        Player.show-mini();
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 3 && Ctx.page == 0: MenuRow {
+                    text: Player.sleep-text == "" ? "Sleep Timer" : "Sleep Timer (" + Player.sleep-text + ")";
+                    submenu: true;
+                    clicked => {
+                        Ctx.page = 2;
+                    }
+                }
+                if Ctx.kind == 3 && Ctx.page == 0: MenuLine { }
+                if Ctx.kind == 3 && Ctx.page == 0: MenuRow {
+                    text: "Clear";
+                    clicked => {
+                        Player.clear-upcoming();
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 3 && Ctx.page == 0: MenuRow {
+                    text: "Clear and Stop";
+                    danger: true;
+                    clicked => {
+                        Player.clear-queue();
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 3 && Ctx.page == 2: MenuRow {
+                    text: "Sleep Timer";
+                    back: true;
+                    clicked => {
+                        Ctx.page = 0;
+                    }
+                }
+                if Ctx.kind == 3 && Ctx.page == 2: MenuLine { }
+                if Ctx.kind == 3 && Ctx.page == 2: VerticalLayout {
+                    for t in [{ name: "15 Minutes", m: 15 }, { name: "30 Minutes", m: 30 }, { name: "1 Hour", m: 60 }, { name: "2 Hours", m: 120 }, { name: "4 Hours", m: 240 }, { name: "Clear", m: 0 }]: MenuRow {
+                        text: t.name;
+                        clicked => {
+                            Player.sleep(t.m);
+                            Ctx.close();
+                        }
+                    }
+                }
+                // ---------------- account
+                if Ctx.kind == 4: MenuRow {
+                    text: "Force Offline";
+                    checkable: true;
+                    checked <=> Prefs.offline;
+                    toggled => { Prefs.changed(); }
+                }
+                if Ctx.kind == 4: MenuLine { }
+                if Ctx.kind == 4: VerticalLayout {
+                    for t in [{ name: "History", p: 6 }, { name: "Favorites", p: 5 }, { name: "Downloaded", p: 7 }, { name: "Downloading", p: 13 }]: MenuRow {
+                        text: t.name;
+                        clicked => {
+                            Nav.go(t.p);
+                            Ctx.close();
+                        }
+                    }
+                }
+                if Ctx.kind == 4: MenuLine { }
+                if Ctx.kind == 4: MenuRow {
+                    text: "Settings";
+                    clicked => {
+                        Nav.go(12);
+                        Ctx.close();
+                    }
+                }
+                if Ctx.kind == 4: MenuRow {
+                    text: "Log Out";
+                    danger: true;
+                    clicked => {
+                        Prefs.logout();
+                        Ctx.close();
+                    }
+                }
+            }
+        }
+    }
+}
