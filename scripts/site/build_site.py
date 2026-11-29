@@ -62,7 +62,7 @@ CUR = ' aria-current="page"'
 def page(file, title, description, body, og="assets/shots/desktop-d-home.webp"):
     links = "\n      ".join(
         f'<a href="{href}"{CUR if href == file else ""}>{name}</a>' for href, name in NAV)
-    full_title = "MĒDU · The Jellyfin music player, made with love" if file == "index.html" else f"{title} · MĒDU for Jellyfin"
+    full_title = "MĒDU · The one Jellyfin music player for all your devices" if file == "index.html" else f"{title} · MĒDU for Jellyfin"
     html = f"""<!doctype html>
 <html lang="en">
 <head>
