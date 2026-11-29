@@ -394,7 +394,7 @@ footer a:hover { color: var(--text); }
 /* ---------- Respect reduced motion: everything is shown, nothing moves. ---------- */
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
-  body::after, .aurora i, .meter i, .pill .dot, .play-orb, .arrow svg, .echo-scene .beam path, .scroll-cue::after { animation: none !important; }
+  body::after, .aurora i, .meter i, .pill .dot, .play-orb, .arrow svg, .map .fl, .echo-scene .beam path, .scroll-cue::after { animation: none !important; }
   .reveal, .split-words .w > span, .chip { opacity: 1 !important; transform: none !important; transition: none !important; }
   .reveal-scene, .hgallery, .party-scene, .scrub-scene { height: auto !important; }
   .pin > .sticky { position: relative; height: auto; min-height: 0; padding: 80px 0; }
@@ -492,3 +492,59 @@ html { scrollbar-gutter: stable; scrollbar-color: #3a3632 var(--bg); }
   .reveal { transform: translateY(18px); transition-duration: .45s, .45s; transition-delay: calc(var(--d, 0) * .25ms); }
   .split-words .w > span { transition-duration: .5s; transition-delay: calc(var(--i) * 22ms); }
 }
+
+/* ---------- Server: how it connects ---------- */
+.map-fig { margin: 8px 0 0; }
+.map { width: 100%; height: auto; display: block; overflow: visible; }
+.map.tall { display: none; max-width: 460px; margin-inline: auto; }
+@media (max-width: 760px) { .map.wide { display: none; } .map.tall { display: block; } }
+.map text { font-family: var(--sans); fill: var(--text); }
+.map .t1 { font-size: 17px; font-weight: 700; letter-spacing: -.01em; }
+.map .t1.big { font-size: 25px; font-weight: 800; letter-spacing: -.02em; }
+.map .t1.sm { font-size: 14.5px; }
+.map .t2 { font-size: 13.5px; fill: var(--dim); }
+.map .t2.sm { font-size: 12.5px; }
+.map .mono { font-family: var(--mono); font-size: 12.5px; fill: var(--faint); }
+.map .hd { font: 500 11.5px var(--mono); letter-spacing: .16em; fill: var(--faint); }
+.map .nd { fill: var(--card); stroke: var(--line2); stroke-width: 1.5; }
+.map .nd.brand { stroke: color-mix(in srgb, #00a4dc 45%, var(--line2)); }
+.map .ni { color: var(--accent-ink); }
+.map .srv { fill: color-mix(in srgb, var(--accent) 8%, var(--card)); stroke: var(--accent); stroke-width: 1.5; filter: drop-shadow(0 0 28px var(--glow)) drop-shadow(0 0 2px var(--glow)); }
+.map .wv { color: var(--accent-ink); }
+.map .ch { fill: color-mix(in srgb, var(--accent) 12%, transparent); stroke: color-mix(in srgb, var(--accent) 30%, transparent); }
+.map .ct { font-size: 13px; font-weight: 600; fill: var(--accent-ink); }
+.map .pl { fill: var(--bg); stroke: var(--line2); }
+.band .map .pl { fill: var(--bg2); }
+.map .pt { font-size: 12.5px; fill: var(--dim); }
+.map .eg { fill: none; stroke: var(--line2); stroke-width: 2; }
+.map .eg.opt { stroke-dasharray: 5 6; }
+.map .fl { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 2 22; animation: flow 1.4s linear infinite; opacity: .85; }
+.map .fl.opt { opacity: .45; }
+@keyframes flow { to { stroke-dashoffset: -24; } }
+.map-fig figcaption { text-align: center; color: var(--faint); font-size: 14.5px; margin-top: 18px; }
+
+/* What goes where: three columns, divided by hairlines rather than boxed. */
+.lanes { display: grid; grid-template-columns: repeat(3, 1fr); }
+.lane { padding: 8px 36px 8px; border-left: 1px solid var(--line2); }
+.lane:first-child { border-left: 0; padding-left: 0; }
+.lane:last-child { padding-right: 0; }
+.lane-ic { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; border: 1px solid var(--line2); color: var(--accent-ink); margin-bottom: 20px; }
+.lane-ic svg { width: 28px; height: 28px; }
+.lane-ic.brand svg { width: 32px; height: 32px; }
+.lane h3 { font-size: 24px; letter-spacing: -.02em; display: flex; align-items: center; gap: 10px; margin: 0; }
+.lane-note { font: 500 11px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--faint); border: 1px solid var(--line2); border-radius: 999px; padding: 3px 9px; }
+.lane-role { font-family: var(--serif); font-style: italic; font-size: 21px; color: var(--accent-ink); margin: 4px 0 18px; }
+.lane ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.lane li { color: var(--dim); font-size: 15.5px; padding-left: 20px; position: relative; }
+.lane li::before { content: ""; position: absolute; left: 2px; top: .62em; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: .7; }
+@media (max-width: 900px) {
+  .lanes { grid-template-columns: 1fr; gap: 40px; }
+  .lane, .lane:first-child, .lane:last-child { border-left: 0; padding: 0; }
+}
+
+/* Features without the cards: an icon, a title and a line, over a hairline. */
+.grid.plain { gap: 44px 40px; }
+.grid.plain .feature { background: none; border: 0; border-top: 1px solid var(--line2); border-radius: 0; padding: 26px 0 0; overflow: visible; }
+.grid.plain .feature::before { display: none; }
+.grid.plain .feature .ic { background: none; width: auto; height: auto; justify-content: start; margin-bottom: 14px; }
+.grid.plain .feature .ic svg { width: 24px; height: 24px; }

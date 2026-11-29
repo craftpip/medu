@@ -50,6 +50,9 @@ SPRITE = "\n  ".join([
     lucide("globe", "i-globe"), lucide("shuffle", "i-shuffle"), lucide("panel-left", "i-panel"),
 ])
 
+exec(open(__file__.replace("build_site.py", "server_map.py")).read())
+SPRITE += "\n  " + JELLYFIN + "\n  " + FOLDER
+
 NAV = [("desktop.html", "Desktop"), ("android.html", "Android"), ("echo.html", "Echo"),
        ("party.html", "Party"), ("server.html", "Server")]
 
@@ -509,16 +512,6 @@ page("party.html", "MĒDU Party",
 """, og="assets/shots/android-devices.webp")
 
 # ---------------------------------------------------------------- Server
-SERVER_VIEWS = [("discover", "Discover", "Dashboard: vibe search and taste pills"),
-                ("devices", "Devices", "Dashboard: your devices, what each is playing, and controls"),
-                ("status", "Status", "Dashboard: server status and analysis progress"),
-                ("data", "Your data", "Dashboard: your listening data and how to delete it")]
-SERVER_TABS = ('<div class="tabs" role="tablist" aria-label="Dashboard screens" data-target="srv-shot">'
-               + "".join(f'<button class="tab" role="tab" aria-selected="{"true" if i == 0 else "false"}" '
-                         f'data-light="assets/shots/server-l-{k}.webp" data-dark="assets/shots/server-d-{k}.webp" data-alt="{alt}">{label}</button>'
-                         for i, (k, label, alt) in enumerate(SERVER_VIEWS))
-               + '</div>')
-
 page("server.html", "MĒDU Server",
      "MĒDU Server is an optional, self-hosted gateway in front of Jellyfin: vibe search, neural Instant Mix, endless radio, taste that learns, and the hub for MĒDU Party and Echo.",
      f"""
@@ -535,34 +528,35 @@ page("server.html", "MĒDU Server",
   </div>
 </header>
 
-<section style="padding-top:40px">
+<section style="padding-top:24px">
   <div class="wrap">
-    <div class="needs-table reveal" style="margin-bottom:64px">
-      <div><b>Works with plain Jellyfin</b><span>Playing your library · gapless and normalised · equaliser · offline downloads · playlists and favourites · the player window · themes</span></div>
-      <div class="hot"><b>Add MĒDU Server for</b><span>Rich suggestions and vibe search · radio · MĒDU Echo · MĒDU Party</span></div>
+    <div class="head reveal">
+      <span class="eyebrow">How it connects</span>
+      <h2 data-split>One address, <em>in front of Jellyfin.</em></h2>
+      <p>Your apps sign in to MĒDU Server instead of Jellyfin, with the same account. It answers what it makes better and hands everything else to Jellyfin untouched.</p>
     </div>
-    <div class="flow reveal" aria-label="How MĒDU Server connects">
-      <div class="node"><b>Your players</b><span>MĒDU desktop · Android · other Jellyfin apps</span></div>
-      <div class="arrow"><svg><use href="#i-arrow"/></svg></div>
-      <div class="node hot"><b>MĒDU Server</b><span>search · mixes · radio · Party · Echo</span></div>
-      <div class="arrow"><svg><use href="#i-arrow"/></svg></div>
-      <div class="node"><b>Jellyfin</b><span>+ AudioMuse-AI, optional</span></div>
-    </div>
-    <div class="reveal">
-      {SERVER_TABS}
-      <div class="tilt">{shot("", "Dashboard: vibe search and taste pills", "server-l-discover", "server-d-discover", w=1800, h=1438, id_="srv-shot")}</div>
-    </div>
+    {SERVER_MAP}
   </div>
 </section>
 
 <section class="band">
   <div class="wrap">
     <div class="head reveal">
+      <span class="eyebrow">What goes where</span>
+      <h2 data-split>Three parts, <em>one job each.</em></h2>
+    </div>
+    {SERVER_LANES}
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="head reveal">
       <span class="eyebrow">What it adds</span>
       <h2 data-split>Your library, but it gets you.</h2>
       <p>Jellyfin is brilliant at keeping your music. MĒDU Server is about finding the right song in it.</p>
     </div>
-    <div class="grid">
+    <div class="grid plain">
       {feature("i-search", "Vibe search", "Describe a sound, like “warm acoustic music for a quiet evening”, and get songs that sound like it. Steer it with “more piano” or “less vocals”. Weak matches are dropped, and songs you love rise to the top.")}
       {feature("i-sparkles", "Taste, in words", "MĒDU describes what you're into (“relaxed jazz”, “indie”, an artist) from your favourites, plays, likes and recent listening. Tap one and it plays.")}
       {feature("i-lines", "Smart Instant Mix", "Similar tracks from a neural model that listened to your music, then a local acoustic analysis, then Jellyfin's own mix as a last resort. Works for other Jellyfin apps too.")}
