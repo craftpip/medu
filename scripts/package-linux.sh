@@ -1,6 +1,10 @@
 #!/bin/sh
-# Package the Linux release: dist/medu-<version>-linux-x86_64.tar.gz with the app, its icon,
-# a menu entry and install.sh (installs for the current user, no root needed).
+# Package the Linux release into dist/:
+#   medu-<version>-linux-x86_64.tar.gz  the app, its icon and install.sh (any distro, no root needed)
+#   medu_<version>-1_amd64.deb          Debian, Ubuntu, Mint, Pop!_OS
+#   medu-<version>-1.x86_64.rpm         Fedora, openSUSE, RHEL
+# Needs: cargo install cargo-deb cargo-generate-rpm. Build on an old distro (the release workflow
+# uses Ubuntu 22.04) so the packages run on older systems too: the binary needs the build's glibc.
 set -e
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -34,4 +38,6 @@ echo "Installed. Launch MĒDU from your application menu or run: medu"
 INSTALL
 chmod +x "dist/$name/install.sh"
 tar -C dist -czf "dist/$name.tar.gz" "$name"
-echo "dist/$name.tar.gz"
+cargo deb --no-build --output dist/
+cargo generate-rpm --output dist/
+ls -1 dist/"$name.tar.gz" dist/medu_"$version"*.deb dist/medu-"$version"*.rpm

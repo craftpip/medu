@@ -2,8 +2,10 @@
 name = "medu"
 version = "0.1.0"
 edition = "2021"
-description = "A native Jellyfin music player for Linux and Windows"
+description = "A native Jellyfin music player for Linux, Windows and macOS"
 license = "GPL-3.0-or-later"
+homepage = "https://github.com/craftpip/medu"
+repository = "https://github.com/craftpip/medu"
 
 [dependencies]
 slint = { version = "1.19", features = ["raw-window-handle-06"] }
@@ -60,6 +62,36 @@ slint-build = "1.19"
 
 [dev-dependencies]
 i-slint-backend-testing = "=1.19.0"
+
+# Linux packages (scripts/package-linux.sh). Libraries the binary links are found automatically;
+# the ones it only loads at run time (keyboard, Wayland, OpenGL) are listed by hand.
+[package.metadata.deb]
+name = "medu"
+maintainer = "craftpip <4782473+craftpip@users.noreply.github.com>"
+section = "sound"
+priority = "optional"
+depends = "$auto, libxkbcommon0, libwayland-client0, libegl1"
+extended-description = "A native Jellyfin music player with gapless playback, MĒDU Echo and MĒDU Party."
+assets = [
+    ["target/release/medu", "usr/bin/", "755"],
+    ["packaging/linux/medu.desktop", "usr/share/applications/", "644"],
+    ["ui/icons/app-icon.svg", "usr/share/icons/hicolor/scalable/apps/medu.svg", "644"],
+    ["LICENSE", "usr/share/doc/medu/", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "medu"
+assets = [
+    { source = "target/release/medu", dest = "/usr/bin/medu", mode = "755" },
+    { source = "packaging/linux/medu.desktop", dest = "/usr/share/applications/medu.desktop", mode = "644" },
+    { source = "ui/icons/app-icon.svg", dest = "/usr/share/icons/hicolor/scalable/apps/medu.svg", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/medu/LICENSE", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+"libxkbcommon.so.0()(64bit)" = "*"
+"libwayland-client.so.0()(64bit)" = "*"
+"libEGL.so.1()(64bit)" = "*"
 
 [profile.release]
 opt-level = 3

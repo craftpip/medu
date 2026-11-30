@@ -1,6 +1,6 @@
 # MĒDU
 
-A native Jellyfin music player for Linux and Windows, written in Rust with a
+A native Jellyfin music player for Linux, Windows and macOS, written in Rust with a
 [Slint](https://slint.dev) interface. No web view, no Electron.
 
 ## Features
@@ -14,9 +14,17 @@ A native Jellyfin music player for Linux and Windows, written in Rust with a
 - Offline downloads of tracks, albums and playlists
 - Copes with slow or flaky connections: buffers instead of stuttering, resumes dropped
   downloads where they stopped, and keeps finished tracks in a local cache
-- Media keys and desktop media controls (MPRIS on Linux, SMTC on Windows)
+- Media keys and desktop media controls (MPRIS on Linux, SMTC on Windows, Now Playing on macOS)
 - Auto / light / dark colour scheme and ten accent colours
 - Reports playback to Jellyfin so play counts and history stay accurate
+
+## Download
+
+Get the latest version from [Releases](https://github.com/craftpip/medu/releases/latest):
+`.deb` (Ubuntu, Debian), `.rpm` (Fedora, openSUSE), `.tar.gz` (any other Linux), a portable
+Windows `.exe` and a macOS app. Also part of MĒDU:
+[MĒDU for Android](https://github.com/craftpip/medu-android) and
+[MĒDU Server](https://github.com/craftpip/medu-server) (optional).
 
 ## Build
 
@@ -24,7 +32,9 @@ Linux needs a Rust toolchain plus the ALSA, fontconfig and Wayland/X11 developme
 
     cargo run --release            # run
     scripts/install-linux.sh       # install for the current user
-    scripts/build-windows.sh       # cross-compile dist/MĒDU.exe
+    scripts/build-windows.sh       # cross-compile dist/medu-<version>-windows-x86_64.exe
+
+Releases are built by GitHub Actions from a version tag; see [RELEASING.md](RELEASING.md).
 
 ## Shortcuts
 

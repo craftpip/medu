@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=MĒDU
+GenericName=Music Player
+Comment=Jellyfin music player
+Exec=medu
+Icon=medu
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+StartupWMClass=medu
