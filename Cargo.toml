@@ -48,6 +48,7 @@ pipewire = { version = "0.9", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 slint = { version = "1.19", features = ["unstable-winit-030"] }
+libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSEvent"] }
 

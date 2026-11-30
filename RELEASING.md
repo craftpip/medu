@@ -21,6 +21,11 @@ Every release also gets `SHA256SUMS`.
   match `Cargo.toml`.
 - Desktop, Android and server are versioned separately, each in its own repository.
 
+## Before releasing
+
+The Build workflow (`.github/workflows/build.yml`) compiles every platform on each push that changes
+the code. Check it's green on `main` before tagging: `gh run list --workflow build.yml -L 1`.
+
 ## Steps
 
 1. Bump `version` in `Cargo.toml`, then run `cargo build` so `Cargo.lock` picks it up.
