@@ -5,9 +5,9 @@ builds every platform and publishes the GitHub release with its notes. Nothing i
 
 | Platform | Built on | Files |
 |---|---|---|
-| Linux | Ubuntu 22.04 (so it runs on glibc 2.35+) | `.deb`, `.rpm`, `.tar.gz` |
+| Linux | Ubuntu 24.04 (so it runs on glibc 2.39+) | `.deb`, `.rpm`, `.tar.gz` |
 | Windows | Ubuntu, cross-compiled with mingw | portable `.exe` |
-| macOS | macOS 14, universal (Apple Silicon + Intel) | `.zip` with `MĒDU.app` |
+| macOS | macOS, universal (Apple Silicon + Intel) | `.zip` with `MĒDU.app` |
 
 Every release also gets `SHA256SUMS`.
 
@@ -39,9 +39,14 @@ Every release also gets `SHA256SUMS`.
    ```
 5. Watch the build: `gh run watch` (about 15 minutes). The release appears at
    https://github.com/craftpip/medu/releases when every platform has built.
-6. Website: the download buttons link to `releases/latest`, so they pick up the new release by
-   themselves. Only the version shown on `site/download.html` needs updating (edit
-   `scripts/site/`, then rebuild the site).
+6. Website: the download page links straight to this version's files, so once the release is
+   out, rebuild the site and push it. The desktop version is read from `Cargo.toml`:
+   ```sh
+   python3 scripts/site/build_site.py .
+   git commit -am "Website: link the 0.2.0 downloads" && git push
+   ```
+   The Website workflow publishes it to GitHub Pages. Don't push this before the release exists,
+   or the buttons lead nowhere.
 
 ## Fixing a release
 

@@ -34,8 +34,9 @@ jobs:
 
   linux:
     needs: check
-    # The oldest supported Ubuntu: the binary runs on systems with this glibc (2.35) or newer.
-    runs-on: ubuntu-22.04
+    # The binary runs on systems with this Ubuntu's glibc (2.39) or newer. 22.04's PipeWire headers
+    # are too old for the pipewire crate (Echo's system-audio capture).
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -84,7 +85,7 @@ jobs:
 
   macos:
     needs: check
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:

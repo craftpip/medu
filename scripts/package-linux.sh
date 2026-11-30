@@ -4,7 +4,7 @@
 #   medu_<version>-1_amd64.deb          Debian, Ubuntu, Mint, Pop!_OS
 #   medu-<version>-1.x86_64.rpm         Fedora, openSUSE, RHEL
 # Needs: cargo install cargo-deb cargo-generate-rpm. Build on an old distro (the release workflow
-# uses Ubuntu 22.04) so the packages run on older systems too: the binary needs the build's glibc.
+# uses Ubuntu 24.04) so the packages run on older systems too: the binary needs the build's glibc.
 set -e
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
