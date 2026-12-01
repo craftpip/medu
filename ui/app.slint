@@ -1708,6 +1708,17 @@ component SettingsPage inherits Rectangle {
                             }
                         }
                     }
+
+                    SettingRow {
+                        title: "Use GPU Acceleration";
+                        note: "Smoother on very large windows, but uses video memory. Applies after restarting MĒDU.";
+                        Toggle {
+                            checked <=> Prefs.gpu-rendering;
+                            toggled => {
+                                Prefs.changed();
+                            }
+                        }
+                    }
                 }
                 if root.tab == 2: Group {
                     title: "Devices";

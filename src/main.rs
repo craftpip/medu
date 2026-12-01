@@ -46,18 +46,22 @@ fn main() -> Result<(), slint::PlatformError> {
             None
         }
     };
+    let paths = config::Paths::new();
+    let cfg = config::Config::load(&paths);
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     {
+        // The CPU renderer is the default: the OpenGL one holds ~580 MiB of video
+        // memory (cover textures, frame buffers, shadow layers) for a mostly static UI.
+        let renderer = if cfg.gpu_rendering { "femtovg" } else { "software" };
         slint::BackendSelector::new()
             .backend_name("winit".into())
+            .renderer_name(renderer.into())
             .select()?;
     }
     #[cfg(target_os = "linux")]
     // The app ID: Wayland matches it to pe.boniface.medu.desktop for the window's icon and name.
     slint::set_xdg_app_id("pe.boniface.medu")?;
 
-    let paths = config::Paths::new();
-    let cfg = config::Config::load(&paths);
     jellyfin::set_device_name(&cfg.device_name);
     config::trim_stream_cache(&paths, 600 * 1024 * 1024);
 
@@ -145,6 +149,7 @@ fn apply_settings_to_ui(app: &Rc<App>) {
     prefs.set_preamp(cfg.eq.preamp_db);
     prefs.set_eq_gains(ModelRc::from(Rc::new(VecModel::from(cfg.eq.gains_db.to_vec()))));
     prefs.set_close_to_tray(cfg.close_to_tray);
+    prefs.set_gpu_rendering(cfg.gpu_rendering);
     prefs.set_sidebar_controls(cfg.sidebar_controls);
     prefs.set_sidebar_art(cfg.sidebar_art);
     prefs.set_cover_tap(cfg.cover_tap);
@@ -950,6 +955,7 @@ fn settings_changed(app: &Rc<App>) {
         cfg.eq.enabled = prefs.get_eq_enabled();
         cfg.eq.preamp_db = prefs.get_preamp().clamp(-12.0, 12.0);
         cfg.close_to_tray = prefs.get_close_to_tray();
+        cfg.gpu_rendering = prefs.get_gpu_rendering();
         cfg.sidebar_controls = prefs.get_sidebar_controls();
         cfg.sidebar_art = prefs.get_sidebar_art();
         cfg.cover_tap = prefs.get_cover_tap();

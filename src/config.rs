@@ -204,6 +204,8 @@ pub struct Config {
     pub normalize: bool,
     pub eq: EqSettings,
     pub close_to_tray: bool,
+    /// Draw the interface with the GPU (OpenGL) instead of the CPU. Read at startup.
+    pub gpu_rendering: bool,
     pub sidebar_controls: bool,
     /// The sidebar's artwork: 0 = visible, 1 = adaptive (rolls away while the mini player is open), 2 = hidden
     pub sidebar_art: i32,
@@ -262,6 +264,8 @@ library: None,
             normalize: true,
             eq: EqSettings::default(),
             close_to_tray: false,
+            // Linux's software path keeps the window's transparency; elsewhere it is untested.
+            gpu_rendering: !cfg!(target_os = "linux"),
             sidebar_controls: true,
             sidebar_art: 1,
             cover_tap: true,
