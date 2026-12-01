@@ -1,10 +1,10 @@
 [package]
 name = "medu"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "A native Jellyfin music player for Linux, Windows and macOS"
 license = "GPL-3.0-or-later"
-homepage = "https://github.com/craftpip/medu"
+homepage = "https://craftpip.github.io/medu/"
 repository = "https://github.com/craftpip/medu"
 
 [dependencies]
@@ -75,8 +75,9 @@ depends = "$auto, libxkbcommon0, libwayland-client0, libegl1"
 extended-description = "A native Jellyfin music player with gapless playback, MĒDU Echo and MĒDU Party."
 assets = [
     ["target/release/medu", "usr/bin/", "755"],
-    ["packaging/linux/medu.desktop", "usr/share/applications/", "644"],
-    ["ui/icons/app-icon.svg", "usr/share/icons/hicolor/scalable/apps/medu.svg", "644"],
+    ["packaging/linux/pe.boniface.medu.desktop", "usr/share/applications/", "644"],
+    ["packaging/linux/pe.boniface.medu.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["ui/icons/app-icon.svg", "usr/share/icons/hicolor/scalable/apps/pe.boniface.medu.svg", "644"],
     ["LICENSE", "usr/share/doc/medu/", "644"],
 ]
 
@@ -84,8 +85,9 @@ assets = [
 name = "medu"
 assets = [
     { source = "target/release/medu", dest = "/usr/bin/medu", mode = "755" },
-    { source = "packaging/linux/medu.desktop", dest = "/usr/share/applications/medu.desktop", mode = "644" },
-    { source = "ui/icons/app-icon.svg", dest = "/usr/share/icons/hicolor/scalable/apps/medu.svg", mode = "644" },
+    { source = "packaging/linux/pe.boniface.medu.desktop", dest = "/usr/share/applications/pe.boniface.medu.desktop", mode = "644" },
+    { source = "packaging/linux/pe.boniface.medu.metainfo.xml", dest = "/usr/share/metainfo/pe.boniface.medu.metainfo.xml", mode = "644" },
+    { source = "ui/icons/app-icon.svg", dest = "/usr/share/icons/hicolor/scalable/apps/pe.boniface.medu.svg", mode = "644" },
     { source = "LICENSE", dest = "/usr/share/licenses/medu/LICENSE", mode = "644", doc = true },
 ]
 

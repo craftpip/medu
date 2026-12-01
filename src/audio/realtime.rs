@@ -12,6 +12,46 @@ use std::time::{Duration, Instant};
 
 const RTKIT: &str = "org.freedesktop.RealtimeKit1";
 const RTKIT_PATH: &str = "/org/freedesktop/RealtimeKit1";
+/// Inside a Flatpak the system bus is out of reach; the Realtime portal offers the same
+/// calls on the session bus and maps the sandbox's process and thread ids for rtkit.
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
+const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+const PORTAL_REALTIME: &str = "org.freedesktop.portal.Realtime";
+
+/// rtkit, or the Realtime portal standing in for it.
+struct Rtkit {
+    bus: zbus::blocking::Connection,
+    service: &'static str,
+    path: &'static str,
+    interface: &'static str,
+}
+
+impl Rtkit {
+    fn connect() -> Result<Self, String> {
+        if std::path::Path::new("/.flatpak-info").exists() {
+            let bus = zbus::blocking::Connection::session().map_err(|e| e.to_string())?;
+            return Ok(Self { bus, service: PORTAL, path: PORTAL_PATH, interface: PORTAL_REALTIME });
+        }
+        let bus = zbus::blocking::Connection::system().map_err(|e| e.to_string())?;
+        Ok(Self { bus, service: RTKIT, path: RTKIT_PATH, interface: RTKIT })
+    }
+
+    fn call<B: serde::Serialize + zbus::zvariant::DynamicType>(&self, method: &str, body: &B) -> Result<(), String> {
+        self.bus
+            .call_method(Some(self.service), self.path, Some(self.interface), method, body)
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    fn property(&self, name: &str) -> Option<i64> {
+        let reply = self
+            .bus
+            .call_method(Some(self.service), self.path, Some("org.freedesktop.DBus.Properties"), "Get", &(self.interface, name))
+            .ok()?;
+        let value: zbus::zvariant::OwnedValue = reply.body().deserialize().ok()?;
+        i64::try_from(&value).ok().or_else(|| i32::try_from(&value).ok().map(i64::from))
+    }
+}
 /// rtkit only serves processes that cap how long a real-time thread may run
 /// without sleeping. The callback sleeps every few milliseconds.
 const RT_TIME_LIMIT_US: u64 = 200_000;
@@ -93,11 +133,9 @@ pub fn promote_current(name: &'static str, realtime: bool) {
 }
 
 fn high_priority(tid: u64) -> Result<(), String> {
-    let bus = zbus::blocking::Connection::system().map_err(|e| e.to_string())?;
-    let min = rtkit_property(&bus, "MinNiceLevel").unwrap_or(FALLBACK_NICE as i64) as i32;
-    bus.call_method(Some(RTKIT), RTKIT_PATH, Some(RTKIT), "MakeThreadHighPriorityWithPID", &(std::process::id() as u64, tid, FALLBACK_NICE.max(min)))
-        .map(drop)
-        .map_err(|e| e.to_string())
+    let rtkit = Rtkit::connect()?;
+    let min = rtkit.property("MinNiceLevel").unwrap_or(FALLBACK_NICE as i64) as i32;
+    rtkit.call("MakeThreadHighPriorityWithPID", &(std::process::id() as u64, tid, FALLBACK_NICE.max(min)))
 }
 
 /// The sound server's deadline is the tightest, so its thread outranks ours.
@@ -116,31 +154,21 @@ fn own_threads() -> Vec<(u64, String)> {
 }
 
 fn promote(tid: u64, priority: i32) -> Result<(), String> {
-    let bus = zbus::blocking::Connection::system().map_err(|e| e.to_string())?;
+    let rtkit = Rtkit::connect()?;
     let pid = std::process::id() as u64;
     let realtime = limit_rt_time().and_then(|()| {
-        let max = rtkit_property(&bus, "MaxRealtimePriority").unwrap_or(WANTED_PRIORITY as i64) as u32;
-        bus.call_method(Some(RTKIT), RTKIT_PATH, Some(RTKIT), "MakeThreadRealtimeWithPID", &(pid, tid, (priority as u32).min(max)))
-            .map(drop)
-            .map_err(|e| e.to_string())
+        let max = rtkit.property("MaxRealtimePriority").unwrap_or(WANTED_PRIORITY as i64) as u32;
+        rtkit.call("MakeThreadRealtimeWithPID", &(pid, tid, (priority as u32).min(max)))
     });
     match realtime {
         Ok(()) => Ok(()),
         Err(rt_error) => {
-            let min = rtkit_property(&bus, "MinNiceLevel").unwrap_or(FALLBACK_NICE as i64) as i32;
-            bus.call_method(Some(RTKIT), RTKIT_PATH, Some(RTKIT), "MakeThreadHighPriorityWithPID", &(pid, tid, FALLBACK_NICE.max(min)))
-                .map(drop)
+            let min = rtkit.property("MinNiceLevel").unwrap_or(FALLBACK_NICE as i64) as i32;
+            rtkit
+                .call("MakeThreadHighPriorityWithPID", &(pid, tid, FALLBACK_NICE.max(min)))
                 .map_err(|e| format!("real-time: {rt_error}; high priority: {e}"))
         }
     }
-}
-
-fn rtkit_property(bus: &zbus::blocking::Connection, name: &str) -> Option<i64> {
-    let reply = bus
-        .call_method(Some(RTKIT), RTKIT_PATH, Some("org.freedesktop.DBus.Properties"), "Get", &(RTKIT, name))
-        .ok()?;
-    let value: zbus::zvariant::OwnedValue = reply.body().deserialize().ok()?;
-    i64::try_from(&value).ok().or_else(|| i32::try_from(&value).ok().map(i64::from))
 }
 
 fn limit_rt_time() -> Result<(), String> {

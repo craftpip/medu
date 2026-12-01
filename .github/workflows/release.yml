@@ -101,8 +101,63 @@ jobs:
           name: macos
           path: dist/*.zip
 
+  flatpak:
+    needs: check
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Build the bundle
+        run: |
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          sh scripts/package-flatpak.sh
+      - name: Flathub's offline crate list (for the Flathub repository, see RELEASING.md)
+        run: |
+          curl -sSfL -o /tmp/flatpak-cargo-generator.py \
+            https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/9d86d336a39b9af38b86f114b6ce5820fe260f91/cargo/flatpak-cargo-generator.py
+          python3 -m venv /tmp/venv && /tmp/venv/bin/pip install -q aiohttp tomlkit
+          mkdir -p flathub && /tmp/venv/bin/python /tmp/flatpak-cargo-generator.py Cargo.lock -o flathub/cargo-sources.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak
+          path: dist/*.flatpak
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flathub-cargo-sources
+          path: flathub/cargo-sources.json
+
+  snap:
+    needs: check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - id: build
+        uses: snapcore/action-build@v1
+      - name: Name the file after the version
+        run: |
+          mkdir -p dist
+          cp "${{ steps.build.outputs.snap }}" "dist/medu-${TAG#v}-amd64.snap"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snap
+          path: dist/*.snap
+      - name: Publish to the Snap Store
+        # Runs once the SNAPCRAFT_STORE_CREDENTIALS secret exists (RELEASING.md).
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        if: env.SNAPCRAFT_STORE_CREDENTIALS != ''
+        run: |
+          sudo snap install snapcraft --classic
+          snapcraft upload --release=stable "${{ steps.build.outputs.snap }}"
+
   publish:
-    needs: [linux, windows, macos]
+    needs: [linux, windows, macos, flatpak, snap]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -111,6 +166,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: out
+          pattern: "{linux,windows,macos,flatpak,snap}"
           merge-multiple: true
       - name: Create or update the release
         env:

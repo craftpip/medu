@@ -13,7 +13,8 @@ cargo build --release
 rm -rf "dist/$name" && mkdir -p "dist/$name"
 cp target/release/medu "dist/$name/medu"
 strip "dist/$name/medu" 2>/dev/null || true
-cp ui/icons/app-icon.svg "dist/$name/medu.svg"
+cp ui/icons/app-icon.svg "dist/$name/pe.boniface.medu.svg"
+cp packaging/linux/pe.boniface.medu.desktop "dist/$name/"
 cp LICENSE "dist/$name/LICENSE"
 cat > "dist/$name/install.sh" <<'INSTALL'
 #!/bin/sh
@@ -21,18 +22,10 @@ cat > "dist/$name/install.sh" <<'INSTALL'
 set -e
 cd "$(dirname "$0")"
 install -Dm755 medu "$HOME/.local/bin/medu"
-install -Dm644 medu.svg "$HOME/.local/share/icons/hicolor/scalable/apps/medu-waveform-outlined.svg"
+install -Dm644 pe.boniface.medu.svg "$HOME/.local/share/icons/hicolor/scalable/apps/pe.boniface.medu.svg"
 mkdir -p "$HOME/.local/share/applications"
-cat > "$HOME/.local/share/applications/medu.desktop" <<DESKTOP
-[Desktop Entry]
-Type=Application
-Name=MĒDU
-Comment=Jellyfin music player
-Exec=$HOME/.local/bin/medu
-Icon=medu-waveform-outlined
-Categories=AudioVideo;Audio;Player;
-StartupWMClass=medu
-DESKTOP
+sed "s|^Exec=.*|Exec=$HOME/.local/bin/medu|" pe.boniface.medu.desktop > "$HOME/.local/share/applications/pe.boniface.medu.desktop"
+rm -f "$HOME/.local/share/applications/medu.desktop" "$HOME/.local/share/icons/hicolor/scalable/apps/medu-waveform-outlined.svg"
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
 echo "Installed. Launch MĒDU from your application menu or run: medu"
 INSTALL

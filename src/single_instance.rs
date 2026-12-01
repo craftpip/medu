@@ -2,9 +2,10 @@
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use slint::ComponentHandle;
 
-const NAME: &str = "io.github.craftpip.Medu";
-const PATH: &str = "/io/github/craftpip/Medu";
-const INTERFACE: &str = "io.github.craftpip.Medu";
+// Under the app ID (pe.boniface.medu), the one name a Flatpak may own without extra permissions.
+const NAME: &str = "pe.boniface.medu";
+const PATH: &str = "/pe/boniface/medu";
+const INTERFACE: &str = "pe.boniface.medu.Activation";
 
 #[derive(Default)]
 struct State {
@@ -14,7 +15,7 @@ struct State {
 
 struct Activation(Arc<State>);
 
-#[zbus::interface(name = "io.github.craftpip.Medu")]
+#[zbus::interface(name = "pe.boniface.medu.Activation")]
 impl Activation {
     fn activate(&self, token: &str) {
         *self.0.pending.lock().unwrap() = Some(token.to_owned());

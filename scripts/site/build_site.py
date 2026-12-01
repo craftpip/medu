@@ -723,8 +723,9 @@ page("download.html", "Download",
 <section style="padding-top:32px">
   <div class="wrap">
     <div class="dl">
-      {dl("Linux", "Native build with a tray icon, media keys and desktop integration. <code>.deb</code> for Ubuntu and Debian, <code>.rpm</code> for Fedora and openSUSE, <code>.tar.gz</code> for any other distro.", f"Version {D} · Wayland or X11 · PipeWire or ALSA",
-          [(".deb", rel("medu", D, f"medu_{D}-1_amd64.deb")), (".rpm", rel("medu", D, f"medu-{D}-1.x86_64.rpm")), (".tar.gz", rel("medu", D, f"medu-{D}-linux-x86_64.tar.gz"))],
+      {dl("Linux", "Native build with a tray icon, media keys and desktop integration. <code>Flatpak</code> runs on any distro, <code>.deb</code> on Ubuntu and Debian, <code>.rpm</code> on Fedora and openSUSE, and <code>Snap</code> wherever snaps work.", f"Version {D} · Wayland or X11 · PipeWire or ALSA",
+          [("Flatpak", rel("medu", D, f"medu-{D}-x86_64.flatpak")), (".deb", rel("medu", D, f"medu_{D}-1_amd64.deb")), (".rpm", rel("medu", D, f"medu-{D}-1.x86_64.rpm")),
+           ("Snap", rel("medu", D, f"medu-{D}-amd64.snap")), (".tar.gz", rel("medu", D, f"medu-{D}-linux-x86_64.tar.gz"))],
           "medu", f"{GH}/medu/releases/tag/v{D}")}
       {dl("Windows", "A single portable <code>.exe</code> with media keys through the system media controls.", f"Version {D} · Windows 10 or 11 · no installer",
           [("Download", rel("medu", D, f"medu-{D}-windows-x86_64.exe"))], "medu", f"{GH}/medu/releases/tag/v{D}")}

@@ -4,23 +4,16 @@ set -e
 cd "$(dirname "$0")/.."
 cargo build --release
 install -Dm755 target/release/medu "$HOME/.local/bin/medu"
-install -Dm644 ui/icons/app-icon.svg "$HOME/.local/share/icons/hicolor/scalable/apps/medu-waveform-outlined.svg"
-# Older installs used the name "cadenza"; remove those leftovers.
-rm -f "$HOME/.local/share/icons/hicolor/scalable/apps/cadenza.svg" "$HOME/.local/share/applications/cadenza.desktop"
-if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-    gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor"
-fi
+install -Dm644 ui/icons/app-icon.svg "$HOME/.local/share/icons/hicolor/scalable/apps/pe.boniface.medu.svg"
 mkdir -p "$HOME/.local/share/applications"
-cat > "$HOME/.local/share/applications/medu.desktop" <<DESKTOP
-[Desktop Entry]
-Type=Application
-Name=MĒDU
-Comment=Jellyfin music player
-Exec=$HOME/.local/bin/medu
-Icon=medu-waveform-outlined
-Categories=AudioVideo;Audio;Player;
-StartupWMClass=medu
-DESKTOP
+sed "s|^Exec=.*|Exec=$HOME/.local/bin/medu|" packaging/linux/pe.boniface.medu.desktop \
+    > "$HOME/.local/share/applications/pe.boniface.medu.desktop"
+# Older installs used other names ("cadenza", then "medu"); remove those leftovers.
+rm -f "$HOME/.local/share/icons/hicolor/scalable/apps/cadenza.svg" "$HOME/.local/share/applications/cadenza.desktop" \
+      "$HOME/.local/share/icons/hicolor/scalable/apps/medu-waveform-outlined.svg" "$HOME/.local/share/applications/medu.desktop"
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
+fi
 # The icon keeps its name when the artwork changes, so KDE's panel and menu keep
 # showing the old picture until told to reload.
 command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 >/dev/null 2>&1 || true

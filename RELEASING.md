@@ -8,6 +8,8 @@ builds every platform and publishes the GitHub release with its notes. Nothing i
 | Linux | Ubuntu 24.04 (so it runs on glibc 2.39+) | `.deb`, `.rpm`, `.tar.gz` |
 | Windows | Ubuntu, cross-compiled with mingw | portable `.exe` |
 | macOS | macOS, universal (Apple Silicon + Intel) | `.zip` with `MĒDU.app` |
+| Linux, Flatpak | the Freedesktop 26.08 SDK | `.flatpak` bundle (any distro) |
+| Linux, Snap | Ubuntu 24.04 (core24) | `.snap`, also uploaded to the Snap Store |
 
 Every release also gets `SHA256SUMS`.
 
@@ -28,7 +30,9 @@ the code. Check it's green on `main` before tagging: `gh run list --workflow bui
 
 ## Steps
 
-1. Bump `version` in `Cargo.toml`, then run `cargo build` so `Cargo.lock` picks it up.
+1. Bump `version` in `Cargo.toml`, then run `cargo build` so `Cargo.lock` picks it up. Add a
+   `<release>` for it at the top of `packaging/linux/pe.boniface.medu.metainfo.xml` (Flathub and the
+   software centres show it).
 2. Write the release notes in `docs/releases/v<version>.md`: what's new, what's fixed and anything
    people need to know when upgrading. They become the release's description. The workflow refuses
    a tag without this file.
@@ -52,6 +56,45 @@ the code. Check it's green on `main` before tagging: `gh run list --workflow bui
    ```
    The Website workflow publishes it to GitHub Pages. Don't push this before the release exists,
    or the buttons lead nowhere.
+
+## App stores
+
+The Linux app ID is `pe.boniface.medu`: the window, the desktop file, the icon, the metainfo file
+and the single-instance D-Bus name all use it. Never change it: the stores and every install key on it.
+
+### Snap Store
+
+Every release uploads the `.snap` to the `stable` channel of the `medu` snap, once the
+`SNAPCRAFT_STORE_CREDENTIALS` secret exists. Set it up once:
+
+1. Sign in at https://snapcraft.io with an Ubuntu One account and register the name `medu`
+   (`snapcraft register medu`).
+2. Make a login for GitHub and save it as the secret:
+   ```sh
+   snapcraft export-login --snaps=medu --channels=stable,candidate --acls=package_upload - \
+     | gh secret set SNAPCRAFT_STORE_CREDENTIALS -R craftpip/medu
+   ```
+   The login expires after a year; run this again when uploads start failing.
+
+### Flathub
+
+Flathub builds MĒDU itself from its own repository, `github.com/flathub/pe.boniface.medu`, which
+holds `pe.boniface.medu.yml` and `cargo-sources.json`. Flathub requires building offline, so its
+manifest differs from `packaging/flatpak/pe.boniface.medu.yml` in two places: the source is this
+repository at the release tag (`type: git`, `tag:` and `commit:`), and the crates come from
+`cargo-sources.json` instead of the network (`cargo --offline build`).
+
+For each release, after the release workflow has run:
+
+1. Download `cargo-sources.json` from the run's `flathub-cargo-sources` artifact:
+   `gh run download <run id> -n flathub-cargo-sources`.
+2. In the Flathub repository, update the `tag` and `commit` in `pe.boniface.medu.yml`, replace
+   `cargo-sources.json`, and open a pull request. Flathub's bot builds it; merge once it passes and
+   the update reaches users within hours.
+
+The first submission is a pull request to `github.com/flathub/flathub` (branch `new-pr`). Flathub
+then asks to verify `boniface.pe` by serving a token at
+`https://boniface.pe/.well-known/org.flathub.VerifiedApps.txt`.
 
 ## Fixing a release
 

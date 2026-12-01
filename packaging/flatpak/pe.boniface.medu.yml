@@ -1,0 +1,45 @@
+# Flatpak build of MĒDU from this checkout: scripts/package-flatpak.sh makes a .flatpak bundle with it.
+# The Flathub copy (github.com/flathub/pe.boniface.medu) is the same, except that it builds a
+# release tag offline from a generated cargo-sources.json (RELEASING.md).
+app-id: pe.boniface.medu
+runtime: org.freedesktop.Platform
+runtime-version: "26.08"
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.llvm22
+command: medu
+finish-args:
+  - --share=ipc
+  - --share=network                        # Jellyfin, MĒDU Server, Echo and Party
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri                           # GPU-drawn interface
+  - --socket=pulseaudio                    # playback (PipeWire's Pulse socket)
+  - --filesystem=xdg-run/pipewire-0        # MĒDU Echo: capturing system audio
+  - --talk-name=org.kde.StatusNotifierWatcher  # tray icon
+  - --own-name=org.mpris.MediaPlayer2.medu # media keys and desktop media controls
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm22/bin
+  prepend-ld-library-path: /usr/lib/sdk/llvm22/lib
+  env:
+    CARGO_HOME: /run/build/medu/cargo
+  build-args:
+    - --share=network                      # cargo downloads the crates (Flathub uses cargo-sources.json)
+modules:
+  - name: medu
+    buildsystem: simple
+    build-commands:
+      - cargo build --release --locked
+      - install -Dm755 target/release/medu /app/bin/medu
+      - install -Dm644 packaging/linux/pe.boniface.medu.desktop /app/share/applications/pe.boniface.medu.desktop
+      - install -Dm644 packaging/linux/pe.boniface.medu.metainfo.xml /app/share/metainfo/pe.boniface.medu.metainfo.xml
+      - install -Dm644 ui/icons/app-icon.svg /app/share/icons/hicolor/scalable/apps/pe.boniface.medu.svg
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - dist
+          - .flatpak-builder
+          - flatpak-build

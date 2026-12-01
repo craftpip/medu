@@ -53,7 +53,8 @@ fn main() -> Result<(), slint::PlatformError> {
             .select()?;
     }
     #[cfg(target_os = "linux")]
-    slint::set_xdg_app_id("medu")?;
+    // The app ID: Wayland matches it to pe.boniface.medu.desktop for the window's icon and name.
+    slint::set_xdg_app_id("pe.boniface.medu")?;
 
     let paths = config::Paths::new();
     let cfg = config::Config::load(&paths);
