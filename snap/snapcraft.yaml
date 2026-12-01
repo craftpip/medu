@@ -28,6 +28,7 @@ apps:
       - home              # downloads folder choice
     slots:
       - mpris
+      - single-instance
     environment:
       PIPEWIRE_MODULE_DIR: $SNAP/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR/pipewire-0.3
       SPA_PLUGIN_DIR: $SNAP/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR/spa-0.2
@@ -36,6 +37,10 @@ slots:
   mpris:
     interface: mpris
     name: medu
+  single-instance:   # a second launch brings the open window forward (src/single_instance.rs)
+    interface: dbus
+    bus: session
+    name: pe.boniface.medu
 
 layout:
   /usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR/alsa-lib:
