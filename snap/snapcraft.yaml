@@ -45,11 +45,10 @@ layout:
 
 parts:
   medu:
-    plugin: rust
+    plugin: nil   # cargo run by hand: the rust plugin's rustup check fails on core24 runners
     source: .
-    rust-channel: stable
-    build-snaps: [rustup]
     build-packages:
+      - curl
       - libpipewire-0.3-dev
       - libspa-0.2-dev
       - libclang-dev
@@ -70,7 +69,10 @@ parts:
       - libspa-0.2-modules
     parse-info: [usr/share/metainfo/pe.boniface.medu.metainfo.xml]
     override-build: |
-      craftctl default
+      curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+      . "$HOME/.cargo/env"
+      cargo build --release --locked
+      install -Dm755 target/release/medu "$CRAFT_PART_INSTALL/bin/medu"
       craftctl set version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
       install -Dm644 packaging/linux/pe.boniface.medu.desktop "$CRAFT_PART_INSTALL/usr/share/applications/pe.boniface.medu.desktop"
       sed -i 's|^Icon=.*|Icon=${SNAP}/usr/share/icons/hicolor/scalable/apps/pe.boniface.medu.svg|' \
