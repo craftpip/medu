@@ -48,6 +48,7 @@ parts:
     plugin: rust
     source: .
     rust-channel: stable
+    build-snaps: [rustup]
     build-packages:
       - libpipewire-0.3-dev
       - libspa-0.2-dev
