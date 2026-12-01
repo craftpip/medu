@@ -1449,16 +1449,16 @@ component SettingRow inherits HorizontalLayout {
 
 component SettingsPage inherits Rectangle {
     // Opens on MĒDU Echo when a test script asks (`echo-settings`).
-    property <int> tab: Echo.settings-on-echo ? 6 : 0;
+    property <int> tab: Echo.settings-on-echo ? 5 : 0;
     property <[string]> band-labels: ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
     property <[{name: string, icon: image}]> tabs: [
         { name: "Audio", icon: Icons.audio },
         { name: "Interface", icon: Icons.palette },
         { name: "Behavior", icon: Icons.behavior },
         { name: "Downloads", icon: Icons.downloading },
-        { name: "About", icon: Icons.info },
         { name: "Home", icon: Icons.home },
         { name: "MĒDU Echo", icon: @image-url("icons/speaker.svg") },
+        { name: "About", icon: Icons.info },
     ];
     HorizontalLayout {
         x: 0px;
@@ -1492,7 +1492,7 @@ component SettingsPage inherits Rectangle {
                 padding-top: 10px;
                 padding-bottom: 24px;
                 spacing: 20px;
-                if root.tab == 5: Group {
+                if root.tab == 4: Group {
                     title: "Home";
                     footer: "Choose which sections appear on the home screen. Use the arrows to change their order.";
                     for section[i] in Prefs.dashboard-sections: SettingRow {
@@ -1789,8 +1789,8 @@ component SettingsPage inherits Rectangle {
                         }
                     }
                 }
-                if root.tab == 6: EchoSettings { }
-                if root.tab == 4: Group {
+                if root.tab == 5: EchoSettings { }
+                if root.tab == 6: Group {
                     title: "Account";
                     SettingRow {
                         title: Prefs.user;
@@ -1805,7 +1805,7 @@ component SettingsPage inherits Rectangle {
                         }
                     }
                 }
-                if root.tab == 4: Group {
+                if root.tab == 6: Group {
                     title: "MĒDU";
                     footer: "Playback (as on YouTube): Space or K play/pause · J / L back / forward 10 s · ← / → 5 s · ↑ / ↓ volume · M mute · 0–9 jump to 0–90 % · Home restart · End or Shift+N next · Shift+P previous · F full screen · I player window · / search.\nApp: Ctrl+F search · Ctrl+R refresh · Ctrl+Shift+S queue · Ctrl+Shift+O force offline · Ctrl+Shift+L stream sound (MĒDU Echo) · Ctrl+[ and Ctrl+] back/forward · Ctrl+P player window.";
                     SettingRow {

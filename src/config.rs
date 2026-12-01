@@ -263,7 +263,7 @@ library: None,
                         quality: Quality::Original,
             normalize: true,
             eq: EqSettings::default(),
-            close_to_tray: false,
+            close_to_tray: true,
             // Linux's software path keeps the window's transparency; elsewhere it is untested.
             gpu_rendering: !cfg!(target_os = "linux"),
             sidebar_controls: true,
