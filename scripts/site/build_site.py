@@ -57,6 +57,11 @@ NAV = [("desktop.html", "Desktop"), ("android.html", "Android"), ("echo.html", "
        ("party.html", "Party"), ("server.html", "Server")]
 
 GH = "https://github.com/craftpip"
+# The released versions the download page links to. Desktop comes from Cargo.toml; bump the other
+# two here when medu-android or medu-server is released (each repo's RELEASING.md says so).
+DESKTOP_VERSION = re.search(r'^version = "(.*)"', (REPO / "Cargo.toml").read_text(), re.M).group(1)
+ANDROID_VERSION = "0.1.0"
+SERVER_VERSION = "0.2.0"
 
 
 CUR = ' aria-current="page"'
@@ -687,10 +692,20 @@ python -m medu_server doctor --live</pre>
 """, og="assets/shots/server-l-discover.webp")
 
 # ---------------------------------------------------------------- Download
-def dl(title, text, small, href, code, label="Download", icon="i-download"):
+def dl(title, text, small, files, repo, notes, icon="i-download"):
+    """A download card: the first file is the main button, the rest are smaller choices."""
+    btns = "".join(f'<a class="btn {"primary" if i == 0 else "ghost"}" href="{href}"><svg><use href="#{icon if i == 0 else "i-download"}"/></svg>{label}</a>'
+                   for i, (label, href) in enumerate(files))
     return (f'<div class="feature reveal"><h3>{title}</h3><p>{text}</p><small>{small}</small>'
-            f'<div class="dl-btns"><a class="btn primary" href="{href}"><svg><use href="#{icon}"/></svg>{label}</a>'
-            f'<a class="btn ghost" href="{code}"><svg><use href="#i-github"/></svg>Code</a></div></div>')
+            f'<div class="dl-btns">{btns}</div>'
+            f'<p class="dl-more"><a href="{notes}">Release notes</a> · <a href="{GH}/{repo}"><svg><use href="#i-github"/></svg>Code</a></p></div>')
+
+
+def rel(repo, version, file):
+    return f"{GH}/{repo}/releases/download/v{version}/{file}"
+
+
+D, A, S = DESKTOP_VERSION, ANDROID_VERSION, SERVER_VERSION
 
 
 page("download.html", "Download",
@@ -708,11 +723,17 @@ page("download.html", "Download",
 <section style="padding-top:32px">
   <div class="wrap">
     <div class="dl">
-      {dl("Linux", "Native build with a tray icon, media keys and desktop integration.", "Wayland or X11 · PipeWire or ALSA", f"{GH}/medu/releases/latest", f"{GH}/medu")}
-      {dl("Windows", "A single portable <code>.exe</code> with media keys through the system media controls.", "Portable · no installer", f"{GH}/medu/releases/latest", f"{GH}/medu")}
-      {dl("macOS", "A native app for your Mac, with media keys through the system's Now Playing controls.", "macOS", f"{GH}/medu/releases/latest", f"{GH}/medu")}
-      {dl("Android", "Install the APK directly. Background playback, downloads and Echo included.", "APK", f"{GH}/medu-android/releases/latest", f"{GH}/medu-android")}
-      {dl("MĒDU Server", "Optional. Adds rich suggestions, radio, MĒDU Echo and MĒDU Party. Docker Compose or Python 3.11+.", "Docker · Python", "server.html#setup", f"{GH}/medu-server", "Setup guide", icon="i-server")}
+      {dl("Linux", "Native build with a tray icon, media keys and desktop integration. <code>.deb</code> for Ubuntu and Debian, <code>.rpm</code> for Fedora and openSUSE, <code>.tar.gz</code> for any other distro.", f"Version {D} · Wayland or X11 · PipeWire or ALSA",
+          [(".deb", rel("medu", D, f"medu_{D}-1_amd64.deb")), (".rpm", rel("medu", D, f"medu-{D}-1.x86_64.rpm")), (".tar.gz", rel("medu", D, f"medu-{D}-linux-x86_64.tar.gz"))],
+          "medu", f"{GH}/medu/releases/tag/v{D}")}
+      {dl("Windows", "A single portable <code>.exe</code> with media keys through the system media controls.", f"Version {D} · Windows 10 or 11 · no installer",
+          [("Download", rel("medu", D, f"medu-{D}-windows-x86_64.exe"))], "medu", f"{GH}/medu/releases/tag/v{D}")}
+      {dl("macOS", "A native app for your Mac, with media keys through the system's Now Playing controls.", f"Version {D} · macOS 11+ · Apple Silicon and Intel",
+          [("Download", rel("medu", D, f"medu-{D}-macos-universal.zip"))], "medu", f"{GH}/medu/releases/tag/v{D}")}
+      {dl("Android", "Install the APK directly. Background playback, downloads and Echo included.", f"Version {A} · Android 8.0+",
+          [("Download APK", rel("medu-android", A, f"medu-android-{A}.apk"))], "medu-android", f"{GH}/medu-android/releases/tag/v{A}")}
+      {dl("MĒDU Server", "Optional. Adds rich suggestions, radio, MĒDU Echo and MĒDU Party. Docker image <code>ghcr.io/craftpip/medu-server</code>, or Python 3.11+.", f"Version {S} · Docker · Python",
+          [("Setup guide", "server.html#setup")], "medu-server", f"{GH}/medu-server/releases/tag/v{S}", icon="i-server")}
     </div>
   </div>
 </section>

@@ -435,6 +435,9 @@ nav.top .icon-btn + .icon-btn { margin-left: -14px; }
 .bug-btns .btn { justify-content: center; padding: 15px 22px; }
 .bugs-sec { padding: 60px 0 120px; }
 .dl-btns .btn { padding: 10px 16px; font-size: 14px; }
+.dl .feature .dl-more { margin-top: 12px; font-size: 13px; color: var(--faint); }
+.dl-more a { color: var(--dim); display: inline-flex; align-items: center; gap: 5px; }
+.dl-more svg { width: 14px; height: 14px; }
 @media (max-width: 900px) { .bugs { grid-template-columns: 1fr; gap: 32px; } }
 /* First paint of a page: show the cycle's current colours without fading in from the defaults. */
 .no-fade .aurora i, .no-fade .now-colour i { transition: none !important; }
