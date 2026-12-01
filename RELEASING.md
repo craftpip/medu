@@ -84,6 +84,9 @@ manifest differs from `packaging/flatpak/pe.boniface.medu.yml` in two places: th
 repository at the release tag (`type: git`, `tag:` and `commit:`), and the crates come from
 `cargo-sources.json` instead of the network (`cargo --offline build`).
 
+`packaging/flathub/` keeps a copy of Flathub's files (the manifest and `flathub.json`); update it
+alongside the Flathub repository so the two stay the same.
+
 For each release, after the release workflow has run:
 
 1. Download `cargo-sources.json` from the run's `flathub-cargo-sources` artifact:
