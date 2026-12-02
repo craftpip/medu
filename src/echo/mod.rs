@@ -131,6 +131,8 @@ struct Ctl {
     /// A settings change is restarting the stream: the UI stays "streaming" meanwhile
     /// (rows as they were) instead of flashing the device list. Gives up after 10 s.
     restarting: Option<(Instant, Vec<String>)>,
+    /// `up` as the last tick saw it, to notice the control socket coming back.
+    was_up: bool,
 }
 
 thread_local! {
@@ -363,7 +365,56 @@ fn tick(app: &Rc<App>) {
     for from in ended {
         app.toast(format!("Echo from {from} ended"));
     }
+    // Receivers of our stream that left or stopped answering; with none left, stop.
+    let left = ctl(|c| {
+        let s = c.sending.as_ref()?;
+        let mut st = s.sender.stats.lock().unwrap();
+        let gone = std::mem::take(&mut st.gone);
+        Some((gone, st.answered && st.receivers.is_empty()))
+    });
+    if let Some((gone, nobody)) = left {
+        if nobody {
+            stop_sending(app, true);
+            app.toast(match gone.as_slice() {
+                [one] => format!("Streaming stopped: {one} stopped listening"),
+                _ => "Streaming stopped: no device is listening".to_string(),
+            });
+        } else {
+            for name in gone {
+                app.toast(format!("{name} stopped listening"));
+            }
+        }
+    }
+    // The control socket came back while streaming: the server ends a stream whose sender
+    // was away for 5 s, and its echo.end was lost with the socket. Ask whether ours lives.
+    let up = ctl(|c| c.up.load(Ordering::Relaxed));
+    let back = ctl(|c| std::mem::replace(&mut c.was_up, up)) != up && up;
+    if back {
+        check_stream_alive(app);
+    }
     refresh(app);
+}
+
+/// Stop showing "streaming" when the server no longer has our stream.
+fn check_stream_alive(app: &Rc<App>) {
+    let Some(stream) = ctl(|c| c.sending.as_ref().map(|s| s.sender.stream.clone())) else { return };
+    let Some(cl) = app.online() else { return };
+    app.task(|app| async move {
+        let wanted = stream.clone();
+        let alive = app
+            .bg(async move {
+                let r = cl.http().get(format!("{}/backend/v1/echo", cl.session.server)).header("Authorization", cl.auth()).timeout(Duration::from_secs(5)).send().await?;
+                let v: serde_json::Value = r.error_for_status()?.json().await?;
+                anyhow::Ok(v["streams"].as_array().is_some_and(|a| a.iter().any(|s| s["stream"] == wanted.as_str())))
+            })
+            .await;
+        if let Some(Ok(false)) = alive {
+            if ctl(|c| c.sending.as_ref().is_some_and(|s| s.sender.stream == stream)) {
+                stop_sending(&app, false);
+                app.toast("Streaming stopped: the connection to MĒDU Server was lost");
+            }
+        }
+    });
 }
 
 fn refresh(app: &Rc<App>) {
@@ -459,13 +510,16 @@ fn refresh(app: &Rc<App>) {
             let quiet: Vec<&str> = st.receivers.iter().filter(|r| r.quiet).map(|r| r.name.as_str()).collect();
             let text = match &s.what {
                 Some(what) => format!("Streaming {what} to {names}"),
-                None => format!("Streaming to {names}"),
+                None => format!("Streaming system sound to {names}"),
             };
             // Second line: the quality first, so a narrow sidebar still shows it.
             let mut detail = s.quality.clone();
             if !quiet.is_empty() {
                 // Say so first: the listener hears nothing until it reconnects.
                 detail = format!("{} not responding · {}", quiet.join(", "), detail);
+            }
+            if !up {
+                detail = format!("MĒDU Server unreachable · {detail}");
             }
             if let Some(ms) = best {
                 detail.push_str(&format!(" · {ms:.0} ms"));
@@ -506,7 +560,9 @@ fn refresh(app: &Rc<App>) {
 
 /// Keep `WS /backend/v1/echo/socket` open until aborted, reconnecting with backoff.
 async fn control(c: Client, hello: String, mut out: tokio::sync::mpsc::UnboundedReceiver<String>, up: Arc<AtomicBool>) {
-    const BACKOFF: [u64; 5] = [1, 2, 5, 15, 30];
+    // Short: a stream only survives 5 s without this socket, and the network usually comes back fast.
+    const BACKOFF: [u64; 5] = [1, 2, 3, 5, 10];
+    const DEAD_AFTER: Duration = Duration::from_secs(8);
     let mut hello = hello;
     let mut failures = 0usize;
     loop {
@@ -520,10 +576,16 @@ async fn control(c: Client, hello: String, mut out: tokio::sync::mpsc::Unbounded
             up.store(true, Ordering::Relaxed);
             // Any message is a keep-alive; a sender's streams end after 5 s without one.
             let mut ping = tokio::time::interval(Duration::from_secs(2));
+            // The server answers every ping: silence this long means the connection is dead
+            // (Wi-Fi gone, laptop resumed), even though TCP hasn't noticed yet.
+            let deadline = tokio::time::sleep(DEAD_AFTER);
+            tokio::pin!(deadline);
             loop {
                 tokio::select! {
+                    _ = &mut deadline => anyhow::bail!("no answer from the server for {} s", DEAD_AFTER.as_secs()),
                     m = rx.next() => {
                         let Some(m) = m else { anyhow::bail!("closed") };
+                        deadline.as_mut().reset(tokio::time::Instant::now() + DEAD_AFTER);
                         match m? {
                             Message::Text(t) => {
                                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
@@ -631,7 +693,7 @@ fn handle(app: &Rc<App>, m: serde_json::Value) {
 }
 
 fn relay_only() -> bool {
-    std::env::var_os("CADENZA_ECHO_FORCE_RELAY").is_some()
+    std::env::var_os("MEDU_ECHO_FORCE_RELAY").is_some()
 }
 
 fn join(app: &Rc<App>, offer: rx::Offer) {
@@ -1058,7 +1120,7 @@ pub fn stop_sending(app: &Rc<App>, tell_server: bool) {
 
 // ------------------------------------------------------------------ test script
 
-/// `CADENZA_SCRIPT` commands (see `run_script` in main.rs):
+/// `MEDU_SCRIPT` commands (see `run_script` in main.rs):
 /// `echo-state`, `echo-start:all|except|app=NAME[@DEVICE+DEVICE]`, `echo-stop`, `echo-leave`, `echo-picker`,
 /// `echo-quality:N`, `echo-popup`, `echo-settings`.
 pub fn script(app: &Rc<App>, cmd: &str, arg: &str) {

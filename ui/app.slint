@@ -517,7 +517,6 @@ component Sidebar inherits Rectangle {
             seek := Bar {
                 height: 12px;
                 thickness: 4px;
-                accent-always: true;
                 value: Player.position;
                 maximum: Player.duration;
                 released(v) => {
@@ -1047,6 +1046,13 @@ component QueueList inherits Rectangle {
             // The strips draw the rows that belong there.
             property <int> top-first: floor((-queue-scroll.content-y - root.offset) / root.row-height);
             property <int> bottom-first: floor((self.height - queue-scroll.content-y) / root.row-height);
+            // A new current track (a row played from here, Next, Previous) is the top of the
+            // list: scroll back up so the song after it is the first row, not wherever the
+            // list was scrolled to.
+            property <string> current-id: Player.queue-current.id;
+            changed current-id => {
+                queue-scroll.viewport-y = 0;
+            }
             vertical-stretch: 1;
             clip: true;
             ElasticViewport {
@@ -1517,7 +1523,9 @@ component SettingsPage inherits Rectangle {
                 }
                 if root.tab == 0: Group {
                     title: "Library";
-                    footer: "Choose which Jellyfin music library MĒDU shows. All Libraries combines every library on the server. Playlists are always shown.";
+                    footer: Prefs.medu-server
+                        ? "Each library keeps its own queue, radios and playlists. Switching library hides them, never deletes them. All Libraries shows everything. Downloads always show."
+                        : "Each library keeps its own queue. Switching library hides it, never deletes it. Playlists and downloads always show.";
                     SettingRow {
                         title: "Music Library";
                         Select {
@@ -2754,7 +2762,7 @@ export component Tray inherits SystemTrayIcon {
     callback previous();
     callback favorite();
     callback quit();
-    icon: @image-url("icons/app-icon.svg");
+    icon: @image-url("icons/tray-icon.svg");
     tooltip: now-playing == "" ? "MĒDU" : now-playing;
     title: "MĒDU";
     clicked => {

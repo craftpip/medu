@@ -28,6 +28,59 @@ pub fn default_dashboard() -> Vec<DashboardSectionConfig> {
 }
 
 #[cfg(test)]
+mod library_tests {
+    use super::*;
+
+    fn track(id: &str) -> Track {
+        Track { id: id.into(), ..Default::default() }
+    }
+
+    fn queue(ids: &[&str], index: usize, position: f64) -> ParkedQueue {
+        ParkedQueue { tracks: ids.iter().map(|i| track(i)).collect(), index, position, radio: None }
+    }
+
+    #[test]
+    fn library_ids_compare_without_case_or_dashes() {
+        assert_eq!(norm_library("7E64E319-657A-9516-EC78-490DA03EDCCB"), "7e64e319657a9516ec78490da03edccb");
+        assert_eq!(library_key(Some("AB-cd")), library_key(Some("abcd")));
+        assert_eq!(library_key(None), "");
+    }
+
+    #[test]
+    fn switching_library_parks_the_queue_and_brings_it_back() {
+        let mut cfg = Config::default();
+        let mut a = queue(&["a1", "a2", "a3"], 1, 42.5);
+        a.radio = Some(ParkedRadio { session: "s-all".into(), title: "Jazz".into(), backlog: vec![track("b9")], library: Some("liba".into()), ..Default::default() });
+        // All → Lib1: nothing there yet.
+        let got = cfg.switch_library(Some("LIB-1".into()), a.clone());
+        assert_eq!(got, ParkedQueue::default());
+        assert!(cfg.queue.is_empty());
+        assert_eq!(cfg.library.as_deref(), Some("LIB-1"));
+        // Lib1 → Lib2, with a queue made in Lib1.
+        let one = queue(&["x"], 0, 3.0);
+        assert_eq!(cfg.switch_library(Some("lib2".into()), one.clone()), ParkedQueue::default());
+        // Lib2 (still empty) → All: All's queue, radio and position are back.
+        assert_eq!(cfg.switch_library(None, ParkedQueue::default()), a);
+        assert_eq!((cfg.queue.len(), cfg.queue_index, cfg.position), (3, 1, 42.5));
+        assert_eq!(cfg.radio.as_ref().map(|r| (r.session.as_str(), r.library.as_deref())), Some(("s-all", Some("liba"))));
+        assert!(!cfg.library_queues.contains_key(""), "the selected library's queue is `queue`");
+        assert!(!cfg.library_queues.contains_key("lib2"), "an empty queue isn't kept");
+        // All → Lib1 (written another way): Lib1's queue.
+        assert_eq!(cfg.switch_library(Some("lib-1".into()), a.clone()), one);
+        // The same library again changes nothing.
+        let now = queue(&["y"], 0, 1.0);
+        assert_eq!(cfg.switch_library(Some("LIB1".into()), now.clone()), now);
+    }
+
+    #[test]
+    fn old_configs_and_radios_load() {
+        let cfg: Config = serde_json::from_str(r#"{"radios":{"s|u":[{"key":"vibe:jazz","last_played":5}]}}"#).unwrap();
+        assert_eq!(cfg.radios["s|u"][0].library_id, None);
+        assert!(cfg.library_queues.is_empty());
+    }
+}
+
+#[cfg(test)]
 mod dashboard_tests {
     use super::*;
 
@@ -90,6 +143,41 @@ pub struct SavedStation {
     /// When it was removed (ms); shown while `last_played` is newer. Kept so the removal
     /// reaches the user's other devices through the MĒDU Server.
     pub removed: u64,
+    /// The music library it was made in: "" = All Libraries, `None` = not known yet (made
+    /// before radios had libraries; the MĒDU Server places it).
+    pub library_id: Option<String>,
+}
+
+/// A library id as stored and compared: Jellyfin GUIDs lower-cased, without dashes.
+pub fn norm_library(id: &str) -> String {
+    id.trim().to_lowercase().replace('-', "")
+}
+
+/// The key a library's things are kept under: its normalised id, "" for All Libraries.
+pub fn library_key(library: Option<&str>) -> String {
+    library.map(norm_library).unwrap_or_default()
+}
+
+/// A radio session parked with its library's queue.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParkedRadio {
+    pub session: String,
+    pub title: String,
+    pub exhausted: bool,
+    pub backlog: Vec<Track>,
+    /// Where its new sessions start (`None` = All Libraries).
+    pub library: Option<String>,
+}
+
+/// A library's queue while another library is selected.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParkedQueue {
+    pub tracks: Vec<Track>,
+    pub index: usize,
+    pub position: f64,
+    pub radio: Option<ParkedRadio>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -129,6 +217,13 @@ pub struct Config {
     pub queue: Vec<Track>,
     pub queue_index: usize,
     pub position: f64,
+    /// The queues (and radios) of the libraries not selected now, by `library_key`; the
+    /// selected one's is `queue`. Switching library swaps them, so nothing is lost.
+    pub library_queues: HashMap<String, ParkedQueue>,
+    /// The radio feeding `queue`, if one is.
+    pub radio: Option<ParkedRadio>,
+    /// The selected library's name, shown before (or without) the server's list.
+    pub library_name: String,
     /// Original/reversed playlist order, saved per playlist. Unset means descending (reversed).
     pub playlist_sort_desc: HashMap<String, bool>,
     /// The Playlists page's order: "name" (A–Z), "played" (recently played) or "added" (recently added).
@@ -177,6 +272,9 @@ library: None,
             queue: Vec::new(),
             queue_index: 0,
             position: 0.0,
+            library_queues: HashMap::new(),
+            radio: None,
+            library_name: String::new(),
             playlist_sort_desc: HashMap::new(),
             playlists_sort: "name".into(),
             playlists_sort_desc: false,
@@ -203,15 +301,28 @@ pub struct Paths {
 
 impl Paths {
     pub fn new() -> Paths {
-        // CADENZA_HOME keeps everything under one folder (portable installs, testing).
-        let (config, cache, data) = match std::env::var_os("CADENZA_HOME") {
+        // MEDU_HOME keeps everything under one folder (portable installs, testing).
+        let (config, cache, data) = match std::env::var_os("MEDU_HOME") {
             Some(home) => {
                 let home = PathBuf::from(home);
                 (home.join("config"), home.join("cache"), home.join("data"))
             }
             None => {
-                let dirs = directories::ProjectDirs::from("", "", "cadenza").expect("home directory");
-                (dirs.config_dir().to_path_buf(), dirs.cache_dir().to_path_buf(), dirs.data_dir().to_path_buf())
+                let dirs = directories::ProjectDirs::from("", "", "medu").expect("home directory");
+                let (config, cache, data) =
+                    (dirs.config_dir().to_path_buf(), dirs.cache_dir().to_path_buf(), dirs.data_dir().to_path_buf());
+                // The app was called "cadenza" before; move its folders over once.
+                if let Some(old) = directories::ProjectDirs::from("", "", "cadenza") {
+                    for (from, to) in [(old.config_dir(), &config), (old.cache_dir(), &cache), (old.data_dir(), &data)] {
+                        if from != to.as_path() && from.exists() && !to.exists() {
+                            if let Some(parent) = to.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                            let _ = std::fs::rename(from, to);
+                        }
+                    }
+                }
+                (config, cache, data)
             }
         };
         let p = Paths {
@@ -245,6 +356,29 @@ impl Config {
                 self.dashboard_sections.insert(at, section.clone());
             }
         }
+    }
+
+    /// Select `to` and swap queues: `current` (the selected library's queue, as playing) is
+    /// parked under the old library and the new library's comes back (empty if it has none).
+    /// The new one is also written to `queue`, as if it had been playing all along.
+    pub fn switch_library(&mut self, to: Option<String>, current: ParkedQueue) -> ParkedQueue {
+        let old = library_key(self.library.as_deref());
+        let new = library_key(to.as_deref());
+        self.library = to;
+        if old == new {
+            return current;
+        }
+        if current.tracks.is_empty() && current.radio.is_none() {
+            self.library_queues.remove(&old);
+        } else {
+            self.library_queues.insert(old, current);
+        }
+        let back = self.library_queues.remove(&new).unwrap_or_default();
+        self.queue = back.tracks.clone();
+        self.queue_index = back.index;
+        self.position = back.position;
+        self.radio = back.radio.clone();
+        back
     }
 
     pub fn load(paths: &Paths) -> Config {

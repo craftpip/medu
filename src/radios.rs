@@ -1,9 +1,9 @@
 //! Radios: endless music from a sound, an artist or a search (MĒDU Server).
 
-use crate::config::SavedStation;
+use crate::config::{norm_library, SavedStation};
 use crate::medu::TastePill;
 
-/// Radios kept per account (My radios and Home's Recent radios come from these), as the server.
+/// Radios kept per library (My radios and Home's Recent radios come from these), as the server.
 const KEEP: usize = 100;
 
 /// Shown: played since it was last removed.
@@ -11,19 +11,56 @@ pub fn visible(s: &SavedStation) -> bool {
     s.last_played > s.removed
 }
 
+/// The library a radio was made in, as compared: "" = All Libraries, `None` = not known yet.
+fn library_of(s: &SavedStation) -> Option<String> {
+    s.library_id.as_deref().map(norm_library)
+}
+
+/// The same radio: the same key made in the same library.
+pub fn same(a: &SavedStation, b: &SavedStation) -> bool {
+    a.key == b.key && library_of(a) == library_of(b)
+}
+
+/// Shown with `selected` (`None` = All Libraries): All shows every radio, a library only the
+/// radios made in it.
+pub fn visible_in(s: &SavedStation, selected: Option<&str>) -> bool {
+    visible(s) && selected.is_none_or(|l| library_of(s) == Some(norm_library(l)))
+}
+
+/// What the pages call a radio: its key with its library, as the same vibe can be a radio in
+/// two libraries.
+pub fn ui_key(s: &SavedStation) -> String {
+    format!("{}\u{1f}{}", library_of(s).unwrap_or_else(|| "?".into()), s.key)
+}
+
+/// Whether `s` is the radio the pages call `ui_key`.
+pub fn is_ui_key(s: &SavedStation, ui_key: &str) -> bool {
+    self::ui_key(s) == ui_key
+}
+
 /// Note a radio was removed (it stays as a marker until every device has heard).
-pub fn remove(list: &mut [SavedStation], key: &str, now: u64) {
-    if let Some(s) = list.iter_mut().find(|s| s.key == key) {
+pub fn remove(list: &mut [SavedStation], station: &SavedStation, now: u64) {
+    if let Some(s) = list.iter_mut().find(|s| same(s, station)) {
         s.removed = now.max(s.last_played + 1);
     }
 }
 
 /// Merge radios from another device (the server's merge), by the server's rules: times only
-/// move forward, the newest play's details win, one made from a search stays yours.
+/// move forward, the newest play's details win, one made from a search stays yours. Radios are
+/// told apart by library and key; one saved here before radios had libraries takes the
+/// library the server placed it in.
 pub fn merge(local: &mut Vec<SavedStation>, remote: Vec<SavedStation>) {
     for r in remote {
-        match local.iter_mut().find(|l| l.key == r.key) {
-            Some(l) => {
+        let at = local.iter().position(|l| same(l, &r)).or_else(|| {
+            if r.library_id.is_none() {
+                return None;
+            }
+            local.iter().position(|l| l.key == r.key && l.library_id.is_none())
+        });
+        match at {
+            Some(i) => {
+                let l = &mut local[i];
+                let library = l.library_id.clone().or_else(|| r.library_id.clone());
                 let (last_played, removed) = (l.last_played.max(r.last_played), l.removed.max(r.removed));
                 let mine = l.mine || r.mine;
                 let image = if l.image_id.is_empty() { r.image_id.clone() } else { l.image_id.clone() };
@@ -33,6 +70,7 @@ pub fn merge(local: &mut Vec<SavedStation>, remote: Vec<SavedStation>) {
                 l.last_played = last_played;
                 l.removed = removed;
                 l.mine = mine;
+                l.library_id = library;
                 if l.image_id.is_empty() {
                     l.image_id = image;
                 }
@@ -41,7 +79,16 @@ pub fn merge(local: &mut Vec<SavedStation>, remote: Vec<SavedStation>) {
         }
     }
     local.sort_by(|a, b| b.last_played.max(b.removed).cmp(&a.last_played.max(a.removed)));
-    local.truncate(KEEP);
+    keep_per_library(local);
+}
+
+fn keep_per_library(list: &mut Vec<SavedStation>) {
+    let mut count: std::collections::HashMap<Option<String>, usize> = Default::default();
+    list.retain(|s| {
+        let n = count.entry(library_of(s)).or_default();
+        *n += 1;
+        *n <= KEEP
+    });
 }
 
 pub fn from_pill(pill: &TastePill) -> SavedStation {
@@ -129,7 +176,7 @@ pub fn alternatives(query: &str, artists: &[(String, String)], vocabulary: &[Str
 
 /// Note a radio was played: newest first, once each. One made from a search stays yours.
 pub fn remember(list: &mut Vec<SavedStation>, mut station: SavedStation, now: u64) {
-    if let Some(i) = list.iter().position(|s| s.key == station.key) {
+    if let Some(i) = list.iter().position(|s| same(s, &station)) {
         let old = list.remove(i);
         station.mine |= old.mine;
         if station.image_id.is_empty() {
@@ -139,7 +186,7 @@ pub fn remember(list: &mut Vec<SavedStation>, mut station: SavedStation, now: u6
     station.last_played = now;
     station.removed = station.removed.min(now.saturating_sub(1));
     list.insert(0, station);
-    list.truncate(KEEP);
+    keep_per_library(list);
 }
 
 pub fn subtitle(s: &SavedStation) -> &'static str {
@@ -244,12 +291,65 @@ mod tests {
         assert_eq!(here.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(), vec!["vibe:jazz", "artist:a"]);
         assert_eq!((here[0].title.as_str(), here[0].mine, here[0].image_id.as_str(), here[0].last_played), ("Jazz Radio", true, "img", 200));
         // Removed here: hidden, and the marker wins over an older play from elsewhere.
-        remove(&mut here, "vibe:jazz", 300);
+        remove(&mut here, &jazz, 300);
         merge(&mut here, vec![SavedStation { last_played: 250, ..jazz.clone() }]);
         assert!(!visible(&here[0]));
         // Played again: back.
         remember(&mut here, jazz.clone(), 400);
         assert!(visible(&here[0]));
+    }
+
+    fn in_lib(key: &str, lib: Option<&str>, played: u64) -> SavedStation {
+        SavedStation { key: key.into(), library_id: lib.map(str::to_string), last_played: played, ..Default::default() }
+    }
+
+    #[test]
+    fn the_same_vibe_in_two_libraries_is_two_radios() {
+        let mut here = vec![in_lib("vibe:jazz", Some("LIB-A"), 10)];
+        merge(&mut here, vec![in_lib("vibe:jazz", Some("libb"), 20), in_lib("vibe:jazz", Some("liba"), 30)]);
+        assert_eq!(here.len(), 2);
+        assert_eq!((library_of(&here[0]).as_deref(), here[0].last_played), (Some("liba"), 30));
+        assert_eq!(here[1].library_id.as_deref(), Some("libb"));
+        // Playing one leaves the other alone.
+        remember(&mut here, in_lib("vibe:jazz", Some("libb"), 0), 40);
+        assert_eq!((here.len(), here[0].library_id.as_deref(), here[0].last_played), (2, Some("libb"), 40));
+        // Removing one leaves the other shown.
+        remove(&mut here, &in_lib("vibe:jazz", Some("lib-b"), 0), 50);
+        assert_eq!(here.iter().filter(|s| visible(s)).count(), 1);
+        assert_ne!(ui_key(&here[0]), ui_key(&here[1]));
+        assert!(is_ui_key(&here[1], &ui_key(&in_lib("vibe:jazz", Some("LIBA"), 0))));
+    }
+
+    #[test]
+    fn old_radios_take_the_library_the_server_placed_them_in() {
+        let mut here = vec![in_lib("vibe:jazz", None, 10), in_lib("vibe:rock", None, 5)];
+        merge(&mut here, vec![in_lib("vibe:jazz", Some("liba"), 10), in_lib("vibe:rock", None, 5)]);
+        assert_eq!(here.len(), 2);
+        assert_eq!(here[0].library_id.as_deref(), Some("liba"));
+        assert_eq!(here[1].library_id, None, "not placed yet: still unknown");
+        // Made in All Libraries is not the same as not known.
+        merge(&mut here, vec![in_lib("vibe:rock", Some(""), 6)]);
+        assert_eq!(here.iter().filter(|s| s.key == "vibe:rock").count(), 1, "adopted, not doubled");
+        assert_eq!(here.iter().find(|s| s.key == "vibe:rock").unwrap().library_id.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_library_shows_only_its_radios_and_all_shows_every_one() {
+        let list = [in_lib("a", Some("liba"), 1), in_lib("b", Some("libb"), 1), in_lib("c", Some(""), 1), in_lib("d", None, 1)];
+        let shown = |sel: Option<&str>| list.iter().filter(|s| visible_in(s, sel)).map(|s| s.key.as_str()).collect::<Vec<_>>();
+        assert_eq!(shown(None), ["a", "b", "c", "d"]);
+        assert_eq!(shown(Some("LIB-A")), ["a"]);
+        assert_eq!(shown(Some("libc")), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn each_library_keeps_its_own_radios() {
+        let mut list: Vec<SavedStation> = (0..KEEP as u64).map(|i| in_lib(&format!("vibe:{i}"), Some("liba"), 1000 + i)).collect();
+        merge(&mut list, vec![in_lib("vibe:old", Some("libb"), 1)]);
+        assert_eq!(list.len(), KEEP + 1, "a busy library doesn't push out another's radios");
+        remember(&mut list, in_lib("vibe:new", Some("liba"), 0), 5000);
+        assert_eq!(list.iter().filter(|s| s.library_id.as_deref() == Some("liba")).count(), KEEP);
+        assert!(list.iter().any(|s| s.key == "vibe:old"));
     }
 
     #[test]

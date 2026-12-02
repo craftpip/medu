@@ -311,7 +311,7 @@ pub fn parse_candidates(v: &serde_json::Value) -> Vec<SocketAddr> {
         .filter_map(|c| {
             let ip: IpAddr = c["ip"].as_str()?.parse().ok()?;
             let port = u16::try_from(c["port"].as_u64()?).ok()?;
-            (port != 0 && (good_candidate(&ip) || std::env::var_os("CADENZA_ECHO_LOOPBACK").is_some())).then_some(SocketAddr::new(ip, port))
+            (port != 0 && (good_candidate(&ip) || std::env::var_os("MEDU_ECHO_LOOPBACK").is_some())).then_some(SocketAddr::new(ip, port))
         })
         .collect()
 }
@@ -319,7 +319,7 @@ pub fn parse_candidates(v: &serde_json::Value) -> Vec<SocketAddr> {
 pub fn candidates_json(port: u16) -> serde_json::Value {
     let mut ips: Vec<String> = local_addresses().iter().map(|ip| ip.to_string()).collect();
     // Testing aid: lets two copies on one machine without a LAN address find each other.
-    if ips.is_empty() || std::env::var_os("CADENZA_ECHO_LOOPBACK").is_some() {
+    if ips.is_empty() || std::env::var_os("MEDU_ECHO_LOOPBACK").is_some() {
         ips.push("127.0.0.1".into());
     }
     serde_json::Value::Array(ips.into_iter().map(|ip| serde_json::json!({ "ip": ip, "port": port })).collect())

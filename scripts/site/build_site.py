@@ -248,7 +248,7 @@ page("desktop.html", "Desktop",
     <div class="grid">
       {feature("i-lines", "Gapless, normalised", "Live albums and DJ mixes flow without a click between tracks, and loudness is evened out using the gain data Jellyfin already has.")}
       {feature("i-sliders", "10-band equaliser", "Presets or your own curve, with a preamp. FLAC, MP3, AAC, ALAC, Vorbis, WAV and AIFF are all decoded locally.")}
-      {feature("i-cloud-off", "Offline when you need it", "Download tracks, albums and playlists as the original files. Dropped downloads resume, and Force Offline keeps you on what's on disk.")}
+      {feature("i-cloud-off", "Offline when you need it", "Save tracks, albums and playlists to your computer and play them without an internet connection.")}
       {feature("i-radio", "Radio that keeps going", "Start a radio from any song, artist or search. It keeps finding music that fits, and follows you to your other devices. <a class='needs' href='server.html'><svg><use href='#i-server'/></svg>With MĒDU Server</a>")}
       {feature("i-timer", "Sleep timer", "Fall asleep to an album. The music stops when you asked it to, not three songs later.")}
       {feature("i-history", "A queue that remembers", "History, Now Playing and Next Up, restored exactly where you left them, even after a restart.")}
@@ -494,9 +494,15 @@ page("party.html", "MĒDU Party",
 """, og="assets/shots/android-devices.webp")
 
 # ---------------------------------------------------------------- Server
+SERVER_VIEWS = [("discover", "Discover", "Dashboard: vibe search and taste pills"),
+                ("devices", "Devices", "Dashboard: your devices, what each is playing, and controls"),
+                ("status", "Status", "Dashboard: server status and analysis progress"),
+                ("data", "Your data", "Dashboard: your listening data and how to delete it")]
 SERVER_TABS = ('<div class="tabs" role="tablist" aria-label="Dashboard screens" data-target="srv-shot">'
-               '<button class="tab" role="tab" aria-selected="true" data-light="assets/shots/server-dashboard.webp" data-alt="Dashboard: vibe search, taste pills and devices">Discover</button>'
-               '<button class="tab" role="tab" aria-selected="false" data-light="assets/shots/server-status.webp" data-alt="Dashboard: server status and analysis">Status</button></div>')
+               + "".join(f'<button class="tab" role="tab" aria-selected="{"true" if i == 0 else "false"}" '
+                         f'data-light="assets/shots/server-l-{k}.webp" data-dark="assets/shots/server-d-{k}.webp" data-alt="{alt}">{label}</button>'
+                         for i, (k, label, alt) in enumerate(SERVER_VIEWS))
+               + '</div>')
 
 page("server.html", "MĒDU Server",
      "MĒDU Server is an optional, self-hosted gateway in front of Jellyfin: vibe search, neural Instant Mix, endless radio, taste that learns, and the hub for MĒDU Party and Echo.",
@@ -529,7 +535,7 @@ page("server.html", "MĒDU Server",
     </div>
     <div class="reveal">
       {SERVER_TABS}
-      <div class="tilt">{shot("", "Dashboard: vibe search, taste pills and devices", "server-dashboard", w=1800, h=1156, id_="srv-shot")}</div>
+      <div class="tilt">{shot("", "Dashboard: vibe search and taste pills", "server-l-discover", "server-d-discover", w=1800, h=1438, id_="srv-shot")}</div>
     </div>
   </div>
 </section>
@@ -551,6 +557,55 @@ page("server.html", "MĒDU Server",
       {feature("i-cast", "The hub for MĒDU Party", "Knows every device you're on, remembers the ones that are off, moves playback between them in one step, and keeps one playing at a time.")}
       {feature("i-speaker", "The hub for MĒDU Echo", "Introduces your devices to each other so they can stream directly, and relays the sound when a direct path isn't possible.")}
       {feature("i-globe", "A dashboard in your browser", "Search, taste, radio previews and your devices at <code>/backend/</code>. Admins also get server status and analysis controls, and every endpoint is documented at <code>/backend/docs</code>.")}
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="head reveal">
+      <span class="eyebrow"><svg width="18" height="18"><use href="#i-globe"/></svg>The dashboard</span>
+      <h2 data-split>Everything, in your browser.</h2>
+      <p>Open <code>/backend/</code> on your server and sign in with your Jellyfin account. Nothing to install.</p>
+    </div>
+    <div class="split dash-row">
+      <div class="reveal">
+        <span class="eyebrow">Discover</span>
+        <h3 class="dash-h">Describe it. Hear it.</h3>
+        <p>Type a feeling, like “playful chiptune adventure”, and get songs from your own library that sound like it. Shape the sound with more or less of anything, start a radio from it, or save it as a playlist.</p>
+        <ul class="list">
+          {item("i-sparkles", "You're into:", "your taste in a few words. Tap one and it plays.")}
+          {item("i-radio", "Mix for me:", "a fresh mix from what you've been playing.")}
+        </ul>
+      </div>
+      <div class="tilt reveal">{shot("", "MĒDU Server dashboard: Discover, with a vibe search", "server-l-discover", "server-d-discover", w=1800, h=1438)}</div>
+    </div>
+    <div class="split rev dash-row">
+      <div class="tilt reveal">{shot("", "MĒDU Server dashboard: your devices and what each is playing", "server-l-devices", "server-d-devices", w=1800, h=1438)}</div>
+      <div class="reveal">
+        <span class="eyebrow">Devices</span>
+        <h3 class="dash-h">Every device, one place.</h3>
+        <p>See what your desktop and your phone are playing right now. Pause, skip, or move the music to the device in your hand. A device that's switched off still shows what it last played, ready to continue.</p>
+      </div>
+    </div>
+    <div class="split dash-row">
+      <div class="reveal">
+        <span class="eyebrow">Status · for admins</span>
+        <h3 class="dash-h">Know what your server is doing.</h3>
+        <p>Songs in the catalogue, how much has been analysed, and what's ready for vibe search, all live. A chart shows songs added and analysed over the last day, and a list explains any file that couldn't be read.</p>
+        <ul class="list">
+          {item("i-server", "One-click controls:", "sync the catalogue, analyse local files, or run AudioMuse.")}
+        </ul>
+      </div>
+      <div class="tilt reveal">{shot("", "MĒDU Server dashboard: server status and analysis progress", "server-l-status", "server-d-status", w=1800, h=1438)}</div>
+    </div>
+    <div class="split rev dash-row">
+      <div class="tilt reveal">{shot("", "MĒDU Server dashboard: your listening data", "server-l-data", "server-d-data", w=1800, h=1438)}</div>
+      <div class="reveal">
+        <span class="eyebrow">Your data</span>
+        <h3 class="dash-h">Yours to see, yours to delete.</h3>
+        <p>Your likes, history and radio sessions belong only to your account. Delete them all in one step, and Jellyfin's own history stays untouched.</p>
+      </div>
     </div>
   </div>
 </section>
@@ -620,7 +675,7 @@ python -m medu_server doctor --live</pre>
   </div>
 </section>
 {next_links(("party.html", "MĒDU Party"), ("download.html", "Download"))}
-""", og="assets/shots/server-dashboard.webp")
+""", og="assets/shots/server-l-discover.webp")
 
 # ---------------------------------------------------------------- Download
 def dl(title, text, small, href, code, label="Download", icon="i-download"):

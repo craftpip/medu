@@ -40,9 +40,9 @@ Ctrl+[ / Ctrl+] back/forward · Ctrl+P player window · Ctrl+←/→ previous/ne
 
 ## Where things live
 
-Settings and the sign-in token are in the user config directory (`~/.config/cadenza` on Linux,
-`%APPDATA%\cadenza` on Windows), artwork and recently streamed tracks in the cache directory,
-downloads in the data directory. Set `CADENZA_HOME` to keep everything in one folder.
+Settings and the sign-in token are in the user config directory (`~/.config/medu` on Linux,
+`%APPDATA%\medu` on Windows), artwork and recently streamed tracks in the cache directory,
+downloads in the data directory. Set `MEDU_HOME` to keep everything in one folder.
 
 ## Layout
 

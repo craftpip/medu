@@ -5,7 +5,7 @@
 //! `/backend/v1`. Everything here is best-effort; callers fall back to plain
 //! Jellyfin behaviour when a call fails or the server is not a MĒDU Server.
 
-use crate::config::PlaylistActivity;
+use crate::config::{norm_library, PlaylistActivity};
 use crate::jellyfin::{Client, Item, Track};
 use anyhow::Result;
 use serde::Deserialize;
@@ -143,6 +143,36 @@ pub fn merge_playlist_activity(local: &mut ActivityMap, remote: &ActivityMap) ->
     upload
 }
 
+#[derive(Deserialize)]
+struct LibrariesBody {
+    #[serde(default)]
+    libraries: HashMap<String, String>,
+}
+
+/// The playlists shown with library `selected`: those the server placed in it, and those it
+/// hasn't placed yet (just made).
+pub fn playlists_in_library(playlists: Vec<Item>, map: &HashMap<String, String>, selected: &str) -> Vec<Item> {
+    let map: HashMap<String, String> = map.iter().map(|(p, l)| (norm_library(p), norm_library(l))).collect();
+    let selected = norm_library(selected);
+    playlists.into_iter().filter(|p| map.get(&norm_library(&p.id)).is_none_or(|l| *l == selected)).collect()
+}
+
+/// A radio as the server takes it. `library_id` only when known: an older radio is placed by
+/// the server.
+fn radio_body(r: &crate::config::SavedStation) -> serde_json::Value {
+    let steering = if r.steering.is_array() { r.steering.clone() } else { serde_json::json!([]) };
+    let mut v = serde_json::json!({
+        "key": r.key, "title": r.title, "kind": r.kind, "query": r.query,
+        "tags": r.tags.iter().take(10).collect::<Vec<_>>(), "steering": steering,
+        "mine": r.mine, "image_id": r.image_id,
+        "last_played": r.last_played, "removed": r.removed,
+    });
+    if let Some(library) = &r.library_id {
+        v["library_id"] = library.clone().into();
+    }
+    v
+}
+
 /// Queries that read like a description of a sound rather than a name.
 pub fn looks_like_vibe(query: &str) -> bool {
     query.split_whitespace().count() >= 3
@@ -233,18 +263,9 @@ impl Client {
 
     /// Send this device's radios (played or removed); returns them merged across devices.
     pub async fn record_radios(&self, radios: &[crate::config::SavedStation]) -> Result<Vec<crate::config::SavedStation>> {
-        let radios: Vec<serde_json::Value> = radios
-            .iter()
-            .map(|r| {
-                let steering = if r.steering.is_array() { r.steering.clone() } else { serde_json::json!([]) };
-                serde_json::json!({
-                    "key": r.key, "title": r.title, "kind": r.kind, "query": r.query,
-                    "tags": r.tags.iter().take(10).collect::<Vec<_>>(), "steering": steering,
-                    "mine": r.mine, "image_id": r.image_id,
-                    "last_played": r.last_played, "removed": r.removed,
-                })
-            })
-            .collect();
+        let radios: Vec<serde_json::Value> = radios.iter().map(radio_body).collect();
+        // Without `library_id` the server answers with every library's radios: all of them are
+        // kept here, and the pages show the selected library's.
         let text = self.backend(reqwest::Method::POST, "/radios", &[], Some(serde_json::json!({ "radios": radios }))).await?;
         #[derive(Deserialize)]
         struct Body {
@@ -278,6 +299,46 @@ impl Client {
     pub async fn radio_next(&self, session: &str, limit: usize) -> Result<Picks> {
         let q = [("limit", limit.to_string())];
         parse_picks(&self.backend(reqwest::Method::POST, &format!("/radio/sessions/{session}/next"), &q, None).await?)
+    }
+
+    /// The library each of this user's playlists belongs to (playlist id → library id, "" =
+    /// All Libraries), as the server placed them.
+    pub async fn playlist_libraries(&self) -> Result<HashMap<String, String>> {
+        let text = self.backend(reqwest::Method::GET, "/playlists/libraries", &[], None).await?;
+        Ok(serde_json::from_str::<LibrariesBody>(&text)?.libraries)
+    }
+
+    /// Of `playlists`, the ones to show with the selected library. Plain Jellyfin, or All
+    /// Libraries: all of them. If the server can't say, all of them too.
+    pub async fn scope_playlists(&self, playlists: Vec<Item>) -> Vec<Item> {
+        let Some(selected) = self.library.as_deref().filter(|_| self.medu()) else { return playlists };
+        match self.playlist_libraries().await {
+            Ok(map) => playlists_in_library(playlists, &map, selected),
+            Err(e) => {
+                eprintln!("MĒDU Server: playlist libraries failed: {e:#}");
+                playlists
+            }
+        }
+    }
+
+    /// The library each track is in (track id → library id), for tagging downloads.
+    pub async fn track_libraries(&self, ids: &[String]) -> Result<HashMap<String, String>> {
+        let mut out = HashMap::new();
+        // The server takes up to 1000 per request.
+        for chunk in ids.chunks(1000) {
+            let body = serde_json::json!({ "ids": chunk });
+            let text = self.backend(reqwest::Method::POST, "/tracks/libraries", &[], Some(body)).await?;
+            out.extend(serde_json::from_str::<LibrariesBody>(&text)?.libraries);
+        }
+        Ok(out)
+    }
+
+    /// A playlist was just made through Jellyfin: it belongs to the selected library.
+    pub async fn claim_playlist_library(&self, playlist_id: &str) -> Result<()> {
+        let library = self.library.clone().unwrap_or_default();
+        let body = serde_json::json!({ "activity": { playlist_id: { "library_id": library } } });
+        self.backend(reqwest::Method::POST, "/playlists/activity", &[], Some(body)).await?;
+        Ok(())
     }
 
     /// This user's playlist activity from all their devices.
@@ -384,6 +445,31 @@ mod tests {
         let body = serde_json::from_str::<ActivityBody>(
             r#"{"activity":{"p2":{"last_played":7,"last_updated":3,"etag":"t"}}}"#).unwrap();
         assert_eq!(body.activity["p2"], activity(7, 3, "t"));
+    }
+
+    #[test]
+    fn playlists_show_in_their_library_or_until_placed() {
+        let items: Vec<Item> = serde_json::from_str(r#"[{"Id":"p1"},{"Id":"p2"},{"Id":"p3"},{"Id":"p4"}]"#).unwrap();
+        let map: HashMap<String, String> = serde_json::from_str::<LibrariesBody>(
+            r#"{"libraries":{"P1":"LIB-A","p2":"libb","p3":""}}"#).unwrap().libraries;
+        let ids = |v: Vec<Item>| v.into_iter().map(|i| i.id).collect::<Vec<_>>();
+        assert_eq!(ids(playlists_in_library(items.clone(), &map, "liba")), ["p1", "p4"]);
+        assert_eq!(ids(playlists_in_library(items.clone(), &map, "LIBB")), ["p2", "p4"]);
+        assert_eq!(ids(playlists_in_library(items, &map, "libc")), ["p4"]);
+    }
+
+    #[test]
+    fn radios_carry_their_library_only_when_known() {
+        let mut r = crate::config::SavedStation { key: "vibe:jazz".into(), ..Default::default() };
+        assert!(radio_body(&r).get("library_id").is_none());
+        r.library_id = Some(String::new());
+        assert_eq!(radio_body(&r)["library_id"], "");
+        r.library_id = Some("liba".into());
+        assert_eq!(radio_body(&r)["library_id"], "liba");
+        // And back: the server's value is kept, a missing or null one is "not known".
+        let back: Vec<crate::config::SavedStation> = serde_json::from_str(
+            r#"[{"key":"a","library_id":"liba"},{"key":"b","library_id":null},{"key":"c"}]"#).unwrap();
+        assert_eq!(back.iter().map(|s| s.library_id.as_deref()).collect::<Vec<_>>(), [Some("liba"), None, None]);
     }
 
     #[test]

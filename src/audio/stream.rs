@@ -86,8 +86,8 @@ fn fetch(client: &reqwest::blocking::Client, url: &str, auth: &str, writer: &mut
         sh.state.lock().unwrap().total = resp.content_length().filter(|l| *l > 0);
         sh.cv.notify_all();
     }
-    // Testing aid: CADENZA_THROTTLE_KBPS=<n> simulates a slow connection.
-    let throttle: Option<f64> = std::env::var("CADENZA_THROTTLE_KBPS").ok().and_then(|v| v.parse().ok());
+    // Testing aid: MEDU_THROTTLE_KBPS=<n> simulates a slow connection.
+    let throttle: Option<f64> = std::env::var("MEDU_THROTTLE_KBPS").ok().and_then(|v| v.parse().ok());
     let mut buf = vec![0u8; if throttle.is_some() { 4 * 1024 } else { 32 * 1024 }];
     loop {
         if sh.cancelled.load(Ordering::Relaxed) {
@@ -130,7 +130,7 @@ pub fn open(url: &str, auth: &str, cache: &Path, interrupt: Arc<AtomicBool>) -> 
 
     let (url, auth, cache, sh) = (url.to_string(), auth.to_string(), cache.to_path_buf(), shared.clone());
     std::thread::Builder::new()
-        .name("cadenza-download".into())
+        .name("medu-download".into())
         .spawn(move || {
             // Streaming the track ahead of playback; top normal priority (it can burst).
             #[cfg(target_os = "linux")]

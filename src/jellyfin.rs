@@ -360,6 +360,55 @@ mod report_tests {
     }
 }
 
+use crate::config::norm_library;
+
+/// Songs whose libraries are remembered per signed-in client (server and user).
+const ANCESTRY_CACHE: usize = 20_000;
+
+/// The libraries (CollectionFolder ids, normalised) in an `/Items/{id}/Ancestors` answer.
+fn ancestor_libraries(v: &serde_json::Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| i["Type"].as_str() == Some("CollectionFolder"))
+        .filter_map(|i| i["Id"].as_str().map(norm_library))
+        .collect()
+}
+
+/// The songs (normalised ids) whose libraries include `library`.
+fn songs_in_library(placed: &HashMap<String, Vec<String>>, library: &str) -> std::collections::HashSet<String> {
+    let library = norm_library(library);
+    placed.iter().filter(|(_, libs)| libs.contains(&library)).map(|(id, _)| id.clone()).collect()
+}
+
+#[cfg(test)]
+mod library_filter_tests {
+    use super::*;
+
+    #[test]
+    fn ancestors_name_the_library() {
+        let v: serde_json::Value = serde_json::from_str(r#"[
+            {"Id":"al1","Type":"MusicAlbum"},
+            {"Id":"7E64E319-657A-9516-EC78-490DA03EDCCB","Type":"CollectionFolder"},
+            {"Id":"root","Type":"UserRootFolder"}]"#).unwrap();
+        assert_eq!(ancestor_libraries(&v), ["7e64e319657a9516ec78490da03edccb"]);
+        assert!(ancestor_libraries(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn only_the_selected_librarys_songs_are_kept() {
+        let placed: HashMap<String, Vec<String>> = [
+            ("a".to_string(), vec!["liba".to_string()]),
+            ("b".to_string(), vec!["libb".to_string()]),
+            ("c".to_string(), vec!["libb".to_string(), "liba".to_string()]),
+            ("d".to_string(), vec![]),
+        ].into();
+        let mut kept: Vec<String> = songs_in_library(&placed, "LIB-A").into_iter().collect();
+        kept.sort();
+        assert_eq!(kept, ["a", "c"]);
+    }
+}
+
 const ITEM_FIELDS: &str = "ChildCount,Genres";
 const AUDIO_FIELDS: &str = "ParentId";
 
@@ -371,6 +420,9 @@ pub struct Client {
     pub library: Option<String>,
     /// The server is a MĒDU Server (see `medu.rs`); shared by every clone.
     pub medu: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Track id → the libraries (CollectionFolder ids) it is in, from `/Ancestors`, normalised;
+    /// shared by every clone.
+    ancestry: std::sync::Arc<std::sync::Mutex<HashMap<String, Vec<String>>>>,
 }
 
 impl Client {
@@ -381,7 +433,7 @@ impl Client {
             .pool_idle_timeout(std::time::Duration::from_secs(15))
             .build()
             .expect("http client");
-        Client { http, session, library: None, medu: Default::default() }
+        Client { http, session, library: None, medu: Default::default(), ancestry: Default::default() }
     }
 
     pub fn auth(&self) -> String {
@@ -494,7 +546,8 @@ impl Client {
     }
 
     async fn items(&self, extra: &[(&'static str, &str)]) -> Result<ItemsResult> {
-        // Playlists live outside the music libraries, and an explicit parent wins.
+        // Playlists live outside the music libraries (`scope_playlists` picks the selected
+        // library's), and an explicit parent wins.
         let unscoped = extra.iter().any(|(k, v)| *k == "parentId" || (*k == "includeItemTypes" && v.contains("Playlist")));
         let mut q = if unscoped { self.base_query() } else { self.library_query() };
         q.push(("recursive", "true".into()));
@@ -565,7 +618,7 @@ impl Client {
             .items(&[("includeItemTypes", "Playlist"), ("sortBy", "SortName"), ("fields", "ChildCount,Genres,DateCreated,DateLastMediaAdded,Etag")])
             .await?;
         // Only audio playlists (or empty ones) belong in a music player.
-        Ok(r.items)
+        Ok(self.scope_playlists(r.items).await)
     }
 
     /// One page of the full track listing.
@@ -772,7 +825,7 @@ impl Client {
         let artists = self.get::<ItemsResult>("/Artists", &q);
         let (albums, tracks, artists, playlists) = tokio::join!(albums, tracks, artists, playlists);
         let mut albums = albums?.items;
-        albums.extend(playlists.map(|p| p.items).unwrap_or_default());
+        albums.extend(self.scope_playlists(playlists.map(|p| p.items).unwrap_or_default()).await);
         Ok((
             albums,
             artists.map(|a| a.items).unwrap_or_default(),
@@ -785,7 +838,61 @@ impl Client {
         q.push(("limit", "100".into()));
         q.push(("fields", AUDIO_FIELDS.into()));
         let r: ItemsResult = self.get(&format!("/Items/{id}/InstantMix"), &q).await?;
-        Ok(r.items.iter().filter(|i| i.kind == "Audio").map(Track::from).collect())
+        let mut tracks: Vec<Track> = r.items.iter().filter(|i| i.kind == "Audio").map(Track::from).collect();
+        // Instant Mix can't be limited to a library: keep the mix's songs that are in it.
+        if let Some(library) = &self.library {
+            let ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
+            let inside = self.in_library(&ids, library).await;
+            tracks.retain(|t| inside.contains(&norm_library(&t.id)));
+        }
+        Ok(tracks)
+    }
+
+    /// Of `ids`, the ones in `library` (normalised). Jellyfin's `/Items` ignores `parentId` when
+    /// given `ids`, so: the MĒDU Server's answer, else each song's ancestors (cached).
+    async fn in_library(&self, ids: &[String], library: &str) -> std::collections::HashSet<String> {
+        use futures_util::StreamExt;
+        let mut placed: HashMap<String, Vec<String>> = HashMap::new();
+        if self.medu() {
+            match self.track_libraries(ids).await {
+                Ok(map) => placed.extend(map.into_iter().filter(|(_, l)| !l.is_empty()).map(|(id, l)| (norm_library(&id), vec![norm_library(&l)]))),
+                Err(e) => eprintln!("MĒDU Server: track libraries failed: {e:#}"),
+            }
+        }
+        let unknown: Vec<String> = {
+            let cache = self.ancestry.lock().unwrap();
+            for id in ids {
+                let key = norm_library(id);
+                if !placed.contains_key(&key) {
+                    if let Some(libs) = cache.get(&key) {
+                        placed.insert(key, libs.clone());
+                    }
+                }
+            }
+            ids.iter().filter(|id| !placed.contains_key(&norm_library(id))).cloned().collect()
+        };
+        let found: Vec<(String, Option<Vec<String>>)> = futures_util::stream::iter(unknown)
+            .map(|id| async move {
+                let libs = self.get::<serde_json::Value>(&format!("/Items/{id}/Ancestors"), &self.base_query()).await;
+                (id, libs.ok().map(|v| ancestor_libraries(&v)))
+            })
+            .buffer_unordered(6)
+            .collect()
+            .await;
+        {
+            let mut cache = self.ancestry.lock().unwrap();
+            // A failed lookup isn't cached: the song is just left out this time.
+            for (id, libs) in found {
+                if let Some(libs) = libs {
+                    if cache.len() >= ANCESTRY_CACHE {
+                        cache.clear();
+                    }
+                    cache.insert(norm_library(&id), libs.clone());
+                    placed.insert(norm_library(&id), libs);
+                }
+            }
+        }
+        songs_in_library(&placed, library)
     }
 
     pub async fn set_favorite(&self, id: &str, favorite: bool) -> Result<()> {

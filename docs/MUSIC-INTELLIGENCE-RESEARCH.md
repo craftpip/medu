@@ -1,4 +1,4 @@
-# Music intelligence for Cadenza
+# Music intelligence for Medu
 
 Research into a server-side companion that reads the same music files as Jellyfin and powers similar tracks, smart radio, personal mixes and vibe search.
 
@@ -37,7 +37,7 @@ These are engineering recommendations, not measured winners for this library. Th
 | Energy arc | Start relaxed, build up, finish softly | Descriptors and sequence optimization |
 | Similar albums/artists | Find another album with this sound | Several representative vectors per entity |
 
-## 2. What Cadenza does today
+## 2. What Medu does today
 
 The current repository is a Rust/Slint desktop Jellyfin client. The useful integration points are already there:
 
@@ -49,7 +49,7 @@ The current repository is a Rust/Slint desktop Jellyfin client. The useful integ
 
 Jellyfin's upstream `MusicManager.cs`, inspected during research, builds Instant Mix from genre IDs, randomly ordered, with a 200-item internal limit. Song mixes prepend the seed. This is a metadata-based fallback, not acoustic nearest-neighbor search. That observation applies to the inspected upstream source; installed versions and plugins can change it. [6]
 
-The companion should return **Jellyfin item IDs**. Cadenza can keep using Jellyfin for playback, artwork and normal library operations. The recommendation service does not need to become another streaming server.
+The companion should return **Jellyfin item IDs**. Medu can keep using Jellyfin for playback, artwork and normal library operations. The recommendation service does not need to become another streaming server.
 
 ## 3. Four different meanings of “matching files”
 
@@ -109,7 +109,7 @@ Plex documents local neural sonic analysis used for similar tracks/albums/artist
 
 ### 4.4 LMS: practical CPU-first similarity
 
-Lightweight Music Server documents MusiCNN-based similarity, related artists/albums and endless radio, with tag-based recommendations as an alternative. Its README reports roughly 1,000 tracks/hour on a Raspberry Pi 4 to 25,000/hour on an i5-13500, depending on threads and storage. Those are project-reported examples, not Cadenza benchmarks. [10]
+Lightweight Music Server documents MusiCNN-based similarity, related artists/albums and endless radio, with tag-based recommendations as an alternative. Its README reports roughly 1,000 tracks/hour on a Raspberry Pi 4 to 25,000/hour on an i5-13500, depending on threads and storage. Those are project-reported examples, not Medu benchmarks. [10]
 
 **Lesson:** useful acoustic recommendations do not require a GPU or a massive generative model.
 
@@ -119,7 +119,7 @@ bliss-rs analyzes songs and generates playlists from distances between acoustic 
 
 **Good fit:** a lower-complexity Rust service or baseline for transition/similarity experiments.
 
-**Tradeoff:** handcrafted acoustic distances do not provide open-ended text-to-music retrieval. Sharing a language with Cadenza is useful, but should not outweigh recommendation quality or model availability.
+**Tradeoff:** handcrafted acoustic distances do not provide open-ended text-to-music retrieval. Sharing a language with Medu is useful, but should not outweigh recommendation quality or model availability.
 
 ### 4.6 ListenBrainz/Troi: behavior and external discovery
 
@@ -135,7 +135,7 @@ Spotify's 2025 publication describes user representations combining audio and pl
 
 **Borrow:** separate enduring taste from fresh intent, combine sound with behavior, and keep embedding versions aligned.
 
-**For Cadenza:** several lightweight taste centroids plus an event stream are a sensible first approximation. Training Spotify-scale models on a few household users is not.
+**For Medu:** several lightweight taste centroids plus an event stream are a sensible first approximation. Training Spotify-scale models on a few household users is not.
 
 ### Comparison at a glance
 
@@ -143,7 +143,7 @@ Spotify's 2025 publication describes user representations combining audio and pl
 | --- | --- | --- | --- |
 | AudioMuse-AI + plugin | Broad discovery toolbox, existing Jellyfin integration | More moving parts; verify file-access and permission behavior | First end-to-end benchmark / potential reuse |
 | Harmonie + plugin | Direct-file analysis, native Jellyfin playlists, listening capture | Narrower features; Essentia/model dependencies | Closest deployment reference / potential reuse |
-| Custom Python companion | Full control over models, ranking and Cadenza API | We own scanning, identity, jobs and evaluation | Long-term option if reuse misses real needs |
+| Custom Python companion | Full control over models, ranking and Medu API | We own scanning, identity, jobs and evaluation | Long-term option if reuse misses real needs |
 | Custom Rust + bliss/ONNX | Rust operations and acoustic baseline | More model/preprocessing integration work | Alternative when deployment simplicity wins |
 | ListenBrainz/Troi | Collaborative and cross-catalogue discovery | External dependency and local matching coverage | Optional additional candidate source |
 
@@ -222,11 +222,11 @@ Shared music files (read-only) -> scanner -> durable jobs
                                              |
                           versioned features + searchable vector indexes
                                              |
-Cadenza feedback -> event history -> profiles -> candidate retrieval
+Medu feedback -> event history -> profiles -> candidate retrieval
                                              |
                                filtering -> ranking -> diversity -> sequencing
                                              |
-                          Jellyfin IDs + explanations -> Cadenza queue
+                          Jellyfin IDs + explanations -> Medu queue
 ```
 
 ### Catalogue mapping
@@ -352,7 +352,7 @@ For “continue this vibe,” emphasize the session and seed. For the home scree
 
 Record start/progress/stop, actual listened intervals, seeks, completion reason, recommendation request ID, source mode and explicit feedback. Count listened time rather than just final playhead position.
 
-Jellyfin totals/favorites can bootstrap the system, but they are not a complete historical event log. Cadenza can submit richer events prospectively. A Jellyfin plugin is useful if we later want consistent capture across other clients, as Harmonie demonstrates. [8]
+Jellyfin totals/favorites can bootstrap the system, but they are not a complete historical event log. Medu can submit richer events prospectively. A Jellyfin plugin is useful if we later want consistent capture across other clients, as Harmonie demonstrates. [8]
 
 Log which recommendations were shown and queued, not just what eventually played. Otherwise we cannot distinguish “not exposed” from “exposed and rejected.” Offline event replay needs idempotent event IDs to avoid double counting.
 
@@ -368,7 +368,7 @@ Log which recommendations were shown and queued, not just what eventually played
 | Inference | ONNX Runtime where validated; PyTorch for research models | CPU-friendly serving with room for experiments |
 | Durable storage | PostgreSQL + pgvector | Catalogue, permissions mapping, events, jobs and vectors together |
 | Queue | PostgreSQL job table with atomic claims | Avoid another service until it solves a measured problem |
-| Desktop | Existing Rust Cadenza client | Receives IDs and continues normal Jellyfin playback |
+| Desktop | Existing Rust Medu client | Receives IDs and continues normal Jellyfin playback |
 
 Python here is a recommendation, not a requirement to rewrite the Rust app. If runtime packaging becomes the main problem, evaluate a Rust API/worker with ONNX or bliss against the same quality benchmark.
 
@@ -419,9 +419,9 @@ Authenticate the user and bind their Jellyfin identity server-side; do not trust
 
 Responses should include ordered item IDs, request ID, model/ranker version, analysis coverage, pagination or continuation state, and reason codes such as `similar_audio`, `favorite_seed` or `unheard_neighbor`. Do not expose file paths or imply that a similarity score is a confidence probability.
 
-Cadenza should discover capabilities and fall back to Jellyfin if the companion is absent, a feature is unsupported or the seed is not analyzed. Preserve the difference between a genuine acoustic result and a metadata/random fallback in the UI.
+Medu should discover capabilities and fall back to Jellyfin if the companion is absent, a feature is unsupported or the seed is not analyzed. Preserve the difference between a genuine acoustic result and a metadata/random fallback in the UI.
 
-An existing AudioMuse/Harmonie Jellyfin plugin may improve Instant Mix without changing Cadenza's existing call. Verify endpoint interception, response shape and library permissions against the installed versions. Advanced vibe features will need explicit capability/API integration. [2, 8]
+An existing AudioMuse/Harmonie Jellyfin plugin may improve Instant Mix without changing Medu's existing call. Verify endpoint interception, response shape and library permissions against the installed versions. Advanced vibe features will need explicit capability/API integration. [2, 8]
 
 ## 10. Hardware, storage and indexing cost
 
@@ -530,7 +530,7 @@ This sequence is a recommendation for future work, not an implementation commitm
 - Which CPU, RAM, GPU and storage will host it? Is music on a local disk or network share?
 - Are the worker and Jellyfin paths identical, or do they need mapping?
 - Is this a personal-only deployment or something intended for wider distribution/commercial use?
-- Should recommendations work across all Jellyfin clients or only Cadenza initially?
+- Should recommendations work across all Jellyfin clients or only Medu initially?
 - Is optional ListenBrainz/Last.fm enrichment wanted, or must operation stay entirely local?
 - Does “similar” mean similar production, melody, mood, rhythm, or overall listening feel? Several controls may be better than one opaque mode.
 - Should live versions/remasters/covers be suppressed, grouped or freely mixed?

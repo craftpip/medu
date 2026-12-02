@@ -111,7 +111,7 @@ page("index.html", "Home",
     </div>
     <div class="grid" style="margin-top:16px">
       {feature("i-lines", "Gapless and normalised", "Live albums flow without a click between tracks, and loud songs are evened out with Jellyfin's own gain data.")}
-      {feature("i-cloud-off", "Offline, properly", "Download the original files. Dropped downloads resume. Force Offline keeps you on what's on disk.")}
+      {feature("i-cloud-off", "Offline, properly", "Save music to your device and play it without an internet connection.")}
       {feature("i-radio", "Radio that keeps going", "Start a radio from any song, artist or search, and it keeps finding music that fits. <a class='needs' href='server.html'><svg><use href='#i-server'/></svg>With MĒDU Server</a>")}
     </div>
   </div>
@@ -177,7 +177,7 @@ page("index.html", "Home",
       <div class="vibe-box"><svg><use href="#i-search"/></svg><span id="vibe-text" data-queries="warm acoustic music for a quiet evening|late night drive through the city|rainy sunday, slow and soft"></span><span class="caret"></span></div>
       <div class="chips" id="vibe-chips"><span class="chip more">+ more piano</span><span class="chip less">− less vocals</span><span class="chip taste">✦ your taste: relaxed jazz</span></div>
     </div>
-    <div class="tilt reveal" style="margin-top:64px">{shot("", "MĒDU Server dashboard: vibe search, taste pills and devices", "server-dashboard", w=1800, h=1156)}</div>
+    <div class="tilt reveal" style="margin-top:64px">{shot("", "MĒDU Server dashboard: vibe search and taste pills", "server-l-discover", "server-d-discover", w=1800, h=1438)}</div>
     <div class="grid" style="margin-top:40px">
       {feature("i-sparkles", "Smart Instant Mix", "Similar songs from a neural model that actually listened to your music, with sensible fallbacks.")}
       {feature("i-radio", "Radio that never loops", "Stations remember what they've played and keep moving forward.")}

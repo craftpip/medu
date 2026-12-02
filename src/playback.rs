@@ -69,6 +69,51 @@ pub struct Radio {
     pub backlog: Vec<Track>,
     /// Top-ups in a row that found nothing new; the radio stops after a few.
     pub dry: u8,
+    /// The library its new sessions start in (`None` = All Libraries): the radio's own, not
+    /// whatever is selected later.
+    pub library: Option<String>,
+}
+
+impl From<&Radio> for crate::config::ParkedRadio {
+    fn from(r: &Radio) -> Self {
+        crate::config::ParkedRadio { session: r.session.clone(), title: r.title.clone(), exhausted: r.exhausted, backlog: r.backlog.clone(), library: r.library.clone() }
+    }
+}
+
+impl From<crate::config::ParkedRadio> for Radio {
+    fn from(r: crate::config::ParkedRadio) -> Self {
+        Radio { session: r.session, title: r.title, fetching: false, exhausted: r.exhausted, backlog: r.backlog, dry: 0, library: r.library }
+    }
+}
+
+/// Tracks a saved queue keeps.
+const QUEUE_KEEP: usize = 600;
+
+/// The part of a queue of `len` tracks that is saved: at most `QUEUE_KEEP`, centred on `index`
+/// (shifted when near either end), as `start..end`.
+pub fn cap_queue(len: usize, index: usize) -> (usize, usize) {
+    if len <= QUEUE_KEEP {
+        return (0, len);
+    }
+    let start = index.saturating_sub(QUEUE_KEEP / 2).min(len - QUEUE_KEEP);
+    (start, start + QUEUE_KEEP)
+}
+
+#[cfg(test)]
+mod cap_tests {
+    use super::cap_queue;
+
+    #[test]
+    fn saved_queues_are_centred_on_the_current_track() {
+        assert_eq!(cap_queue(10, 3), (0, 10));
+        assert_eq!(cap_queue(0, 0), (0, 0));
+        assert_eq!(cap_queue(2000, 1000), (700, 1300));
+        assert_eq!(cap_queue(2000, 100), (0, 600));
+        assert_eq!(cap_queue(2000, 1990), (1400, 2000));
+        // The index stays inside, at the same track.
+        let (start, end) = cap_queue(5000, 4321);
+        assert!((start..end).contains(&4321));
+    }
 }
 
 /// Fetch more radio tracks once this few are left after the current one.
@@ -571,16 +616,27 @@ impl App {
         (pos < q.tracks.len()).then_some(pos)
     }
 
+    /// The queue as saved: at most `QUEUE_KEEP` tracks around the current one, and its radio.
+    fn saved_queue(&self) -> crate::config::ParkedQueue {
+        let q = self.q.borrow();
+        let (start, end) = cap_queue(q.tracks.len(), q.index.unwrap_or(0));
+        crate::config::ParkedQueue {
+            tracks: q.tracks[start..end].to_vec(),
+            index: q.index.unwrap_or(0).saturating_sub(start),
+            position: q.position,
+            radio: self.radio.borrow().as_ref().map(crate::config::ParkedRadio::from),
+        }
+    }
+
     pub fn persist_queue(&self) {
+        let saved = self.saved_queue();
         {
-            let q = self.q.borrow();
             let mut cfg = self.cfg.borrow_mut();
-            // Keep the saved queue to a sensible size.
-            let start = q.index.unwrap_or(0).saturating_sub(100);
-            let end = (start + 600).min(q.tracks.len());
-            cfg.queue = q.tracks[start.min(end)..end].to_vec();
-            cfg.queue_index = q.index.unwrap_or(0).saturating_sub(start);
-            cfg.position = q.position;
+            cfg.queue = saved.tracks;
+            cfg.queue_index = saved.index;
+            cfg.position = saved.position;
+            // Kept with the queue, so after a restart top-ups go on when play is pressed.
+            cfg.radio = saved.radio;
         }
         self.save();
     }
@@ -787,19 +843,21 @@ impl App {
     // ------------------------------------------------------------ radio
 
     /// The queue was just filled from a radio session: keep it going.
-    pub fn start_radio(self: &Rc<Self>, session: String, title: String, exhausted: bool) {
-        self.start_radio_with(session, title, exhausted, Vec::new());
+    pub fn start_radio(self: &Rc<Self>, session: String, title: String, exhausted: bool, library: Option<String>) {
+        self.start_radio_with(session, title, exhausted, Vec::new(), library);
     }
 
     /// As `start_radio`, with tracks to queue before asking the server for more.
-    pub fn start_radio_with(self: &Rc<Self>, session: String, title: String, exhausted: bool, backlog: Vec<Track>) {
-        *self.radio.borrow_mut() = Some(Radio { session, title, fetching: false, exhausted, backlog, dry: 0 });
+    pub fn start_radio_with(self: &Rc<Self>, session: String, title: String, exhausted: bool, backlog: Vec<Track>, library: Option<String>) {
+        *self.radio.borrow_mut() = Some(Radio { session, title, fetching: false, exhausted, backlog, dry: 0, library });
         self.radio_changed();
         self.radio_refill();
     }
 
     pub fn stop_radio(&self) {
         if self.radio.borrow_mut().take().is_some() {
+            // Not to come back after a restart either.
+            self.cfg.borrow_mut().radio = None;
             self.radio_changed();
         }
     }
@@ -870,7 +928,7 @@ impl App {
 
     fn radio_fetch(self: &Rc<Self>) {
         // A new session seeds from one of the last songs queued, so the radio drifts with them.
-        let (session, reseed) = {
+        let (session, reseed, library) = {
             let mut radio = self.radio.borrow_mut();
             let Some(r) = radio.as_mut().filter(|r| !r.fetching && r.dry < 3) else { return };
             let reseed = if r.exhausted || r.session.is_empty() {
@@ -884,14 +942,16 @@ impl App {
                 None
             };
             r.fetching = true;
-            (r.session.clone(), reseed)
+            (r.session.clone(), reseed, r.library.clone())
         };
-        let Some(c) = self.online() else {
+        let Some(mut c) = self.online() else {
             if let Some(r) = self.radio.borrow_mut().as_mut() {
                 r.fetching = false;
             }
             return;
         };
+        // A session that ran dry restarts in the radio's library.
+        c.library = library;
         self.task(|app| async move {
             let s = session.clone();
             let result = app
@@ -1264,12 +1324,46 @@ impl App {
         let _ = slint::quit_event_loop();
     }
 
+    /// Select music library `to`. Nothing is lost: this library's queue, place in it and radio
+    /// are put aside, and the new library's come back (paused), or an empty queue if it has none.
+    /// What the pages show came from the old library, so they load anew.
+    pub fn switch_library(self: &Rc<Self>, to: Option<String>) {
+        let prev = {
+            let q = self.q.borrow();
+            q.current().filter(|_| q.loaded).map(|t| (t.id.clone(), q.position))
+        };
+        if let Some((id, pos)) = prev {
+            self.report("/Stopped", &id, pos, false);
+        }
+        self.engine.stop();
+        // Loads still under way (a radio starting, an album to play) belong to the old library.
+        self.library_gen.set(self.library_gen.get() + 1);
+        let current = self.saved_queue();
+        // The new library's queue and radio go to `queue` and `radio`, which restore_queue reads.
+        self.cfg.borrow_mut().switch_library(to.clone(), current);
+        if let Some(c) = self.client.borrow_mut().as_mut() {
+            c.library = to;
+        }
+        {
+            let mut q = self.q.borrow_mut();
+            let (shuffle, repeat) = (q.shuffle, q.repeat);
+            *q = Queue { shuffle, repeat, counter: q.counter, ..Default::default() };
+        }
+        self.restore_queue();
+        self.save();
+    }
+
     /// Restore the queue saved by the previous session (paused).
     pub fn restore_queue(self: &Rc<Self>) {
         let (tracks, index, position, shuffle, repeat) = {
             let c = self.cfg.borrow();
             (c.queue.clone(), c.queue_index, c.position, c.shuffle, c.repeat)
         };
+        // Its radio, if one was feeding it: the session (or, expired, a new one from a recent
+        // song in the radio's library) tops it up once it plays.
+        let radio = self.cfg.borrow().radio.clone().map(Radio::from);
+        *self.radio.borrow_mut() = radio;
+        self.radio_changed();
         {
             let mut q = self.q.borrow_mut();
             q.shuffle = shuffle;
