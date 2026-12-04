@@ -431,8 +431,9 @@ mod playlists_order_tests {
 }
 
 /// The search page's track sections: the name matches and the vibe matches ("Sounds like …").
-/// A description (3+ words) or a search with no name matches puts the vibe first; otherwise the
-/// name matches lead. Vibe matches already listed by name are not repeated.
+/// A title that contains the search always puts the name matches first, however many words it
+/// has ("a new error"). Otherwise a description (3+ words) or a search with no name matches puts
+/// the vibe first. Vibe matches already listed by name are not repeated.
 fn search_sections(query: &str, plain: Vec<Track>, vibe: Vec<Track>) -> Vec<(String, Vec<Track>)> {
     let vibe: Vec<Track> = vibe.into_iter().filter(|v| !plain.iter().any(|p| p.id == v.id)).collect();
     if vibe.is_empty() {
@@ -442,8 +443,18 @@ fn search_sections(query: &str, plain: Vec<Track>, vibe: Vec<Track>) -> Vec<(Str
     if plain.is_empty() {
         return vec![sounds_like];
     }
+    let titled = plain.iter().any(|t| title_matches(&t.title, query));
     let tracks = ("Tracks".to_string(), plain);
-    if crate::medu::looks_like_vibe(query) { vec![sounds_like, tracks] } else { vec![tracks, sounds_like] }
+    if !titled && crate::medu::looks_like_vibe(query) { vec![sounds_like, tracks] } else { vec![tracks, sounds_like] }
+}
+
+/// Whether a track title contains the search, ignoring case, punctuation and spacing.
+fn title_matches(title: &str, query: &str) -> bool {
+    let words = |s: &str| -> String {
+        s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+    };
+    let q = words(query);
+    !q.is_empty() && format!(" {} ", words(title)).contains(&format!(" {q} "))
 }
 
 #[cfg(test)]
@@ -474,6 +485,17 @@ mod search_sections_tests {
         assert_eq!(s[1].0, "Tracks");
         let s = search_sections("rainy", vec![], vec![t("c")]);
         assert_eq!(shape(&s), vec![("Sounds like “rainy”".to_string(), vec!["c".to_string()])]);
+    }
+
+    #[test]
+    fn a_title_that_contains_the_search_leads_even_with_three_words() {
+        let title = |id: &str, title: &str| Track { id: id.into(), title: title.into(), ..Default::default() };
+        let s = search_sections("a new error", vec![title("a", "A New Error"), title("b", "Moderat - A New Error (Live)")], vec![t("c")]);
+        assert_eq!(s[0].0, "Tracks");
+        assert_eq!(s[1].0, "Sounds like “a new error”");
+        let s = search_sections("calm instrumental piano", vec![title("a", "Piano Sonata")], vec![t("c")]);
+        assert_eq!(s[0].0, "Sounds like “calm instrumental piano”", "a loose match keeps the vibe first");
+        assert!(!title_matches("Errors", "error") && title_matches("A_New_Error!", "a new error"));
     }
 
     #[test]
