@@ -83,6 +83,11 @@
   </requires>
 
   <releases>
+    <release version="0.1.2" date="2026-12-05">
+      <description>
+        <p>MĒDU uses far less memory on Linux: it now draws with the CPU, and GPU acceleration is a setting. Search results whose title matches come before "Sounds like". Keep Running in the Tray is on by default.</p>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-12-01">
       <description>
         <p>MĒDU is now available as a Flatpak and a Snap. The app ID on Linux is now pe.boniface.medu.</p>
