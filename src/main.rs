@@ -1110,13 +1110,27 @@ fn observe_native_scroll(
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSEventPhase};
     use slint::winit_030::{
-        winit::event::{MouseScrollDelta, TouchPhase, WindowEvent},
+        winit::{
+            event::{ElementState, MouseScrollDelta, TouchPhase, WindowEvent},
+            keyboard::{Key, ModifiersState},
+        },
         EventResult, WinitWindowAccessor,
     };
 
     let mut cursor = None;
+    let mut modifiers = ModifiersState::empty();
     window.on_winit_window_event(move |window, event| {
         match event {
+            WindowEvent::ModifiersChanged(changed) => modifiers = changed.state(),
+            WindowEvent::Focused(false) => modifiers = ModifiersState::empty(),
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed && !event.repeat
+                    && modifiers == ModifiersState::SUPER
+                    && matches!(&event.logical_key, Key::Character(key) if key.eq_ignore_ascii_case("m")) =>
+            {
+                window.set_minimized(true);
+                return EventResult::PreventDefault;
+            }
             WindowEvent::CursorMoved { position, .. } => cursor = Some(*position),
             WindowEvent::CursorLeft { .. } => cursor = None,
             WindowEvent::MouseWheel { delta, phase, .. } => {
