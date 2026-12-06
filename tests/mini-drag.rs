@@ -47,9 +47,9 @@ fn drags_move_the_window_but_clicks_and_sliders_still_work() {
     ui.show().unwrap();
     slint::platform::update_timers_and_animations();
 
-    // The play button (bottom row, centre) still clicks.
-    press(&ui, 190., 566.);
-    release(&ui, 190., 566.);
+    // The play button (centre of the controls, which sit as a group in the middle of the window) still clicks.
+    press(&ui, 190., 516.);
+    release(&ui, 190., 516.);
     assert_eq!(*toggles.borrow(), 1, "play button click was swallowed");
 
     // The cover is only a picture: a click on it doesn't play or pause...
@@ -62,7 +62,7 @@ fn drags_move_the_window_but_clicks_and_sliders_still_work() {
     assert_eq!(*toggles.borrow(), 1, "a drag on the cover counted as a click");
 
     // The volume slider follows the drag instead of moving the window.
-    drag(&ui, (100., 620.), (250., 620.));
+    drag(&ui, (100., 566.), (250., 566.));
     let vs = volumes.borrow();
     assert!(vs.len() >= 5, "volume drag was taken over: {vs:?}");
     assert!(vs.last().unwrap() > &vs[0] && *vs.last().unwrap() > 0.6, "volume did not follow the drag: {vs:?}");
