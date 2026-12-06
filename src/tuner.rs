@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 /// The FM band, in tenths of a MHz: 87.5 to 108.0.
 const BAND: (i32, i32) = (875, 1080);
-/// Stations are kept at least this far apart (tenths of a MHz), so each has clear static
-/// on both sides.
+/// Stations given no frequency of their own are placed at least this far from the others
+/// (tenths of a MHz), so each has clear static on both sides.
 const SPACING: i32 = 8;
 /// Within this of a station (MHz) it comes in at full strength.
 pub const FULL: f32 = 0.05;
@@ -58,11 +58,11 @@ fn free_near(want: i32, taken: &[i32], spacing: i32) -> Option<i32> {
 
 /// Where each station sits on the dial, in tenths of a MHz, for `(id, frequency)` pairs.
 ///
-/// A station keeps the frequency it was given when that is on the band and no other station
-/// is within `SPACING` of it. Of two that clash, the one with the lower id stays and the
-/// other moves to the nearest free place. A station with no usable frequency gets a place
-/// worked out from its id. The answer depends only on the set of stations, not their order,
-/// so a station is found at the same frequency every time.
+/// A station is always shown at the frequency it was given when that is on the band, however
+/// close another is (only two given the very same one are told apart, by a tenth). A station
+/// with no usable frequency gets a place worked out from its id, clear of the others. The
+/// answer depends only on the set of stations, not their order, so a station is found at the
+/// same frequency every time.
 pub fn place(stations: &[(&str, &str)]) -> Vec<i32> {
     let mut order: Vec<usize> = (0..stations.len()).collect();
     // Those with a frequency of their own choose first, then by id.
@@ -71,9 +71,11 @@ pub fn place(stations: &[(&str, &str)]) -> Vec<i32> {
     let mut places = vec![BAND.0; stations.len()];
     for i in order {
         let (id, frequency) = stations[i];
-        let want = wanted(frequency).unwrap_or_else(|| from_id(id));
+        let given = wanted(frequency);
+        let want = given.unwrap_or_else(|| from_id(id));
         // A band too full for the spacing packs closer rather than leaving a station out.
-        let at = (0..=SPACING).rev().find_map(|s| free_near(want, &taken, s)).unwrap_or(want);
+        let widest = if given.is_some() { 1 } else { SPACING };
+        let at = (0..=widest).rev().find_map(|s| free_near(want, &taken, s)).unwrap_or(want);
         taken.push(at);
         places[i] = at;
     }
@@ -603,10 +605,15 @@ mod tests {
         let places = place(&stations);
         assert_eq!(places[0], 881);
         assert_eq!(places[2], 1015);
-        // "d" is too close to "c" to tell apart: it moves just clear of it, upwards first.
-        assert_eq!(places[3], 1015 + SPACING);
+        // Close to "c", but it is where it was put: the dial shows it there.
+        assert_eq!(places[3], 1017);
         assert!(places.iter().all(|p| (BAND.0..=BAND.1).contains(p)), "{places:?}");
-        assert!(apart(&places) >= SPACING, "{places:?}");
+        // Those without a frequency keep clear of everything.
+        for i in [1, 4, 5] {
+            assert!(places.iter().enumerate().all(|(j, p)| j == i || (p - places[i]).abs() >= SPACING), "{places:?}");
+        }
+        // Two given the same frequency are told apart by a tenth.
+        assert_eq!(place(&[("x", "95.0"), ("y", "95.0")]), vec![950, 951]);
     }
 
     #[test]
@@ -620,8 +627,8 @@ mod tests {
         let mut again = place(&turned);
         again.reverse();
         assert_eq!(places, again);
-        // Of two on one frequency the lower id keeps it.
-        assert_eq!((places[2], places[5]), (1015, 1015 - SPACING));
+        // Of two on one frequency the lower id keeps it, the other a tenth away.
+        assert_eq!((places[2], places[5]), (1015, 1016));
         // From the id alone, so it is the same on any computer: these are fixed values.
         assert_eq!(from_id("b"), from_id("b"));
         assert_eq!(place(&[("0c2d", "")]), vec![from_id("0c2d")]);
@@ -631,7 +638,7 @@ mod tests {
     #[test]
     fn a_station_at_the_edge_of_the_band_moves_inwards() {
         let places = place(&[("a", "108.0"), ("b", "108.0"), ("c", "87.5"), ("d", "87.6")]);
-        assert_eq!(places, vec![1080, 1080 - SPACING, 875, 875 + SPACING]);
+        assert_eq!(places, vec![1080, 1079, 875, 876]);
     }
 
     #[test]
