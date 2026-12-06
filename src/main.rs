@@ -8,14 +8,18 @@ mod audio;
 mod config;
 mod downloads;
 mod echo;
+mod fm;
 mod jellyfin;
 mod medu;
 mod party;
+mod places;
 mod playback;
 mod radios;
 mod remote;
+mod show;
 #[cfg(target_os = "linux")]
 mod single_instance;
+mod tuner;
 
 slint::include_modules!();
 
@@ -46,17 +50,22 @@ fn main() -> Result<(), slint::PlatformError> {
             None
         }
     };
+    let paths = config::Paths::new();
+    let cfg = config::Config::load(&paths);
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     {
+        // The CPU renderer is the default: the OpenGL one holds ~580 MiB of video
+        // memory (cover textures, frame buffers, shadow layers) for a mostly static UI.
+        let renderer = if cfg.gpu_rendering { "femtovg" } else { "software" };
         slint::BackendSelector::new()
             .backend_name("winit".into())
+            .renderer_name(renderer.into())
             .select()?;
     }
     #[cfg(target_os = "linux")]
-    slint::set_xdg_app_id("medu")?;
+    // The app ID: Wayland matches it to pe.boniface.medu.desktop for the window's icon and name.
+    slint::set_xdg_app_id("pe.boniface.medu")?;
 
-    let paths = config::Paths::new();
-    let cfg = config::Config::load(&paths);
     jellyfin::set_device_name(&cfg.device_name);
     config::trim_stream_cache(&paths, 600 * 1024 * 1024);
 
@@ -99,8 +108,11 @@ fn main() -> Result<(), slint::PlatformError> {
     wire_party(app.ui.global::<Party>());
     app.ui.global::<Sort>().on_pick(|i| with_app(|app| app.sort_pick(i)));
     wire_party(app.mini.global::<Party>());
+    wire_tuner(app.ui.global::<Tuner>());
+    wire_tuner(app.mini.global::<Tuner>());
     wire_settings(&app);
     wire_windows(&app);
+    show::wire(&app);
     echo::init(&app);
     setup_media_controls(&app);
 
@@ -144,6 +156,7 @@ fn apply_settings_to_ui(app: &Rc<App>) {
     prefs.set_preamp(cfg.eq.preamp_db);
     prefs.set_eq_gains(ModelRc::from(Rc::new(VecModel::from(cfg.eq.gains_db.to_vec()))));
     prefs.set_close_to_tray(cfg.close_to_tray);
+    prefs.set_gpu_rendering(cfg.gpu_rendering);
     prefs.set_sidebar_controls(cfg.sidebar_controls);
     prefs.set_sidebar_art(cfg.sidebar_art);
     prefs.set_cover_tap(cfg.cover_tap);
@@ -484,6 +497,7 @@ fn wire_library(lib: Lib) {
 
     lib.on_new_playlist(|name| with_app(|app| create_playlist(app, name.to_string(), Vec::new())));
     lib.on_play_station(|s| with_app(|app| app.play_station(&s.key)));
+    lib.on_tune_fm(|id| with_app(|app| app.tune_fm(id.to_string())));
     lib.on_forget_station(|key| with_app(|app| app.forget_station(&key)));
 }
 
@@ -728,6 +742,14 @@ fn toggle_track_favorite(app: &Rc<App>, track: Track) {
     });
 }
 
+/// The FM tuner's dial, in whichever window shows it.
+fn wire_tuner(t: Tuner) {
+    t.on_open(|| with_app(|app| app.tuner_open()));
+    t.on_moved(|mhz| with_app(|app| app.tuner_move(mhz)));
+    t.on_released(|mhz| with_app(|app| app.tuner_drop(mhz)));
+    t.on_step(|n| with_app(|app| app.tuner_step(n)));
+}
+
 fn wire_player(p: Player) {
     p.on_toggle(|| with_app(|app| app.toggle()));
     p.on_next(|| with_app(|app| app.next()));
@@ -771,7 +793,12 @@ fn wire_player(p: Player) {
     // the main window stays exactly as it is.
     p.on_switch_mini(|| {
         with_app(|app| {
-            if app.mini.window().is_visible() {
+            if app.mini.window().is_visible() && !app.mini.window().is_minimized() && !app.mini_in_front.get() {
+                // Open, but perhaps behind another app's window: bring it to the front
+                // first (shown afresh, a window lands on top). The next press closes it.
+                let _ = app.mini.hide();
+                app.show_player_window();
+            } else if app.mini.window().is_visible() {
                 app.hide_player_window();
             } else {
                 app.show_player_window();
@@ -786,6 +813,7 @@ fn wire_player(p: Player) {
             set_mini_mode(app, false);
         })
     });
+    p.on_switch_show(|| with_app(|app| app.open_show()));
     p.on_show_main(|| with_app(|app| app.show_main()));
 }
 
@@ -949,6 +977,7 @@ fn settings_changed(app: &Rc<App>) {
         cfg.eq.enabled = prefs.get_eq_enabled();
         cfg.eq.preamp_db = prefs.get_preamp().clamp(-12.0, 12.0);
         cfg.close_to_tray = prefs.get_close_to_tray();
+        cfg.gpu_rendering = prefs.get_gpu_rendering();
         cfg.sidebar_controls = prefs.get_sidebar_controls();
         cfg.sidebar_art = prefs.get_sidebar_art();
         cfg.cover_tap = prefs.get_cover_tap();
@@ -999,8 +1028,19 @@ fn wire_windows(app: &Rc<App>) {
         use slint::winit_030::{winit::{event::{ElementState, MouseButton, WindowEvent}, keyboard::{Key, NamedKey}}, EventResult, WinitWindowAccessor};
         let weak = app.ui.as_weak();
         let mut cursor = None;
+        app.mini.window().on_winit_window_event(|_, event| {
+            if let WindowEvent::Focused(has) = event {
+                let has = *has;
+                with_app(|app| app.window_focus(true, has));
+            }
+            EventResult::Propagate
+        });
         app.ui.window().on_winit_window_event(move |window, event| {
             match event {
+                WindowEvent::Focused(has) => {
+                    let has = *has;
+                    with_app(|app| app.window_focus(false, has));
+                }
                 WindowEvent::CursorMoved { position, .. } => cursor = Some(*position),
                 WindowEvent::CursorLeft { .. } => cursor = None,
                 WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat => {
@@ -1074,6 +1114,7 @@ fn wire_windows(app: &Rc<App>) {
         slint::CloseRequestResponse::HideWindow
     });
     app.mini.window().on_close_requested(|| {
+        with_app(|app| app.close_show());
         with_app(|app| app.ui.global::<Player>().set_mini_open(false));
         slint::CloseRequestResponse::HideWindow
     });
@@ -1176,7 +1217,8 @@ fn handle_window_action(app: &App, mini: bool, action: &str) {
         return;
     }
     window.with_winit_window(|window| match action {
-        "drag" => { let _ = window.drag_window(); }
+        // "drag-release": from a plain touch area, which must be told the press is over.
+        "drag" | "drag-release" => { let _ = window.drag_window(); }
         "minimize" => window.set_minimized(true),
         "maximize" => window.set_maximized(!window.is_maximized()),
         resize => {
@@ -1189,11 +1231,11 @@ fn handle_window_action(app: &App, mini: bool, action: &str) {
             let _ = window.drag_resize_window(direction);
         }
     });
-    if action.starts_with("resize-") {
+    if action.starts_with("resize-") || action == "drag-release" {
         // The compositor now owns the pointer, so Slint never sees the button
         // release and the grip would keep the mouse grab: every later click
-        // would start another resize. End the press ourselves once this event
-        // has finished dispatching.
+        // would start another resize (or move). End the press ourselves once this
+        // event has finished dispatching.
         slint::Timer::single_shot(std::time::Duration::ZERO, move || {
             with_app(|app| {
                 use slint::platform::{PointerEventButton, WindowEvent};
@@ -1279,6 +1321,12 @@ fn run_script(app: &Rc<App>, script: String) {
                 }
                 "eq" => app.ui.global::<Prefs>().invoke_eq_preset(arg.parse().unwrap_or(1)),
                 "mini" => app.ui.global::<Player>().invoke_show_mini(),
+                // minisize:WxH resizes the mini player.
+                "minisize" => {
+                    if let Some((w, h)) = arg.split_once('x') {
+                        app.mini.window().set_size(slint::LogicalSize::new(w.parse().unwrap_or(380.0), h.parse().unwrap_or(600.0)));
+                    }
+                }
                 // Play on this computer: stop following another device, without moving its music.
                 "here" => {
                     app.party_hold.set(Some(std::time::Instant::now() + Duration::from_secs(30)));
@@ -1437,6 +1485,15 @@ fn run_script(app: &Rc<App>, script: String) {
                     }
                 }
                 "seek" => app.seek(arg.parse().unwrap_or(0.0)),
+                // Play these tracks by id, comma-separated ("play-ids:a,b").
+                "play-ids" => {
+                    let ids: Vec<String> = arg.split(',').map(str::to_string).collect();
+                    if let Some(c) = app.online() {
+                        if let Some(Ok(tracks)) = app.bg(async move { c.tracks_by_ids(&ids).await }).await {
+                            app.play_tracks(tracks, 0, false);
+                        }
+                    }
+                }
                 // chrome:macos|linux previews another platform's title bar.
                 "chrome" => {
                     for chrome in [app.ui.global::<WindowChrome>(), app.mini.global::<WindowChrome>()] {
@@ -1462,6 +1519,70 @@ fn run_script(app: &Rc<App>, script: String) {
                     );
                     let libs: Vec<String> = app.ui.global::<Prefs>().get_library_names().iter().map(|s| s.to_string()).collect();
                     println!("LIBRARIES {libs:?} selected={}", app.ui.global::<Prefs>().get_library_index());
+                }
+                // MĒDU FM: tune in to the station at this place on the FM page ("fm:0").
+                "fm" => {
+                    let id = app.fm_stations.borrow().get(arg.parse::<usize>().unwrap_or(0)).map(|s| s.id.clone());
+                    match id {
+                        Some(id) => app.tune_fm(id),
+                        None => println!("FM no station {arg}"),
+                    }
+                }
+                // The FM page's Tuner: "tuner:1" shows it ("tuner:0" the tiles), "dial:98.3" drags
+                // the needle there and holds it, "dial-drop:98.3" lets go there, "dial-step:-2"
+                // tunes two tenths down, "dial-seek:up" jumps to the next station.
+                "tuner" => app.tuner_open(),
+                "dial" => app.tuner_move(arg.parse().unwrap_or(98.0)),
+                "dial-drop" => app.tuner_drop(arg.parse().unwrap_or(98.0)),
+                "dial-step" => app.tuner_step(arg.parse().unwrap_or(1)),
+                "dial-seek" => app.fm_scan(arg != "down"),
+                "tuner-state" => println!("{}", app.tuner_state()),
+                // sweep:<x1>,<y>,<x2>,<moves>,<ms between> presses at x1, drags to x2 and lets go.
+                "sweep" => {
+                    use slint::platform::{PointerEventButton, WindowEvent};
+                    let v: Vec<f32> = arg.split(',').filter_map(|x| x.parse().ok()).collect();
+                    if v.len() == 5 {
+                        let at = |x: f32| slint::LogicalPosition::new(x, v[1]);
+                        let (moves, every) = (v[3].max(1.0) as usize, Duration::from_millis(v[4] as u64));
+                        app.ui.window().dispatch_event(WindowEvent::PointerMoved { position: at(v[0]) });
+                        app.ui.window().dispatch_event(WindowEvent::PointerPressed { position: at(v[0]), button: PointerEventButton::Left });
+                        for i in 1..=moves {
+                            app.bg(async move { tokio::time::sleep(every).await }).await;
+                            let position = at(v[0] + (v[2] - v[0]) * i as f32 / moves as f32);
+                            app.ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+                        }
+                        app.ui.window().dispatch_event(WindowEvent::PointerReleased { position: at(v[2]), button: PointerEventButton::Left });
+                    }
+                }
+                // "arrow:left" / "arrow:right": the key, as the window gets it.
+                "arrow" => {
+                    use slint::platform::{Key, WindowEvent};
+                    let text: slint::SharedString = if arg == "left" { Key::LeftArrow } else { Key::RightArrow }.into();
+                    app.ui.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                    app.ui.window().dispatch_event(WindowEvent::KeyReleased { text });
+                }
+                // The player's own buttons, to see what a station does with them.
+                "press" => match arg {
+                    "next" => app.next(),
+                    "previous" => app.previous(),
+                    "seek" => app.seek(5.0),
+                    "shuffle" => app.toggle_shuffle(),
+                    "pause" => app.set_playing(false),
+                    "toggle" => app.toggle(),
+                    _ => {}
+                },
+                "fm-state" => {
+                    let q = app.q.borrow();
+                    let live = app.fm.borrow().as_ref().map(|l| l.name.clone());
+                    println!(
+                        "FM-STATE live={live:?} playing={} index={:?} of {} position={:.1} title={:?} label={:?}",
+                        q.playing,
+                        q.index,
+                        q.tracks.len(),
+                        q.position,
+                        q.current().map(|t| t.title.clone()),
+                        app.ui.global::<Player>().get_radio()
+                    );
                 }
                 "shot" => match app.ui.window().take_snapshot() {
                     Ok(buf) => {
@@ -1567,6 +1688,7 @@ fn run_script(app: &Rc<App>, script: String) {
                 }
                 "quit" => app.quit(),
                 c if c.starts_with("echo-") => echo::script(&app, c, arg),
+                c if c.starts_with("show") => show::script(&app, c, arg),
                 _ => {}
             }
         }

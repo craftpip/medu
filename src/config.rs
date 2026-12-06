@@ -204,10 +204,14 @@ pub struct Config {
     pub normalize: bool,
     pub eq: EqSettings,
     pub close_to_tray: bool,
+    /// Draw the interface with the GPU (OpenGL) instead of the CPU. Read at startup.
+    pub gpu_rendering: bool,
     pub sidebar_controls: bool,
     /// The sidebar's artwork: 0 = visible, 1 = adaptive (rolls away while the mini player is open), 2 = hidden
     pub sidebar_art: i32,
     pub cover_tap: bool,
+    /// The show's display style: an index into `Show.styles` (ui/show.slint); 0 = Artwork
+    pub show_style: i32,
     /// 0 = hidden, 1 = queue
     pub panel: i32,
     pub offline: bool,
@@ -247,6 +251,8 @@ pub struct Config {
     pub remote_control: bool,
     /// Settings → MĒDU Echo.
     pub echo: crate::echo::EchoPrefs,
+    /// Where long tracks (over twenty minutes) were left, to pick them up from there.
+    pub places: Vec<crate::places::Place>,
 }
 
 impl Default for Config {
@@ -261,10 +267,13 @@ library: None,
                         quality: Quality::Original,
             normalize: true,
             eq: EqSettings::default(),
-            close_to_tray: false,
+            close_to_tray: true,
+            // Linux's software path keeps the window's transparency; elsewhere it is untested.
+            gpu_rendering: !cfg!(target_os = "linux"),
             sidebar_controls: true,
             sidebar_art: 1,
             cover_tap: true,
+            show_style: 0,
             panel: 1,
             offline: false,
             shuffle: false,
@@ -288,6 +297,7 @@ library: None,
             device_name: String::new(),
             remote_control: true,
             echo: Default::default(),
+            places: Vec::new(),
         }
     }
 }

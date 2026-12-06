@@ -318,6 +318,23 @@ export struct Station {
     has-image: bool,
 }
 
+// A MĒDU FM station: always on air. title/artist/image are the song on air now.
+export struct FmCard {
+    id: string,
+    name: string,
+    frequency: string,
+    description: string,
+    title: string,
+    artist: string,
+    image-id: string,
+    image: image,
+    has-image: bool,
+    tint: color,
+    deep: color,
+    // This device is tuned to it.
+    live: bool,
+}
+
 export struct DashboardSection {
     id: string,
     title: string,
@@ -435,6 +452,10 @@ export global Lib {
     in property <[Station]> search-radio;
     callback play-station(Station);
     callback forget-station(string);
+    // MĒDU FM stations, and what the page says when there are none.
+    in property <[FmCard]> fm-stations;
+    in property <string> fm-note;
+    callback tune-fm(string);
     in property <[DownloadJob]> jobs;
     in property <[NamedId]> playlist-names;
     // True when `name` contains `query`, ignoring case.
@@ -489,6 +510,14 @@ export global Player {
     in property <string> queue-remaining;
     // "Radio" while a MĒDU Server radio keeps the queue going.
     in property <string> radio;
+    // Tuned to a MĒDU FM station: no skipping, seeking, shuffle or repeat.
+    in property <bool> live;
+    // The station's name while live ("98.3 Midnight FM").
+    in property <string> live-name;
+    // Its place on the dial (MHz); 0 when not known.
+    in property <float> live-mhz;
+    // The station is on its way: being fetched or buffered.
+    in property <bool> live-loading;
     callback clear-upcoming();
     callback show-main();
     in-out property <float> unmuted: 0.8;
@@ -585,6 +614,8 @@ export global Player {
     // Open or close the mini player window (the main window is untouched).
     callback switch-mini();
     callback switch-full();
+    // The third mode, after the main window and the mini player: the show (ui/show.slint), in a larger window.
+    callback switch-show();
 }
 
 export global Prefs {
@@ -600,6 +631,7 @@ export global Prefs {
     in-out property <float> preamp;
     in property <[float]> eq-gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     in-out property <bool> close-to-tray;
+    in-out property <bool> gpu-rendering;
     in-out property <bool> sidebar-controls: true;
     // The sidebar's artwork: 0 visible, 1 adaptive (rolls away while the mini player is open), 2 hidden.
     in-out property <int> sidebar-art: 1;
@@ -758,6 +790,7 @@ export global Icons {
     out property <image> sort: @image-url("icons/arrow-up-down.svg");
     out property <image> chevron-down: @image-url("icons/chevron-down.svg");
     out property <image> radio: @image-url("icons/radio.svg");
+    out property <image> radio-tower: @image-url("icons/radio-tower.svg");
     out property <image> trash: @image-url("icons/trash-2.svg");
     out property <image> check: @image-url("icons/check.svg");
     out property <image> offline: @image-url("icons/cloud-off.svg");
@@ -913,10 +946,21 @@ export component Bar inherits Rectangle {
     // Not the accent: the gray default made the played part and the hover too faint to read.
     in property <color> hot-color: Theme.text;
     in property <color> knob-color: Theme.text;
-    out property <bool> dragging: ta.pressed;
+    // Live (an FM station): there is no place to show or move to. While it plays the whole
+    // bar glows, breathing slowly between its own colour and the live one (still when
+    // paused); nothing travels along it, which would read as progress. While the station is
+    // on its way, a light runs along the bar instead.
+    in property <bool> live;
+    in property <bool> live-moving: true;
+    in property <bool> live-loading;
+    in property <color> live-color: Theme.accent;
+    property <float> live-phase: root.live && root.live-loading ? mod(animation-tick(), 1400ms) / 1400ms : 0.5;
+    property <angle> live-turn: root.live && root.live-moving && !root.live-loading ? mod(animation-tick(), 3.2s) / 3.2s * 360deg : 90deg;
+    property <float> live-glow: 0.5 + 0.5 * sin(root.live-turn);
+    out property <bool> dragging: ta.pressed && !root.live;
     property <float> drag-value;
     property <float> shown: dragging ? drag-value : value;
-    property <float> frac: maximum > 0 ? clamp(shown / maximum, 0, 1) : 0;
+    property <float> frac: root.live ? 0 : maximum > 0 ? clamp(shown / maximum, 0, 1) : 0;
     callback released(float);
     callback moved(float);
     height: 16px;
@@ -931,10 +975,18 @@ export component Bar inherits Rectangle {
             width: parent.width * root.frac;
             background: ta.has-hover || root.dragging || root.accent-always ? root.hot-color : root.fill-color;
         }
+        if root.live && !root.live-loading: Rectangle {
+            background: root.fill-color.with-alpha(0.45).mix(root.live-color, 0.35 + 0.65 * root.live-glow);
+        }
+        if root.live && root.live-loading: Rectangle {
+            width: parent.width * 0.3;
+            x: (parent.width + self.width) * root.live-phase - self.width;
+            background: @linear-gradient(90deg, root.fill-color.with-alpha(0) 0%, root.fill-color.with-alpha(0.6) 50%, root.fill-color.with-alpha(0) 100%);
+        }
     }
 
     Rectangle {
-        opacity: root.knob && (ta.has-hover || root.dragging) ? 1 : 0;
+        opacity: root.knob && !root.live && (ta.has-hover || root.dragging) ? 1 : 0;
         animate opacity {
             duration: 150ms;
             easing: ease-out;
@@ -948,7 +1000,8 @@ export component Bar inherits Rectangle {
     }
 
     ta := TouchArea {
-        mouse-cursor: pointer;
+        enabled: !root.live;
+        mouse-cursor: root.live ? default : pointer;
         pointer-event(e) => {
             if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
                 root.drag-value = clamp(self.mouse-x / self.width, 0, 1) * root.maximum;

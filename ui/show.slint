@@ -1,0 +1,330 @@
+// The show: a mode of the mini player, in a larger window. What is playing, drawn large.
+import { Player, Icons } from "common.slint";
+
+export global Show {
+    // The mini player is in this mode (and its window at the show's size).
+    in-out property <bool> active;
+    // The display styles, in the menu's order; `style` is an index into them (Config.show_style).
+    // A new style is a name here and a component under "The styles" in ShowView.
+    out property <[string]> styles: ["Artwork"];
+    in-out property <int> style;
+    in-out property <bool> menu-open;
+    // The cover at full size; until it arrives the styles draw Player.art.
+    in property <image> art;
+    in property <bool> has-art;
+    // The pointer moved a moment ago: the controls and the pointer are showing.
+    in-out property <bool> awake: true;
+    // Back to the ordinary mini player.
+    callback close();
+    callback style-picked(int);
+    // Another track's name is showing (asks for its cover at full size).
+    callback track-changed();
+}
+
+// Style 0: the cover fills the whole view, with the song's name in the bottom left corner.
+component ArtworkStyle inherits Rectangle {
+    in property <color> accent;
+    in property <color> deep: #000000;
+    // Type is sized from the view's shorter side.
+    property <length> u: min(self.height, self.width);
+    property <length> pad: self.u * 0.055;
+    // Long names take smaller type, and wrap onto a second line (the longest, a third).
+    property <int> letters: Player.title.character-count;
+    property <length> title-size: self.u * (self.letters <= 22 ? 0.062 : self.letters <= 44 ? 0.05 : self.letters <= 100 ? 0.04 : 0.032);
+    clip: true;
+
+    if !Player.has-art: Image {
+        source: @image-url("icons/logo-mark.svg");
+        colorize: #ffffff40;
+        width: root.u * 0.3;
+        height: self.width;
+    }
+    if Player.has-art: Image {
+        source: Show.has-art ? Show.art : Player.art;
+        width: 100%;
+        height: 100%;
+        image-fit: cover;
+    }
+
+    // The cover darkens towards the bottom, so the name reads over any picture.
+    Rectangle {
+        background: @linear-gradient(180deg, root.deep.with-alpha(0) 0%, root.deep.with-alpha(0) 40%, root.deep.with-alpha(0.25) 58%, root.deep.with-alpha(0.6) 78%, root.deep.with-alpha(0.92) 100%);
+    }
+
+    // Playing or paused, at a glance; a click changes it.
+    if Player.has-track: Rectangle {
+        property <length> size: max(44px, root.u * 0.085);
+        x: parent.width - self.width - root.pad;
+        y: parent.height - self.height - root.pad;
+        width: self.size;
+        height: self.size;
+        border-radius: self.size / 2;
+        background: play-ta.pressed ? #ffffff : play-ta.has-hover ? #fffffff0 : #ffffffd8;
+        play-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                Player.toggle();
+            }
+        }
+
+        Image {
+            source: Player.playing ? Icons.pause : Icons.play;
+            colorize: #111111;
+            width: parent.size * 0.42;
+            height: self.width;
+        }
+    }
+
+    VerticalLayout {
+        alignment: end;
+        padding: root.pad;
+        // The button has the corner on the right.
+        padding-right: root.pad * 2 + max(44px, root.u * 0.085);
+        spacing: root.u * 0.008;
+        Text {
+            text: Player.has-track ? Player.title : "Not Playing";
+            color: #ffffff;
+            font-size: root.title-size;
+            font-weight: 700;
+            horizontal-alignment: left;
+            wrap: word-wrap;
+        }
+
+        Text {
+            text: Player.live ? Player.live-name : Player.artist;
+            color: #ffffffd8;
+            font-size: root.u * 0.03;
+            font-weight: 500;
+            horizontal-alignment: left;
+            overflow: elide;
+        }
+
+        if Player.album != "" && !Player.live: Text {
+            text: Player.album;
+            color: #ffffff90;
+            font-size: root.u * 0.023;
+            horizontal-alignment: left;
+            overflow: elide;
+        }
+
+        // How far the song is: a thin line, no numbers.
+        if Player.has-track && !Player.live && Player.duration > 0: Rectangle {
+            height: max(3px, root.u * 0.004) + root.u * 0.02;
+            Rectangle {
+                x: 0;
+                y: parent.height - self.height;
+                width: min(parent.width, root.u * 0.5);
+                height: max(3px, root.u * 0.004);
+                border-radius: self.height / 2;
+                background: #ffffff30;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * clamp(Player.position / Player.duration, 0, 1);
+                    border-radius: self.height / 2;
+                    background: #ffffffe0;
+                }
+            }
+        }
+    }
+}
+
+// A round or pill-shaped control over the show.
+component ShowControl inherits Rectangle {
+    in property <bool> enabled;
+    out property <bool> has-hover: ta.has-hover;
+    callback clicked();
+    height: 40px;
+    border-radius: 20px;
+    background: ta.pressed ? #000000b0 : ta.has-hover ? #00000090 : #00000058;
+    animate background { duration: 120ms; }
+    ta := TouchArea {
+        // Hidden controls take no clicks.
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    @children
+}
+
+// The mini player's third face, drawn over the ordinary one while it is in that mode.
+export component ShowView inherits Rectangle {
+    // The tones glide from one cover's colours to the next.
+    property <color> bg: Player.art-bg;
+    property <color> deep: Player.art-deep;
+    property <color> accent: Player.art-accent;
+    animate bg, deep, accent {
+        duration: 800ms;
+        easing: ease-in-out;
+    }
+    background: root.deep;
+    property <bool> controls: Show.awake || Show.menu-open;
+    // A press on the backdrop: the window is dragged about, as the mini player is.
+    callback drag();
+    property <string> track: Player.track-id;
+    changed track => {
+        Show.track-changed();
+    }
+    // The controls and the pointer go away a moment after the pointer stops. Runs only while they show.
+    idle := Timer {
+        interval: 2.5s;
+        running: Show.awake && !Show.menu-open && !style-button.has-hover && !to-mini.has-hover && !to-full.has-hover;
+        triggered => {
+            Show.awake = false;
+        }
+    }
+
+    Rectangle {
+        background: @linear-gradient(180deg, root.bg 0%, root.bg.mix(root.deep, 0.55) 55%, root.deep 100%);
+    }
+
+    Rectangle {
+        TouchArea {
+            mouse-cursor: root.controls ? MouseCursor.default : MouseCursor.none;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move) {
+                    Show.awake = true;
+                    idle.restart();
+                } else if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left && !Show.menu-open) {
+                    root.drag();
+                }
+            }
+            clicked => {
+                Show.menu-open = false;
+            }
+        }
+
+        // The styles: one component each, in the order of Show.styles.
+        if Show.style == 0: ArtworkStyle {
+            accent: root.accent;
+            deep: root.deep;
+        }
+
+        HorizontalLayout {
+            x: 0;
+            y: 24px;
+            width: parent.width - 24px;
+            height: 40px;
+            alignment: end;
+            spacing: 8px;
+            opacity: root.controls ? 1 : 0;
+            animate opacity { duration: 250ms; }
+            style-button := ShowControl {
+                enabled: root.controls;
+                clicked => {
+                    Show.menu-open = !Show.menu-open;
+                }
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 12px;
+                    spacing: 6px;
+                    Text {
+                        text: Show.styles[Show.style];
+                        color: #ffffff;
+                        font-size: 14px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: Icons.chevron-down;
+                            colorize: #ffffffc0;
+                            width: 16px;
+                            height: 16px;
+                        }
+                    }
+                }
+            }
+
+            // The other two modes, with the icons the rest of the app uses for them.
+            to-mini := ShowControl {
+                enabled: root.controls;
+                width: 40px;
+                clicked => {
+                    Show.close();
+                }
+                Image {
+                    source: Icons.mini;
+                    colorize: #ffffff;
+                    width: 18px;
+                    height: 18px;
+                }
+            }
+
+            to-full := ShowControl {
+                enabled: root.controls;
+                width: 40px;
+                clicked => {
+                    Player.switch-full();
+                }
+                Image {
+                    source: Icons.window;
+                    colorize: #ffffff;
+                    width: 18px;
+                    height: 18px;
+                }
+            }
+        }
+
+        if Show.menu-open: Rectangle {
+            x: parent.width - self.width - 24px - 96px;
+            y: 24px + 40px + 8px;
+            width: 200px;
+            height: menu.preferred-height;
+            border-radius: 12px;
+            background: root.deep.mix(#000000, 0.6);
+            border-width: 1px;
+            border-color: #ffffff1c;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: #00000080;
+            // Clicks between the rows do not fall through and close the menu.
+            TouchArea { }
+
+            menu := VerticalLayout {
+                padding: 6px;
+                Text {
+                    height: 26px;
+                    text: "  Style";
+                    color: #ffffff80;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+
+                for name[i] in Show.styles: Rectangle {
+                    height: 34px;
+                    border-radius: 7px;
+                    background: row.pressed ? #ffffff26 : row.has-hover ? #ffffff14 : transparent;
+                    row := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            Show.style = i;
+                            Show.style-picked(i);
+                            Show.menu-open = false;
+                        }
+                    }
+
+                    Text {
+                        x: 10px;
+                        text: name;
+                        color: #ffffff;
+                        font-size: 14px;
+                        vertical-alignment: center;
+                    }
+
+                    if Show.style == i: Image {
+                        x: parent.width - self.width - 10px;
+                        source: Icons.check;
+                        colorize: root.accent;
+                        width: 16px;
+                        height: 16px;
+                    }
+                }
+            }
+        }
+    }
+}

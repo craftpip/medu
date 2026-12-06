@@ -1,0 +1,182 @@
+# Builds MĒDU for Linux, Windows and macOS and publishes a GitHub release with all of them.
+# Runs when a version tag (v1.2.3) is pushed; RELEASING.md has the steps. Can also be re-run by
+# hand for an existing tag, which replaces that release's files.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and publish (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Tag matches Cargo.toml and has release notes
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "$TAG" = "v$version" ] || { echo "::error::Tag $TAG does not match Cargo.toml version $version"; exit 1; }
+          [ -s "docs/releases/$TAG.md" ] || { echo "::error::docs/releases/$TAG.md is missing"; exit 1; }
+
+  linux:
+    needs: check
+    # The binary runs on systems with this Ubuntu's glibc (2.39) or newer. 22.04's PipeWire headers
+    # are too old for the pipewire crate (Echo's system-audio capture).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpipewire-0.3-dev libspa-0.2-dev libclang-dev clang cmake pkg-config \
+            libasound2-dev libfontconfig1-dev libfreetype-dev libxkbcommon-dev libwayland-dev
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-deb cargo-generate-rpm --locked
+      - run: sh scripts/package-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
+
+  windows:
+    needs: check
+    # Cross-compiled with mingw, like scripts/build-windows.sh does locally.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix cmake
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+      - run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          rustup target add x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - run: sh scripts/build-windows.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.exe
+
+  macos:
+    needs: check
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: brew install librsvg
+      - uses: Swatinem/rust-cache@v2
+      - run: sh scripts/package-macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*.zip
+
+  flatpak:
+    needs: check
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Build the bundle
+        run: |
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          sh scripts/package-flatpak.sh
+      - name: Flathub's offline crate list (for the Flathub repository, see RELEASING.md)
+        run: |
+          curl -sSfL -o /tmp/flatpak-cargo-generator.py \
+            https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/9d86d336a39b9af38b86f114b6ce5820fe260f91/cargo/flatpak-cargo-generator.py
+          python3 -m venv /tmp/venv && /tmp/venv/bin/pip install -q aiohttp tomlkit
+          mkdir -p flathub && /tmp/venv/bin/python /tmp/flatpak-cargo-generator.py Cargo.lock -o flathub/cargo-sources.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak
+          path: dist/*.flatpak
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flathub-cargo-sources
+          path: flathub/cargo-sources.json
+
+  snap:
+    needs: check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - id: build
+        uses: snapcore/action-build@v1
+      - name: Name the file after the version
+        run: |
+          mkdir -p dist
+          cp "${{ steps.build.outputs.snap }}" "dist/medu-${TAG#v}-amd64.snap"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snap
+          path: dist/*.snap
+      - name: Publish to the Snap Store
+        # Runs once the SNAPCRAFT_STORE_CREDENTIALS secret exists (RELEASING.md).
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        if: env.SNAPCRAFT_STORE_CREDENTIALS != ''
+        run: |
+          sudo snap install snapcraft --classic
+          snapcraft upload --release=stable "${{ steps.build.outputs.snap }}"
+
+  publish:
+    needs: [linux, windows, macos, flatpak, snap]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          pattern: "{linux,windows,macos,flatpak,snap}"
+          merge-multiple: true
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l out
+          (cd out && sha256sum * > SHA256SUMS)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file "docs/releases/$TAG.md"
+            gh release upload "$TAG" out/* --clobber
+          else
+            gh release create "$TAG" out/* --title "MĒDU ${TAG#v}" --notes-file "docs/releases/$TAG.md"
+          fi

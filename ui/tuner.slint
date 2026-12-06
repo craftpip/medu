@@ -1,0 +1,172 @@
+// The FM tuner: an old radio's frequency scale with a needle to move. The mini player shows
+// it in its seek bar's place, fed from the Tuner global, which the app keeps in step
+// (src/tuner.rs).
+
+// A station's place on the dial.
+export struct TunerMark {
+    mhz: float,
+    // This device is tuned to it.
+    live: bool,
+}
+
+export global Tuner {
+    // The mini player shows the frequency meter where its seek bar is.
+    in property <bool> on;
+    // Where the needle is (MHz).
+    in property <float> needle: 87.5;
+    in property <[TunerMark]> marks;
+    // The needle's frequency as the display shows it: "98.3".
+    in property <string> frequency: "87.5";
+    // The station under the needle ("" between stations) and the song on air there.
+    in property <string> station;
+    in property <string> title;
+    in property <string> artist;
+    // One line on what the tuner is doing, or why it can't tune.
+    in property <string> status;
+    // How well the nearest station comes in: 0 (static) to 1.
+    in property <float> signal;
+    // The station under the needle is playing.
+    in property <bool> tuned;
+    // The dial can be moved (there are stations, and this device plays them).
+    in property <bool> ready;
+    // Show the meter: the listener reached for the dial.
+    callback open();
+    // The needle is being dragged to this frequency; then let go there.
+    callback moved(float);
+    callback released(float);
+    // Fine tuning, in tenths of a MHz.
+    callback step(int);
+}
+
+// The mini player's frequency meter: the FM band in the seek bar's place, with a mark for
+// each station and a needle. Drag or scroll along it to tune; let go near a station and the
+// needle is pulled onto it. The needle glides when it is moved for the listener (Next and
+// Previous scan to the neighbouring station), and the readout counts along with it.
+export component MiniDial inherits Rectangle {
+    in property <float> needle: 87.5;
+    in property <[TunerMark]> marks;
+    in property <bool> enabled: true;
+    in property <color> ink: #ffffff;
+    in property <color> accent: #f5bd41;
+    in property <color> needle-color: #ff5a47;
+    // The frequency under the needle as drawn (it counts along while the needle glides).
+    out property <string> reading: Math.floor(root.tenths / 10) + "." + mod(root.tenths, 10);
+    out property <bool> dragging: ta.pressed;
+    callback moved(float);
+    callback released(float);
+    callback step(int);
+    property <float> low: 87.5;
+    property <float> span: 20.5;
+    // The scale's line sits exactly where the seek bar's does, so one turns into the other
+    // in place; the readout is where the bar's times are.
+    in property <length> line-y: 7px;
+    // The station is being looked for: the needle hunts about its place until it comes in.
+    in property <bool> hunting;
+    property <float> sway: root.hunting && !root.dragging ? 1 : 0;
+    animate sway {
+        duration: 500ms;
+        easing: ease-in-out;
+    }
+    property <float> drawn: clamp(root.shown + root.sway * (0.45 * sin(mod(animation-tick(), 1.3s) / 1.3s * 360deg) + 0.2 * sin(mod(animation-tick(), 0.47s) / 0.47s * 360deg)), root.low, root.low + root.span);
+    property <length> scale: max(1px, self.width - 4px);
+    property <length> wheel;
+    // What is drawn: the needle itself while it is dragged, a glide to it otherwise.
+    property <float> shown: root.needle;
+    animate shown {
+        duration: root.dragging ? 0ms : 800ms;
+        easing: ease-in-out;
+    }
+    property <int> tenths: Math.round(drawn * 10);
+    pure function at(mhz: float) -> length {
+        return 2px + (mhz - low) / span * scale;
+    }
+    pure function mhz-at(x: length) -> float {
+        return clamp(low + (x - 2px) / scale * span, low, low + span);
+    }
+    height: 32px;
+    opacity: root.enabled ? 1 : 0.5;
+
+    // The scale: a line (where the seek bar's is), a tick every half MHz hanging from it,
+    // longer at each whole one and longest at the numbered ones, and the numbers beneath.
+    rule := Rectangle {
+        x: 2px;
+        y: root.line-y - 0.5px;
+        width: root.scale;
+        height: 1px;
+        background: root.ink.with-alpha(0.55);
+    }
+
+    for i in 42: Rectangle {
+        property <bool> whole: mod(i, 2) == 1;
+        property <bool> numbered: whole && mod((i - 1) / 2, 4) == 0;
+        x: root.at(87.5 + i * 0.5) - 0.5px;
+        y: root.line-y;
+        width: 1px;
+        height: numbered ? 9px : whole ? 6px : 3px;
+        background: root.ink.with-alpha(numbered ? 0.75 : whole ? 0.45 : 0.25);
+    }
+
+    // 88, 92, … 108
+    for i in 6: Text {
+        x: clamp(root.at(88 + i * 4) - self.width / 2, 0px, root.width - self.width);
+        y: root.line-y + 11px;
+        text: 88 + i * 4;
+        color: root.ink.with-alpha(0.6);
+        font-size: 9px;
+        font-weight: 600;
+    }
+
+    // Stations: a fine mark standing on the line at each one (there may be dozens), the
+    // live one taller and in the accent colour.
+    for m in root.marks: Rectangle {
+        x: root.at(m.mhz) - 1px;
+        y: root.line-y - self.height;
+        width: 2px;
+        height: m.live ? 7px : 5px;
+        background: m.live ? root.accent : root.ink.with-alpha(0.9);
+    }
+
+    // The needle: a thin red line right down the scale, with a soft glow.
+    Rectangle {
+        x: root.at(root.drawn) - 3px;
+        y: 0;
+        width: 6px;
+        height: parent.height - 2px;
+        border-radius: 3px;
+        background: root.needle-color.with-alpha(0.22);
+    }
+
+    Rectangle {
+        x: root.at(root.drawn) - 0.75px;
+        y: 0;
+        width: 1.5px;
+        height: parent.height - 2px;
+        background: root.needle-color;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                root.moved(root.mhz-at(self.mouse-x));
+            } else if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                root.released(root.mhz-at(self.mouse-x));
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.moved(root.mhz-at(self.mouse-x));
+            }
+        }
+        scroll-event(e) => {
+            // One wheel notch (60px) is a tenth of a MHz; touchpads add up to one.
+            root.wheel += e.delta-y != 0 ? e.delta-y : e.delta-x;
+            if (abs(root.wheel) >= 30px) {
+                root.step(root.wheel > 0 ? 1 : -1);
+                root.wheel = 0;
+            }
+            accept
+        }
+    }
+}

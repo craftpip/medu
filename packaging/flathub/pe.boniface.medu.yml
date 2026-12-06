@@ -1,0 +1,43 @@
+# Flathub's manifest for MĒDU. It lives in github.com/flathub/pe.boniface.medu with cargo-sources.json;
+# this copy is kept in step with it (RELEASING.md). Same as packaging/flatpak/pe.boniface.medu.yml,
+# but built offline from a release tag.
+app-id: pe.boniface.medu
+runtime: org.freedesktop.Platform
+runtime-version: "26.08"
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.llvm22
+command: medu
+finish-args:
+  - --share=ipc
+  - --share=network                        # Jellyfin, MĒDU Server, Echo and Party
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri                           # GPU-drawn interface
+  - --socket=pulseaudio                    # playback (PipeWire's Pulse socket)
+  - --filesystem=xdg-run/pipewire-0        # MĒDU Echo: capturing system audio
+  - --talk-name=org.kde.StatusNotifierWatcher  # tray icon
+  - --own-name=org.mpris.MediaPlayer2.medu # media keys and desktop media controls
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm22/bin
+  prepend-ld-library-path: /usr/lib/sdk/llvm22/lib
+  env:
+    CARGO_HOME: /run/build/medu/cargo
+    CARGO_NET_OFFLINE: "true"
+modules:
+  - name: medu
+    buildsystem: simple
+    build-commands:
+      - cargo --offline fetch --manifest-path Cargo.toml --verbose
+      - cargo --offline build --release --locked
+      - install -Dm755 target/release/medu /app/bin/medu
+      - install -Dm644 packaging/linux/pe.boniface.medu.desktop /app/share/applications/pe.boniface.medu.desktop
+      - install -Dm644 packaging/linux/pe.boniface.medu.metainfo.xml /app/share/metainfo/pe.boniface.medu.metainfo.xml
+      - install -Dm644 ui/icons/app-icon.svg /app/share/icons/hicolor/scalable/apps/pe.boniface.medu.svg
+    sources:
+      - type: git
+        url: https://github.com/craftpip/medu.git
+        tag: v0.1.2
+        commit: 79ce57251df1377fc348929f8eb50af2a5912f2b
+      - cargo-sources.json

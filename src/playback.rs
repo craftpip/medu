@@ -31,6 +31,11 @@ pub struct Queue {
     last_save: Instant,
     pub sleep_until: Option<Instant>,
     errors_in_a_row: u32,
+    /// Tuned to a MĒDU FM station: songs follow the station, never repeat.
+    pub live: bool,
+    /// The track `position` belongs to. A new queue can sit under the old position for a
+    /// moment, and a long track's place must not be kept for the wrong track.
+    place_id: String,
 }
 
 impl Default for Queue {
@@ -52,6 +57,8 @@ impl Default for Queue {
             last_save: Instant::now(),
             sleep_until: None,
             errors_in_a_row: 0,
+            live: false,
+            place_id: String::new(),
         }
     }
 }
@@ -133,6 +140,9 @@ impl Queue {
     /// Index that follows the current one, honouring the repeat mode.
     fn following(&self, manual: bool) -> Option<usize> {
         let i = self.index?;
+        if self.live {
+            return (i + 1 < self.tracks.len()).then_some(i + 1);
+        }
         if self.repeat == 2 && !manual {
             return Some(i);
         }
@@ -203,6 +213,9 @@ impl App {
         if let Some((id, pos)) = prev {
             self.report("/Stopped", &id, pos, false);
         }
+        self.keep_place();
+        // A long track started from its beginning picks up where it was left.
+        let start = if start == 0.0 { self.q.borrow().tracks.get(index).and_then(|t| self.place_of(t)).unwrap_or(0.0) } else { start };
         let req = {
             let mut q = self.q.borrow_mut();
             if index >= q.tracks.len() {
@@ -214,6 +227,7 @@ impl App {
             let token = q.new_token();
             q.token = token;
             let track = q.tracks[index].clone();
+            q.place_id = track.id.clone();
             self.request(&track, token)
         };
         let Some(req) = req else {
@@ -246,6 +260,7 @@ impl App {
             self.remote_play("play", &tracks, if force_shuffle { 0 } else { start });
             return;
         }
+        self.keep_place();
         self.stop_radio();
         let mut index = start.min(tracks.len() - 1);
         {
@@ -283,6 +298,9 @@ impl App {
             (q.loaded, q.playing, q.index, q.position)
         };
         let Some(index) = index else { return };
+        if !(loaded && playing) && self.fm_resume() {
+            return;
+        }
         if !loaded {
             self.play_index(index, position, false);
             return;
@@ -294,6 +312,13 @@ impl App {
         if self.remote_set_playing(playing) {
             return;
         }
+        if playing && !self.q.borrow().playing && self.fm_resume() {
+            return;
+        }
+        if !playing {
+            self.tuner_quiet();
+        }
+        let resumed_live = playing && self.fm_active();
         {
             let mut q = self.q.borrow_mut();
             if !q.loaded || q.playing == playing {
@@ -302,6 +327,10 @@ impl App {
             q.playing = playing;
         }
         self.engine.set_paused(!playing);
+        if resumed_live {
+            // Back to where the station has got to.
+            self.fm_keep_up();
+        }
         self.playing_changed();
         let (id, pos) = {
             let q = self.q.borrow();
@@ -319,6 +348,9 @@ impl App {
         if self.remote_skip(true) {
             return;
         }
+        if self.fm_active() || self.tuner_scanning() {
+            return self.fm_scan(true);
+        }
         let n = self.q.borrow().following(true);
         match n {
             Some(i) => {
@@ -332,6 +364,9 @@ impl App {
     pub fn previous(self: &Rc<Self>) {
         if self.remote_skip(false) {
             return;
+        }
+        if self.fm_active() || self.tuner_scanning() {
+            return self.fm_scan(false);
         }
         let (index, position, loaded, playing) = {
             let q = self.q.borrow();
@@ -347,6 +382,12 @@ impl App {
 
     pub fn seek(self: &Rc<Self>, secs: f64) {
         if self.remote_seek(secs) {
+            return;
+        }
+        if self.fm_refuses("seek") {
+            // The seek bar snaps back to where the station is.
+            let at = self.q.borrow().position;
+            self.each_player(|p| p.set_position(at as f32));
             return;
         }
         let (loaded, index) = {
@@ -380,6 +421,9 @@ impl App {
 
     pub fn toggle_shuffle(self: &Rc<Self>) {
         if self.remote_shuffle() {
+            return;
+        }
+        if self.fm_refuses("shuffle") {
             return;
         }
         {
@@ -416,6 +460,9 @@ impl App {
         if self.remote_repeat() {
             return;
         }
+        if self.fm_refuses("repeat") {
+            return;
+        }
         let r = {
             let mut q = self.q.borrow_mut();
             // off -> repeat one -> repeat all -> off
@@ -438,6 +485,7 @@ impl App {
         if self.remote_play("play_next", &tracks, 0) {
             return;
         }
+        self.stop_fm();
         if tracks.is_empty() {
             return;
         }
@@ -463,6 +511,7 @@ impl App {
         if self.remote_play("play_last", &tracks, 0) {
             return;
         }
+        self.stop_fm();
         if tracks.is_empty() {
             return;
         }
@@ -482,6 +531,10 @@ impl App {
     }
 
     pub fn queue_action(self: &Rc<Self>, index: usize, action: &str) {
+        // An FM station's queue is the station's plan: it can't be reordered or jumped in.
+        if self.fm_refuses("skip") {
+            return;
+        }
         let len = self.q.borrow().tracks.len();
         if index >= len {
             return;
@@ -577,7 +630,17 @@ impl App {
                 Some(i) => {
                     let mut history = q.tracks[..i.min(q.tracks.len())].to_vec();
                     history.reverse();
-                    (q.current().cloned(), q.tracks.get(i + 1..).map(|t| t.to_vec()).unwrap_or_default(), history)
+                    let mut upcoming = q.tracks.get(i + 1..).map(|t| t.to_vec()).unwrap_or_default();
+                    if q.live {
+                        // A station's plan repeats (a single song on a loop is the same row
+                        // over and over): each song is shown once, and not the one playing.
+                        let playing = q.current().map(|t| t.id.clone());
+                        let mut seen = std::collections::HashSet::new();
+                        upcoming.retain(|t| Some(&t.id) != playing.as_ref() && seen.insert(t.id.clone()));
+                        seen.clear();
+                        history.retain(|t| Some(&t.id) != playing.as_ref() && seen.insert(t.id.clone()));
+                    }
+                    (q.current().cloned(), upcoming, history)
                 }
                 None => (None, q.tracks.clone(), Vec::new()),
             }
@@ -629,6 +692,7 @@ impl App {
     }
 
     pub fn persist_queue(&self) {
+        self.keep_place();
         let saved = self.saved_queue();
         {
             let mut cfg = self.cfg.borrow_mut();
@@ -641,9 +705,32 @@ impl App {
         self.save();
     }
 
+    /// Remember where the current track is, if it is a long one (over twenty minutes), so it
+    /// picks up from there next time. Not while tuned to an FM station, which has its own clock.
+    pub fn keep_place(&self) {
+        let q = self.q.borrow();
+        if q.live {
+            return;
+        }
+        if let Some(t) = q.current().filter(|t| t.id == q.place_id) {
+            crate::places::note(&mut self.cfg.borrow_mut().places, &t.id, q.position, t.duration);
+        }
+    }
+
+    /// Where a long track was left, if it has a place and this isn't an FM station.
+    fn place_of(&self, track: &Track) -> Option<f64> {
+        if self.q.borrow().live {
+            return None;
+        }
+        let at = crate::places::find(&self.cfg.borrow().places, &track.id, track.duration)?;
+        self.toast(format!("Picking up at {}", crate::app::fmt_duration(at)));
+        Some(at)
+    }
+
     // ------------------------------------------------------------ engine events
 
     pub fn on_engine(self: &Rc<Self>, ev: Event) {
+        self.tuner_engine(&ev);
         match ev {
             Event::Started { token } => {
                 let advanced = {
@@ -657,6 +744,7 @@ impl App {
                         q.index = Some(i.min(q.tracks.len().saturating_sub(1)));
                         q.position = 0.0;
                         q.next = None;
+                        q.place_id = q.current().map(|t| t.id.clone()).unwrap_or_default();
                         Some(finished)
                     } else {
                         return;
@@ -665,6 +753,15 @@ impl App {
                 if let Some(finished) = advanced {
                     if let Some((id, dur)) = finished {
                         self.report("/Stopped", &id, dur, false);
+                        // Played to its end: next time it starts over.
+                        crate::places::note(&mut self.cfg.borrow_mut().places, &id, dur, dur);
+                    }
+                    // The engine began the next track at its start: a long one picks up
+                    // where it was left.
+                    let place = self.q.borrow().current().and_then(|t| self.place_of(t));
+                    if let Some(at) = place {
+                        self.q.borrow_mut().position = at;
+                        self.engine.seek(at);
                     }
                     self.now_playing_changed();
                     self.send_next();
@@ -834,6 +931,7 @@ impl App {
         self.publish_metadata();
         self.update_remaining();
         self.radio_refill();
+        self.fm_keep_up();
         if self.target.borrow().is_some() {
             // Another device is in control: the player bar shows it, not this queue.
             self.show_remote();
@@ -855,6 +953,8 @@ impl App {
     }
 
     pub fn stop_radio(&self) {
+        // A new queue leaves an FM station too.
+        self.stop_fm();
         if self.radio.borrow_mut().take().is_some() {
             // Not to come back after a restart either.
             self.cfg.borrow_mut().radio = None;
@@ -867,9 +967,22 @@ impl App {
     }
 
     fn radio_changed(&self) {
-        // The queue header is narrow: the seed's title would push out the time left.
-        let label = if self.radio_active() { "Radio" } else { "" };
-        self.each_player(|p| p.set_radio(label.into()));
+        // The queue header is narrow: the seed's title would push out the time left ("Radio",
+        // or the FM station's name).
+        self.fm_changed();
+    }
+
+    /// While tuned to an FM station, skipping, seeking, shuffle and repeat do nothing.
+    fn fm_refuses(&self, what: &str) -> bool {
+        if !self.fm_active() {
+            return false;
+        }
+        self.toast(match what {
+            "seek" => "FM is live: it can't be rewound or skipped ahead",
+            "skip" => "FM is live: songs can't be skipped",
+            _ => "FM is live: it plays in the station's order",
+        });
+        true
     }
 
     /// Add tracks to the end of the queue (skipping ones already in it); how many were new.
@@ -1096,6 +1209,7 @@ impl App {
         if tracks.is_empty() {
             return;
         }
+        self.keep_place();
         self.stop_radio();
         let index = index.min(tracks.len() - 1);
         {
@@ -1237,6 +1351,10 @@ impl App {
     /// Called twice a second: sleep timer and download progress.
     pub fn tick(self: &Rc<Self>) {
         self.party_tick();
+        self.fm_keep_up();
+        self.fm_page_tick();
+        // Catches what has no hook of its own: the window hidden, another device taking over.
+        self.tuner_sync(false);
         let sleep = self.q.borrow().sleep_until;
         if let Some(until) = sleep {
             let now = Instant::now();
@@ -1274,12 +1392,36 @@ impl App {
     pub fn show_player_window(&self) {
         let _ = self.mini.show();
         self.mini.window().set_minimized(false);
+        self.mini_in_front.set(true);
         // The main window's sidebar artwork rolls away while the mini player shows it (Adaptive).
         self.ui.global::<Player>().set_mini_open(true);
     }
 
+    /// One of this app's windows gained or lost the keyboard. When neither has it the
+    /// listener is in another app, whose windows may now cover the mini player.
+    pub fn window_focus(&self, mini: bool, has: bool) {
+        let mut f = self.focus.get();
+        if mini { f.1 = has } else { f.0 = has }
+        self.focus.set(f);
+        if mini && has {
+            self.mini_in_front.set(true);
+        } else if !has {
+            // Focus passing between our two windows arrives as a loss, then a gain.
+            slint::Timer::single_shot(std::time::Duration::from_millis(150), || {
+                with_app(|app| {
+                    if app.focus.get() == (false, false) {
+                        app.mini_in_front.set(false);
+                    }
+                })
+            });
+        }
+    }
+
     pub fn hide_player_window(&self) {
+        // The show is a mode of this window; it does not outlive it.
+        self.close_show();
         let _ = self.mini.hide();
+        self.mini_in_front.set(false);
         self.ui.global::<Player>().set_mini_open(false);
     }
 
@@ -1336,6 +1478,7 @@ impl App {
             self.report("/Stopped", &id, pos, false);
         }
         self.engine.stop();
+        self.stop_fm();
         // Loads still under way (a radio starting, an album to play) belong to the old library.
         self.library_gen.set(self.library_gen.get() + 1);
         let current = self.saved_queue();

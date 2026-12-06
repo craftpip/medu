@@ -1,6 +1,6 @@
 import { ListView, LineEdit, Switch, ComboBox } from "std-widgets.slint";
 import { ElasticViewport, ElasticScrollView, KeptFlickable } from "common.slint";
-import { Theme, Fmt, Nav, Lib, Player, Prefs, Ctx, Icons, Card, TrackRow, Station, IconButton, Pill, Bar, Art, Ico, Heading, Toggle, FadeIn } from "common.slint";
+import { Theme, Fmt, Nav, Lib, Player, Prefs, Ctx, Icons, Card, TrackRow, Station, FmCard, IconButton, Pill, Bar, Art, Ico, Heading, Toggle, FadeIn } from "common.slint";
 
 export component CardView inherits Rectangle {
     in property <Card> card;
@@ -1338,6 +1338,164 @@ export component RadioPage inherits Rectangle {
                 height: 240px;
                 icon: Icons.radio;
                 text: Nav.loading ? "Loading…" : "No stations yet: play or favourite some songs";
+            }
+        }
+    }
+}
+
+// A MĒDU FM station as a square block: the song on air under the station's colour, the dial
+// number, its name and what's on now. Click to tune in.
+component FmBlock inherits Rectangle {
+    in property <FmCard> station;
+    height: self.width;
+    border-radius: 12px;
+    clip: true;
+    background: @linear-gradient(135deg, root.station.tint 0%, root.station.deep 100%);
+    border-width: root.station.live ? 2px : 0px;
+    border-color: Theme.accent;
+    function want() {
+        if (station.image-id != "" && !station.has-image) {
+            Lib.need-image(station.image-id);
+        }
+    }
+    init => {
+        want();
+    }
+    changed station => {
+        want();
+    }
+    if root.station.has-image: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.station.image;
+        image-fit: cover;
+    }
+    Rectangle {
+        background: root.station.has-image
+            ? @linear-gradient(180deg, root.station.tint.with-alpha(0.45) 0%, root.station.deep.with-alpha(0.6) 45%, root.station.deep.with-alpha(0.96) 100%)
+            : transparent;
+    }
+    Rectangle {
+        background: ta.pressed ? #00000030 : ta.has-hover ? #ffffff14 : transparent;
+    }
+    HorizontalLayout {
+        x: 12px;
+        y: 10px;
+        width: parent.width - 24px;
+        height: 26px;
+        spacing: 8px;
+        if root.station.frequency != "": Text {
+            text: root.station.frequency;
+            color: white;
+            font-size: 20px;
+            font-weight: 800;
+            vertical-alignment: center;
+        }
+        if root.station.frequency == "": Ico {
+            source: Icons.radio-tower;
+            tint: #ffffffe0;
+            size: 16px;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if root.station.live: Rectangle {
+            width: live-text.preferred-width + 14px;
+            height: 20px;
+            y: 3px;
+            border-radius: 10px;
+            background: Theme.accent;
+            live-text := Text {
+                text: "LIVE";
+                color: Theme.on-accent;
+                font-size: 10px;
+                font-weight: 800;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+            }
+        }
+    }
+    VerticalLayout {
+        x: 12px;
+        y: 0;
+        width: parent.width - 24px;
+        height: parent.height - 12px;
+        spacing: 2px;
+        alignment: end;
+        Text {
+            text: root.station.name;
+            color: white;
+            font-size: 15px;
+            font-weight: 700;
+            overflow: elide;
+        }
+        Text {
+            text: root.station.title == "" ? root.station.description : "On air: " + root.station.title;
+            color: #ffffffd0;
+            font-size: 11px;
+            overflow: elide;
+        }
+        if root.station.artist != "": Text {
+            text: root.station.artist;
+            color: #ffffffa0;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            Lib.tune-fm(root.station.id);
+        }
+    }
+}
+
+// The FM page: MĒDU FM stations, always on air. Tuning in joins the song on air part way
+// through, as on a real radio.
+export component FmPage inherits Rectangle {
+    property <length> gap: 14px;
+    property <length> pad: 20px;
+    ElasticScrollView {
+        keep: 0;
+        VerticalLayout {
+            alignment: start;
+            padding-bottom: 24px;
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 6px;
+                padding-bottom: 14px;
+                spacing: 12px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Always on air, like FM radio. Tune in and you join the song playing now, along with everyone else listening.";
+                    color: Theme.text-dim;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                Pill {
+                    height: 30px;
+                    text: "Refresh";
+                    icon: Icons.repeat;
+                    clicked => {
+                        Nav.refresh();
+                    }
+                }
+            }
+            grid := Rectangle {
+                property <int> cols: max(2, floor((self.width - 2 * root.pad + root.gap) / (190px + root.gap)));
+                property <length> cell: (self.width - 2 * root.pad - (cols - 1) * root.gap) / cols;
+                height: Math.ceil(Lib.fm-stations.length / cols) * (cell + root.gap) - (Lib.fm-stations.length > 0 ? root.gap : 0);
+                for s[i] in Lib.fm-stations: FmBlock {
+                    x: root.pad + mod(i, grid.cols) * (grid.cell + root.gap);
+                    y: floor(i / grid.cols) * (grid.cell + root.gap);
+                    width: grid.cell;
+                    station: s;
+                }
+            }
+            if Lib.fm-stations.length == 0: Empty {
+                height: 240px;
+                icon: Icons.radio-tower;
+                text: Nav.loading ? "Loading…" : Lib.fm-note;
             }
         }
     }

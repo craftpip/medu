@@ -43,6 +43,8 @@ pub const L_QHISTORY: i32 = 10;
 pub const L_NOW: i32 = 11;
 /// Songs on the Radio page; each one starts a radio.
 pub const L_RADIO: i32 = 12;
+/// The FM page: MĒDU FM stations, always on air.
+pub const P_FM: i32 = 16;
 const LIST_COUNT: usize = 13;
 
 const IMAGE_SIZE: u32 = 256;
@@ -188,6 +190,18 @@ pub struct App {
     pub shown_queue: RefCell<(Option<String>, Vec<String>)>,
     /// The endless MĒDU Server radio feeding the queue, if one is playing.
     pub radio: RefCell<Option<crate::playback::Radio>>,
+    /// The MĒDU FM station this device is tuned to (`fm.rs`).
+    pub fm: RefCell<Option<crate::fm::Live>>,
+    /// The FM page's stations, and when it next reloads (ms, this device's clock).
+    pub fm_stations: RefCell<Vec<crate::medu::FmStation>>,
+    pub fm_page_due: Cell<i64>,
+    /// The mini player's frequency meter: its needle and what the dial has asked for (`tuner.rs`).
+    pub tuner: crate::tuner::Dial,
+    /// Which of this app's windows have the keyboard (main, mini), and whether the mini
+    /// player is believed to be in front: it was last shown or used since the listener
+    /// last went to another app. (A Wayland window can't ask where it is in the stack.)
+    pub focus: Cell<(bool, bool)>,
+    pub mini_in_front: Cell<bool>,
     /// Bumped on each library switch: a queue load that started before it is dropped.
     pub library_gen: Cell<u64>,
     /// Plain search results, kept so vibe matches can be put above them later.
@@ -431,8 +445,9 @@ mod playlists_order_tests {
 }
 
 /// The search page's track sections: the name matches and the vibe matches ("Sounds like …").
-/// A description (3+ words) or a search with no name matches puts the vibe first; otherwise the
-/// name matches lead. Vibe matches already listed by name are not repeated.
+/// A title that contains the search always puts the name matches first, however many words it
+/// has ("a new error"). Otherwise a description (3+ words) or a search with no name matches puts
+/// the vibe first. Vibe matches already listed by name are not repeated.
 fn search_sections(query: &str, plain: Vec<Track>, vibe: Vec<Track>) -> Vec<(String, Vec<Track>)> {
     let vibe: Vec<Track> = vibe.into_iter().filter(|v| !plain.iter().any(|p| p.id == v.id)).collect();
     if vibe.is_empty() {
@@ -442,8 +457,18 @@ fn search_sections(query: &str, plain: Vec<Track>, vibe: Vec<Track>) -> Vec<(Str
     if plain.is_empty() {
         return vec![sounds_like];
     }
+    let titled = plain.iter().any(|t| title_matches(&t.title, query));
     let tracks = ("Tracks".to_string(), plain);
-    if crate::medu::looks_like_vibe(query) { vec![sounds_like, tracks] } else { vec![tracks, sounds_like] }
+    if !titled && crate::medu::looks_like_vibe(query) { vec![sounds_like, tracks] } else { vec![tracks, sounds_like] }
+}
+
+/// Whether a track title contains the search, ignoring case, punctuation and spacing.
+fn title_matches(title: &str, query: &str) -> bool {
+    let words = |s: &str| -> String {
+        s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+    };
+    let q = words(query);
+    !q.is_empty() && format!(" {} ", words(title)).contains(&format!(" {q} "))
 }
 
 #[cfg(test)]
@@ -474,6 +499,17 @@ mod search_sections_tests {
         assert_eq!(s[1].0, "Tracks");
         let s = search_sections("rainy", vec![], vec![t("c")]);
         assert_eq!(shape(&s), vec![("Sounds like “rainy”".to_string(), vec!["c".to_string()])]);
+    }
+
+    #[test]
+    fn a_title_that_contains_the_search_leads_even_with_three_words() {
+        let title = |id: &str, title: &str| Track { id: id.into(), title: title.into(), ..Default::default() };
+        let s = search_sections("a new error", vec![title("a", "A New Error"), title("b", "Moderat - A New Error (Live)")], vec![t("c")]);
+        assert_eq!(s[0].0, "Tracks");
+        assert_eq!(s[1].0, "Sounds like “a new error”");
+        let s = search_sections("calm instrumental piano", vec![title("a", "Piano Sonata")], vec![t("c")]);
+        assert_eq!(s[0].0, "Sounds like “calm instrumental piano”", "a loose match keeps the vibe first");
+        assert!(!title_matches("Errors", "error") && title_matches("A_New_Error!", "a new error"));
     }
 
     #[test]
@@ -681,6 +717,12 @@ impl App {
             tick_timer: slint::Timer::default(),
             shown_queue: RefCell::new((None, Vec::new())),
             radio: RefCell::new(None),
+            fm: RefCell::new(None),
+            fm_stations: RefCell::new(Vec::new()),
+            fm_page_due: Cell::new(i64::MAX),
+            tuner: Default::default(),
+            focus: Cell::new((false, false)),
+            mini_in_front: Cell::new(false),
             library_gen: Cell::new(0),
             search_tracks: RefCell::new(Vec::new()),
             taste_radios: RefCell::new(Vec::new()),
@@ -1129,6 +1171,9 @@ impl App {
     fn apply_image(&self, id: &str, img: Option<Image>) {
         let want = img.is_some();
         self.station_image(id, want);
+        if self.fm_stations.borrow().iter().any(|s| s.on_air.first().is_some_and(|o| o.track.image_id == id)) {
+            self.refresh_fm_live();
+        }
         for model in self.cards.all() {
             for i in 0..model.row_count() {
                 if let Some(mut c) = model.row_data(i) {
@@ -1382,6 +1427,7 @@ impl App {
             Route::Page(7) => self.refresh_downloads(),
             Route::Page(12) => self.refresh_cache_info(),
             Route::Page(15) => self.load_radio(),
+            Route::Page(P_FM) => self.load_fm(),
             Route::Page(_) => {}
             Route::Search(q) => self.load_search(q),
             Route::Album(id) => self.load_detail(id, false),
@@ -1395,6 +1441,7 @@ impl App {
             }
         }
         nav.set_page(page);
+        self.tuner_sync(false);
     }
 
     // ------------------------------------------------------------ library pages

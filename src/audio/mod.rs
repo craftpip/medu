@@ -4,6 +4,7 @@
 //! are gapless.
 
 pub mod dsp;
+pub mod noise;
 pub mod stream;
 #[cfg(target_os = "linux")]
 pub(crate) mod realtime;
@@ -17,13 +18,16 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_MP3, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
+
+/// Seeks to at least this far in (seconds) go by the file's size where the format allows.
+const COARSE_FROM: f64 = 600.0;
 
 #[derive(Clone, Debug)]
 pub enum Source {
@@ -72,6 +76,8 @@ struct Out {
     broken: AtomicBool,
     /// Frames taken out of the ring buffer since start.
     consumed: AtomicU64,
+    /// The tuner's static, and how far the music is turned up under it.
+    tuner: noise::Levels,
 }
 
 pub struct Engine {
@@ -93,6 +99,7 @@ impl Engine {
             flush: AtomicBool::new(false),
             broken: AtomicBool::new(false),
             consumed: AtomicU64::new(0),
+            tuner: Default::default(),
         });
         let eq = Arc::new(Mutex::new(EqSettings::default()));
         let eq_gen = Arc::new(AtomicU64::new(1));
@@ -147,6 +154,25 @@ impl Engine {
         *self.eq.lock().unwrap() = s;
         self.eq_gen.fetch_add(1, Ordering::SeqCst);
     }
+    /// Where the tuner's needle is along the band, 0 to 1: the static changes with it.
+    pub fn set_needle(&self, place: f32) {
+        self.out.tuner.set_place(place);
+    }
+    /// FM static (the tuner between stations), 0 to 1; it plays with or without a track.
+    pub fn set_static(&self, level: f32) {
+        if self.out.tuner.set_hiss(level) <= 0.0 && level > 0.0 {
+            // The sound card may be asleep, or never opened.
+            let _ = self.tx.send(Cmd::Wake);
+        }
+    }
+    /// How far the music is turned up under the static: 1 is untouched.
+    pub fn set_music_level(&self, level: f32) {
+        self.out.tuner.set_music(level);
+    }
+    /// The static and music levels the sound card callback is applying right now.
+    pub fn tuner_levels(&self) -> (f32, f32) {
+        self.out.tuner.now()
+    }
 }
 
 // ---------------------------------------------------------------- output
@@ -162,6 +188,8 @@ struct Callback {
     last_l: f32,
     last_r: f32,
     underrun_fade: f32,
+    music: noise::Ramp,
+    hiss: noise::Static,
 }
 
 impl Callback {
@@ -180,9 +208,17 @@ impl Callback {
         let paused = self.out.paused.load(Ordering::Relaxed) || self.out.hold.load(Ordering::Relaxed);
         let target = if paused { 0.0 } else { 1.0 };
         let volume = f32::from_bits(self.out.volume.load(Ordering::Relaxed));
+        let (hiss, music) = (self.out.tuner.hiss(), self.out.tuner.music());
+        if !self.hiss.silent(hiss) {
+            // Once a buffer: the static follows the needle.
+            let (place, moved) = self.out.tuner.needle();
+            self.hiss.tune(place, moved);
+        }
         let mut taken = 0u64;
         for frame in data.chunks_mut(ch) {
             let (mut l, mut r) = (0.0f32, 0.0f32);
+            let turned = self.music.next(music);
+            let before = taken;
             // Keep draining while fading out so pausing does not click.
             let fading = paused && self.gain > 0.0005;
             if (!paused || fading) && self.cons.slots() >= 2 {
@@ -199,8 +235,8 @@ impl Callback {
                 } else if self.volume_gain > volume {
                     self.volume_gain = (self.volume_gain - self.volume_step).max(volume);
                 }
-                l *= self.gain * self.volume_gain;
-                r *= self.gain * self.volume_gain;
+                l *= self.gain * self.volume_gain * turned;
+                r *= self.gain * self.volume_gain * turned;
                 self.last_l = l;
                 self.last_r = r;
                 self.underrun_fade = 1.0;
@@ -218,6 +254,23 @@ impl Callback {
                 self.underrun_fade = 0.0;
                 self.gain = 0.0;
             }
+            // The tuner's static goes on top; one test when there is none.
+            if !self.hiss.silent(hiss) {
+                if taken == before {
+                    // No music moved the volume along this frame.
+                    if self.volume_gain < volume {
+                        self.volume_gain = (self.volume_gain + self.volume_step).min(volume);
+                    } else if self.volume_gain > volume {
+                        self.volume_gain = (self.volume_gain - self.volume_step).max(volume);
+                    }
+                }
+                let (nl, nr) = self.hiss.next(hiss);
+                // The static has one loudness of its own: it does not rise with the volume,
+                // so it never gets loud. Only a volume at (or all but at) nothing silences it.
+                let audible = (self.volume_gain * 25.0).min(1.0);
+                l = (l + nl * audible).clamp(-1.0, 1.0);
+                r = (r + nr * audible).clamp(-1.0, 1.0);
+            }
             if ch == 1 {
                 frame[0] = T::from_sample((l + r) * 0.5);
             } else {
@@ -231,6 +284,7 @@ impl Callback {
         if taken > 0 {
             self.out.consumed.fetch_add(taken, Ordering::AcqRel);
         }
+        self.out.tuner.report(self.hiss.level(), self.music.now());
     }
 }
 
@@ -240,6 +294,7 @@ impl Callback {
             cons, out, gain: 0.0, step: 1.0 / (0.12 * rate as f32),
             volume_gain: 1.0, volume_step: 1.0 / (0.02 * rate as f32),
             last_l: 0.0, last_r: 0.0, underrun_fade: 0.0,
+            music: noise::Ramp::new(1.0, rate), hiss: noise::Static::new(rate),
         }
     }
 }
@@ -372,8 +427,16 @@ fn open_stream(
 
 struct Deck {
     token: u64,
-    format: Box<dyn FormatReader>,
+    /// Always there, but for the moment a seek by size takes it apart to read from elsewhere.
+    format: Option<Box<dyn FormatReader>>,
     decoder: Box<dyn Decoder>,
+    /// An MP3: it has no index, so a place deep inside is found by the file's size.
+    mp3: bool,
+    /// The file's size, when it was known on opening (a download learns it a moment later).
+    bytes: Option<u64>,
+    /// The reader was started again part way into the file: its own clock no longer
+    /// counts from the song's start, so every later seek goes by size too.
+    rebased: bool,
     track_id: u32,
     in_rate: u32,
     conv: Option<Converter>,
@@ -407,6 +470,7 @@ fn open_source(src: &Source, interrupt: &Arc<AtomicBool>) -> Result<Opened> {
 fn open_deck(req: &TrackReq, opened: Opened, out_rate: u32) -> Result<Deck> {
     let (token, gain) = (req.token, req.gain);
     let (media, progress) = opened;
+    let bytes = media.byte_len();
     let mss = MediaSourceStream::new(media, Default::default());
     let probed = symphonia::default::get_probe().format(
         &Hint::new(),
@@ -423,10 +487,14 @@ fn open_deck(req: &TrackReq, opened: Opened, out_rate: u32) -> Result<Deck> {
     let decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
     let track_id = track.id;
     let in_rate = track.codec_params.sample_rate.unwrap_or(44_100);
+    let mp3 = track.codec_params.codec == CODEC_TYPE_MP3;
     Ok(Deck {
         token,
-        format,
+        format: Some(format),
         decoder,
+        mp3,
+        bytes,
+        rebased: false,
         track_id,
         in_rate,
         conv: Converter::new(in_rate, out_rate),
@@ -479,7 +547,8 @@ impl Deck {
 
     /// Decode one packet and append the processed stereo frames to `out`.
     fn step(&mut self, out: &mut Vec<f32>, eq: &mut Equalizer, interrupt: &AtomicBool) -> Step {
-        let packet = match self.format.next_packet() {
+        let Some(format) = self.format.as_mut() else { return Step::Failed("the file could not be read from there".into()) };
+        let packet = match format.next_packet() {
             Ok(p) => p,
             Err(SymError::IoError(e)) => {
                 if interrupt.load(Ordering::Relaxed) {
@@ -544,11 +613,44 @@ impl Deck {
         }
     }
 
+    /// Go to `secs` in an MP3 that says nothing of its own length (no index, no frame
+    /// count: a plain constant-bitrate file), by the share of the file's bytes that `secs`
+    /// is of the song's length. The reader starts afresh there and finds the next frame.
+    /// False when this file can't be done that way.
+    fn seek_by_size(&mut self, secs: f64) -> Result<bool, SymError> {
+        let total = self.bytes.or_else(|| self.progress.as_ref().and_then(|p| p.total()));
+        let (Some(total), true) = (total, self.mp3 && self.duration > 1.0) else { return Ok(false) };
+        let Some(format) = self.format.take() else { return Ok(false) };
+        let mut mss = format.into_inner();
+        let at = ((secs / self.duration).clamp(0.0, 1.0) * total as f64) as u64;
+        std::io::Seek::seek(&mut mss, std::io::SeekFrom::Start(at.min(total.saturating_sub(1))))?;
+        let format = symphonia::default::formats::MpaReader::try_new(mss, &FormatOptions::default())?;
+        if let Some(track) = format.tracks().first() {
+            self.track_id = track.id;
+        }
+        self.format = Some(Box::new(format));
+        self.rebased = true;
+        Ok(true)
+    }
+
     fn seek(&mut self, secs: f64, out_rate: u32) -> Result<(), SymError> {
-        self.format.seek(
-            SeekMode::Accurate,
-            SeekTo::Time { time: Time::from(secs.max(0.0)), track_id: Some(self.track_id) },
-        )?;
+        let track_id = self.track_id;
+        let to = move || SeekTo::Time { time: Time::from(secs.max(0.0)), track_id: Some(track_id) };
+        // Deep into a long file an exact seek reads everything before the place (an MP3 has
+        // no index), which over the network means downloading it. A coarse one goes there by
+        // the file's size, near enough for a point an hour in, and falls back when it can't.
+        let deep = secs >= COARSE_FROM || self.rebased;
+        let unreadable = || SymError::IoError(std::io::Error::new(std::io::ErrorKind::Other, "the file could not be read from there"));
+        let mut done = false;
+        if deep && !self.rebased {
+            done = self.format.as_mut().ok_or_else(unreadable)?.seek(SeekMode::Coarse, to()).is_ok();
+        }
+        if !done && deep {
+            done = self.seek_by_size(secs)?;
+        }
+        if !done {
+            self.format.as_mut().ok_or_else(unreadable)?.seek(SeekMode::Accurate, to())?;
+        }
         self.decoder.reset();
         self.conv = Converter::new(self.in_rate, out_rate);
         Ok(())
@@ -603,7 +705,8 @@ impl Worker {
                     match self.rx.recv_timeout(Duration::from_secs(3)) {
                         Ok(c) => Some(c),
                         Err(RecvTimeoutError::Timeout) => {
-                            if let Some(o) = output.as_mut() {
+                            // The tuner's static plays with no track: the sound card stays up for it.
+                            if let Some(o) = output.as_mut().filter(|_| self.out.tuner.hiss() <= 0.0) {
                                 o.set_suspended(true);
                             }
                             None
@@ -631,7 +734,19 @@ impl Worker {
                     o.set_suspended(false);
                 }
                 match c {
-                    Cmd::Wake => {}
+                    Cmd::Wake => {
+                        // Static was asked for before anything has played.
+                        if output.is_none() && self.out.tuner.hiss() > 0.0 {
+                            match build_output(&self.out) {
+                                Ok(o) => {
+                                    output = Some(o);
+                                    pushed = self.out.consumed.load(Ordering::Acquire);
+                                    eq_seen = 0;
+                                }
+                                Err(e) => eprintln!("audio: no output for the tuner's static: {e}"),
+                            }
+                        }
+                    }
                     Cmd::SetNext(req) => {
                         // Its download starts once the current track is fully fetched (see below),
                         // so the two never compete for a slow connection.
@@ -734,7 +849,7 @@ impl Worker {
 
             // ---- paused for a while: stop the stream; resume as soon as playback does
             let paused = self.out.paused.load(Ordering::Relaxed);
-            if !paused {
+            if !paused || self.out.tuner.hiss() > 0.0 {
                 paused_since = None;
                 o.set_suspended(false);
             } else if paused_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(3) {
@@ -929,6 +1044,7 @@ mod tests {
                 flush: AtomicBool::new(false),
                 broken: AtomicBool::new(false),
                 consumed: AtomicU64::new(0),
+                tuner: Default::default(),
             });
             let (mut producer, cons) = rtrb::RingBuffer::new(1024);
             for _ in 0..800 { producer.push(1.0).unwrap(); }
@@ -964,6 +1080,7 @@ mod tests {
             flush: AtomicBool::new(false),
             broken: AtomicBool::new(false),
             consumed: AtomicU64::new(0),
+            tuner: Default::default(),
         });
         let device = cpal::default_host().default_output_device().expect("an output device");
         let supported = device.default_output_config().unwrap();
@@ -991,11 +1108,12 @@ mod tests {
             flush: AtomicBool::new(false),
             broken: AtomicBool::new(false),
             consumed: AtomicU64::new(0),
+            tuner: Default::default(),
         });
         let (mut producer, cons) = rtrb::RingBuffer::new(16);
         producer.push(1.0).unwrap();
         producer.push(-1.0).unwrap();
-        let mut callback = Callback { cons, out: out.clone(), gain: 1.0, step: 0.25, volume_gain: 1.0, volume_step: 0.25, last_l: 0.0, last_r: 0.0, underrun_fade: 0.0 };
+        let mut callback = Callback { cons, out: out.clone(), gain: 1.0, step: 0.25, volume_gain: 1.0, volume_step: 0.25, last_l: 0.0, last_r: 0.0, underrun_fade: 0.0, music: noise::Ramp::new(1.0, 1000), hiss: noise::Static::new(1000) };
         let mut samples = [0.0f32; 12];
         callback.fill(&mut samples, 2);
         assert_eq!(samples, [1.0, -1.0, 1.0, -1.0, 0.75, -0.75, 0.5, -0.5, 0.25, -0.25, 0.0, 0.0]);

@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream data: what Flathub, the Snap Store, GNOME Software and KDE Discover show for MĒDU.
+     Add a <release> for every version (RELEASING.md). -->
+<component type="desktop-application">
+  <id>pe.boniface.medu</id>
+  <name>MĒDU</name>
+  <summary>Jellyfin music player</summary>
+  <developer id="pe.boniface">
+    <name>Boniface Pereira</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <description>
+    <p>
+      A fast, native music player for your Jellyfin server. It plays what's already on your server,
+      with no web view and no Electron.
+    </p>
+    <ul>
+      <li>Home with suggestions, new releases, recently added and new artists</li>
+      <li>Gapless playback, a 10-band equaliser and loudness normalisation</li>
+      <li>Instant mixes, similar tracks, a queue with history and a sleep timer</li>
+      <li>Offline downloads of tracks, albums and playlists</li>
+      <li>Keeps playing on slow or flaky connections</li>
+      <li>Media keys, desktop media controls and a tray icon</li>
+      <li>MĒDU Echo and MĒDU Party with the optional MĒDU Server</li>
+      <li>Light and dark themes with ten accent colours</li>
+    </ul>
+    <p>You need a Jellyfin server with your music on it, and an account on that server.</p>
+  </description>
+
+  <launchable type="desktop-id">pe.boniface.medu.desktop</launchable>
+  <provides>
+    <binary>medu</binary>
+  </provides>
+
+  <url type="homepage">https://craftpip.github.io/medu/</url>
+  <url type="bugtracker">https://github.com/craftpip/medu/issues</url>
+  <url type="vcs-browser">https://github.com/craftpip/medu</url>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>Home</caption>
+      <image>https://raw.githubusercontent.com/craftpip/medu/main/packaging/linux/screenshots/d-home.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Home in the light theme</caption>
+      <image>https://raw.githubusercontent.com/craftpip/medu/main/packaging/linux/screenshots/l-home.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>An album</caption>
+      <image>https://raw.githubusercontent.com/craftpip/medu/main/packaging/linux/screenshots/d-album.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The mini player</caption>
+      <image>https://raw.githubusercontent.com/craftpip/medu/main/packaging/linux/screenshots/l-mini.png</image>
+    </screenshot>
+  </screenshots>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#f3ede6</color>
+    <color type="primary" scheme_preference="dark">#1a1612</color>
+  </branding>
+
+  <content_rating type="oars-1.1"/>
+
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Player</category>
+  </categories>
+  <keywords>
+    <keyword>Jellyfin</keyword>
+    <keyword>Music</keyword>
+  </keywords>
+
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+
+  <releases>
+    <release version="0.1.2" date="2026-12-05">
+      <description>
+        <p>MĒDU uses far less memory on Linux: it now draws with the CPU, and GPU acceleration is a setting. Search results whose title matches come before "Sounds like". Keep Running in the Tray is on by default.</p>
+      </description>
+    </release>
+    <release version="0.1.1" date="2026-12-01">
+      <description>
+        <p>MĒDU is now available as a Flatpak and a Snap. The app ID on Linux is now pe.boniface.medu.</p>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-11-30">
+      <description>
+        <p>The first public release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

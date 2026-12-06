@@ -9,7 +9,7 @@ hidden). Differences from the plan below: the queue header shows just "Radio"
 ## Connection: no new setting
 
 MĒDU Server (`medu-server`) is a Jellyfin-compatible gateway. The user signs
-in with the gateway address (e.g. `http://10.69.1.164:8097`) in the existing
+in with the gateway address (e.g. `http://your-server:8097`) in the existing
 **Server** field; login, browsing, artwork and streaming pass through unchanged.
 
 - After sign-in and at startup, probe `GET /backend/v1/ready` (2 s timeout).
@@ -81,7 +81,7 @@ Instant Mix, **Similar Tracks** and **Play Station** (the gateway answers
 - 401 from `/backend` means the Jellyfin token expired — same path as Jellyfin 401.
 
 ## Test plan (with real data)
-1. Sign in at `http://10.69.1.164:8097`; Settings shows MĒDU Server.
+1. Sign in at `http://your-server:8097`; Settings shows MĒDU Server.
 2. Similar Tracks on a known song → acoustic/AudioMuse neighbours, not genre mix.
 3. Play Station → queue refills past the first 20 tracks; exhausts cleanly.
 4. Heart / Not for me → visible on the server dashboard's history; disliked track

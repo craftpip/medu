@@ -4,11 +4,15 @@ import { MenuOverlay } from "menu.slint";
 import { SidebarMarquee } from "sidebar-marquee.slint";
 import { Theme, Fmt, Nav, Lib, Player, Prefs, Auth, Toast, Ctx, Party, PartyDevice, Sort, SortOption, Icons, Card, TrackRow, DownloadJob, NamedId, IconButton, Pill, Bar, Art, Ico, VolumeWheel, Heading, Toggle, FadeIn, Select } from "common.slint";
 import { Echo, EchoTarget, EchoLive, EchoReceiverRow, EchoButton, EchoPanel, EchoSetup, EchoSettings, EchoSendBar } from "echo.slint";
-import { TrackRowView, HomePage, GridPage, TracksPage, RadioPage, FavoritesPage, HistoryPage, DownloadedPage, DownloadingPage, SearchPage, SimilarPage, DetailPage, ArtistPage, Empty } from "views.slint";
+import { Show, ShowView } from "show.slint";
+import { Tuner, TunerMark, MiniDial } from "tuner.slint";
+import { TrackRowView, HomePage, GridPage, TracksPage, RadioPage, FmPage, FavoritesPage, HistoryPage, DownloadedPage, DownloadingPage, SearchPage, SimilarPage, DetailPage, ArtistPage, Empty } from "views.slint";
 
 export { Theme, Nav, Lib, Player, Prefs, Auth, Toast, Ctx, Party, PartyDevice, Sort, SortOption, Card, TrackRow, DownloadJob, NamedId, ScrollInput }
 export { DashboardSection } from "common.slint";
 export { Echo, EchoTarget, EchoLive, EchoReceiverRow }
+export { Show }
+export { Tuner, TunerMark }
 
 export global WindowChrome {
     in property <bool> enabled;
@@ -363,6 +367,16 @@ component Sidebar inherits Rectangle {
                 }
             }
 
+            // MĒDU FM: stations always on air (MĒDU Server).
+            if Prefs.medu-server: NavItem {
+                text: "FM";
+                icon: Icons.radio-tower;
+                selected: Nav.page == 16;
+                clicked => {
+                    Nav.go(16);
+                }
+            }
+
             NavLabel {
                 text: "  Shortcuts";
             }
@@ -498,7 +512,7 @@ component Sidebar inherits Rectangle {
                         }
                     }
                     SidebarMarquee {
-                        text: Player.artist;
+                        text: Player.live ? Player.live-name : Player.artist;
                         restart-key: Player.track-id;
                         text-color: artist-link.has-hover && Player.artist-id != "" ? Theme.text : Theme.text-dim;
                     }
@@ -517,6 +531,9 @@ component Sidebar inherits Rectangle {
             seek := Bar {
                 height: 12px;
                 thickness: 4px;
+                live: Player.live;
+                live-moving: Player.playing;
+                live-loading: Player.live-loading;
                 value: Player.position;
                 maximum: Player.duration;
                 released(v) => {
@@ -527,14 +544,20 @@ component Sidebar inherits Rectangle {
             HorizontalLayout {
                 alignment: space-between;
                 Text {
-                    text: Player.buffering ? "Buffering…" : Fmt.time(Player.position);
+                    text: Player.buffering ? "Buffering…" : Player.live ? "" : Fmt.time(Player.position);
                     color: Theme.text-faint;
                     font-size: 10px;
                 }
 
                 Text {
-                    text: "-" + Fmt.time(Player.duration - Player.position);
-                    color: Theme.text-faint;
+                    property <float> mhz: Player.live-mhz;
+                    property <int> tenths: Math.round(mhz * 10);
+                    animate mhz {
+                        duration: 420ms;
+                        easing: ease-in-out;
+                    }
+                    text: !Player.live ? "-" + Fmt.time(Player.duration - Player.position) : Player.live-mhz > 0 ? Math.floor(tenths / 10) + "." + mod(tenths, 10) + " · LIVE" : "LIVE";
+                    color: Player.live ? Theme.accent-ink : Theme.text-faint;
                     font-size: 10px;
                 }
             }
@@ -948,6 +971,70 @@ component Chip inherits Rectangle {
     }
 }
 
+// What Next Up shows above the songs while an FM station is live.
+component LiveCard inherits Rectangle {
+    height: 64px;
+    Rectangle {
+        x: 14px;
+        y: 0px;
+        width: parent.width - 28px;
+        height: 56px;
+        border-radius: 10px;
+        background: Theme.accent.with-alpha(0.12);
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    width: 20px;
+                    height: 20px;
+                    source: Icons.radio-tower;
+                    colorize: Theme.accent-ink;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text {
+                    text: Player.live-name;
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: "FM · the station picks what plays";
+                    color: Theme.text-dim;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: live-word.preferred-width + 12px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: Theme.accent;
+                    live-word := Text {
+                        text: "LIVE";
+                        color: Theme.on-accent;
+                        font-size: 10px;
+                        font-weight: 700;
+                        letter-spacing: 0.5px;
+                    }
+                }
+            }
+        }
+    }
+}
+
 // One queue row drawn outside the list while it slides (see QueueList).
 component QueueEdgeRow inherits Rectangle {
     in property <TrackRow> item;
@@ -1011,7 +1098,7 @@ component QueueList inherits Rectangle {
             padding-right: 14px;
             Text {
                 horizontal-stretch: 1;
-                text: Player.show-history ? "History" : "Next Up";
+                text: Player.show-history ? "History" : Player.live ? "On Air" : "Next Up";
                 color: Theme.text;
                 font-size: 13px;
                 font-weight: 700;
@@ -1029,11 +1116,12 @@ component QueueList inherits Rectangle {
                 }
             }
         }
+        if Player.live && !Player.show-history: LiveCard { }
         if root.rows.length == 0: Rectangle {
             vertical-stretch: 1;
             Text {
                 width: parent.width - 40px;
-                text: Party.target-name != "" ? "Nothing queued on " + Party.target-name : Player.show-history ? "Nothing played yet in this queue" : Player.has-track ? "Nothing queued after this track" : "The queue is empty";
+                text: Player.live && !Player.show-history ? "This song is all the station has lined up for now" : Party.target-name != "" ? "Nothing queued on " + Party.target-name : Player.show-history ? "Nothing played yet in this queue" : Player.has-track ? "Nothing queued after this track" : "The queue is empty";
                 color: Theme.text-dim;
                 font-size: 13px;
                 horizontal-alignment: center;
@@ -1223,7 +1311,7 @@ component Inspector inherits Rectangle {
                     Text {
                         x: 0;
                         width: parent.width;
-                        text: Player.buffering ? "Buffering…" : Player.album != "" ? Player.artist + " · " + Player.album : Player.artist;
+                        text: Player.buffering ? "Buffering…" : Player.live ? Player.live-name : Player.album != "" ? Player.artist + " · " + Player.album : Player.artist;
                         color: at.has-hover ? Theme.text : Theme.text-dim;
                         font-size: 11px;
                         overflow: elide;
@@ -1250,14 +1338,15 @@ component Inspector inherits Rectangle {
             padding-right: 14px;
             spacing: 8px;
             Text {
-                text: Player.show-history ? "History" : "Next Up";
+                text: Player.show-history ? "History" : Player.live ? "On Air" : "Next Up";
                 color: Theme.text;
                 font-size: 13px;
                 font-weight: 700;
                 vertical-alignment: center;
             }
 
-            VerticalLayout {
+            // A station has no shuffle, repeat or queue to edit.
+            if !Player.live: VerticalLayout {
                 alignment: center;
                 Chip {
                     icon: Icons.shuffle;
@@ -1268,7 +1357,7 @@ component Inspector inherits Rectangle {
                 }
             }
 
-            VerticalLayout {
+            if !Player.live: VerticalLayout {
                 alignment: center;
                 Chip {
                     icon: Player.repeat == 2 ? Icons.repeat-one : Icons.repeat;
@@ -1282,7 +1371,7 @@ component Inspector inherits Rectangle {
             Text {
                 horizontal-stretch: 1;
                 // An endless radio has no meaningful time left, so it says "Radio" instead.
-                text: Player.show-history ? "" : Player.radio != "" ? Player.radio : Player.queue-remaining;
+                text: Player.show-history || Player.live ? "" : Player.radio != "" ? Player.radio : Player.queue-remaining;
                 overflow: elide;
                 color: Theme.text-dim;
                 font-size: 11px;
@@ -1300,7 +1389,7 @@ component Inspector inherits Rectangle {
                 }
             }
 
-            VerticalLayout {
+            if !Player.live: VerticalLayout {
                 alignment: center;
                 QueueMenuButton { }
             }
@@ -1449,16 +1538,16 @@ component SettingRow inherits HorizontalLayout {
 
 component SettingsPage inherits Rectangle {
     // Opens on MĒDU Echo when a test script asks (`echo-settings`).
-    property <int> tab: Echo.settings-on-echo ? 6 : 0;
+    property <int> tab: Echo.settings-on-echo ? 5 : 0;
     property <[string]> band-labels: ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
     property <[{name: string, icon: image}]> tabs: [
         { name: "Audio", icon: Icons.audio },
         { name: "Interface", icon: Icons.palette },
         { name: "Behavior", icon: Icons.behavior },
         { name: "Downloads", icon: Icons.downloading },
-        { name: "About", icon: Icons.info },
         { name: "Home", icon: Icons.home },
         { name: "MĒDU Echo", icon: @image-url("icons/speaker.svg") },
+        { name: "About", icon: Icons.info },
     ];
     HorizontalLayout {
         x: 0px;
@@ -1492,7 +1581,7 @@ component SettingsPage inherits Rectangle {
                 padding-top: 10px;
                 padding-bottom: 24px;
                 spacing: 20px;
-                if root.tab == 5: Group {
+                if root.tab == 4: Group {
                     title: "Home";
                     footer: "Choose which sections appear on the home screen. Use the arrows to change their order.";
                     for section[i] in Prefs.dashboard-sections: SettingRow {
@@ -1708,6 +1797,17 @@ component SettingsPage inherits Rectangle {
                             }
                         }
                     }
+
+                    SettingRow {
+                        title: "Use GPU Acceleration";
+                        note: "Smoother on very large windows, but uses video memory. Applies after restarting MĒDU.";
+                        Toggle {
+                            checked <=> Prefs.gpu-rendering;
+                            toggled => {
+                                Prefs.changed();
+                            }
+                        }
+                    }
                 }
                 if root.tab == 2: Group {
                     title: "Devices";
@@ -1778,8 +1878,8 @@ component SettingsPage inherits Rectangle {
                         }
                     }
                 }
-                if root.tab == 6: EchoSettings { }
-                if root.tab == 4: Group {
+                if root.tab == 5: EchoSettings { }
+                if root.tab == 6: Group {
                     title: "Account";
                     SettingRow {
                         title: Prefs.user;
@@ -1794,7 +1894,7 @@ component SettingsPage inherits Rectangle {
                         }
                     }
                 }
-                if root.tab == 4: Group {
+                if root.tab == 6: Group {
                     title: "MĒDU";
                     footer: "Playback (as on YouTube): Space or K play/pause · J / L back / forward 10 s · ← / → 5 s · ↑ / ↓ volume · M mute · 0–9 jump to 0–90 % · Home restart · End or Shift+N next · Shift+P previous · F full screen · I player window · / search.\nApp: Ctrl+F search · Ctrl+R refresh · Ctrl+Shift+S queue · Ctrl+Shift+O force offline · Ctrl+Shift+L stream sound (MĒDU Echo) · Ctrl+[ and Ctrl+] back/forward · Ctrl+P player window.";
                     SettingRow {
@@ -2128,6 +2228,8 @@ component ShowcaseButton inherits Rectangle {
 // The mini player: a showcase of what is playing. A large cover on a backdrop
 // tinted from its colours, then the title, progress and the basic controls.
 component MiniView inherits Rectangle {
+    // What the frequency meter reads, shown in the artist's line while it is up.
+    property <string> dial-reading;
     // The tones glide from one cover's colours to the next.
     property <color> bg: Player.art-bg;
     property <color> deep: Player.art-deep;
@@ -2183,9 +2285,17 @@ component MiniView inherits Rectangle {
                 hover-fill: #ffffff18;
             }
 
-            art-area := Rectangle {
+            // The cover, the names and the controls keep together as one group at any window
+            // shape: the cover takes what height there is, up to a square of its own width
+            // (and no more than 280px), and whatever is left over is split above and below.
+            Rectangle {
                 vertical-stretch: 1;
-                min-height: 120px;
+            }
+
+            art-area := Rectangle {
+                vertical-stretch: 1000;
+                min-height: 96px;
+                max-height: max(96px, min(root.width - 48px, 280px));
                 property <length> side: min(self.width, self.height);
                 Rectangle {
                     x: (parent.width - self.width) / 2;
@@ -2212,11 +2322,12 @@ component MiniView inherits Rectangle {
                         border-radius: 14px;
                         background: #ffffff10;
                     }
+
                 }
             }
 
             Rectangle {
-                height: 22px;
+                height: 30px;
             }
 
             VerticalLayout {
@@ -2240,7 +2351,7 @@ component MiniView inherits Rectangle {
                     }
                     line := Text {
                         width: parent.width;
-                        text: Player.buffering ? "Buffering…" : Player.album != "" ? Player.artist + "  ·  " + Player.album : Player.artist;
+                        text: Tuner.on ? root.dial-reading + " MHz" + (Tuner.station != "" ? "  ·  " + Tuner.station : "") : Player.buffering ? "Buffering…" : Player.live ? Player.live-name : Player.album != "" ? Player.artist + "  ·  " + Player.album : Player.artist;
                         color: artist.has-hover && Player.artist-id != "" ? #ffffff : #ffffffa8;
                         font-size: 13px;
                         horizontal-alignment: center;
@@ -2253,40 +2364,117 @@ component MiniView inherits Rectangle {
                 height: 16px;
             }
 
-            seek := Bar {
-                height: 14px;
-                thickness: 4px;
-                value: Player.position;
-                maximum: Player.duration;
-                track-color: #ffffff26;
-                fill-color: #ffffffe6;
-                hot-color: root.accent;
-                knob-color: #ffffff;
-                released(v) => {
-                    Player.seek(v);
+            // The seek bar and its times; the FM frequency meter takes their place when tuning.
+            Rectangle {
+                vertical-stretch: 0;
+                height: seek-rows.preferred-height;
+                seek-rows := VerticalLayout {
+                    seek := Bar {
+                        height: 14px;
+                        thickness: 4px;
+                        live: Player.live;
+                        live-moving: Player.playing;
+                        live-loading: Player.live-loading;
+                        live-color: root.accent;
+                        value: Player.position;
+                        maximum: Player.duration;
+                        track-color: #ffffff26;
+                        fill-color: #ffffffe6;
+                        hot-color: root.accent;
+                        knob-color: #ffffff;
+                        // Tuning, scanning or paused on a station: the frequency meter fades in over
+                        // this place, and out again.
+                        opacity: Tuner.on ? 0 : 1;
+                        animate opacity {
+                            duration: 600ms;
+                            easing: ease-in-out;
+                        }
+                        released(v) => {
+                            Player.seek(v);
+                        }
+                        // Reach for the bar while a station is live and it becomes the dial.
+                        if Player.live && !Tuner.on: TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                Tuner.open();
+                            }
+                            scroll-event(e) => {
+                                Tuner.open();
+                                accept
+                            }
+                        }
+                    }
+
+                    times := HorizontalLayout {
+                        padding-top: 2px;
+                        alignment: space-between;
+                        opacity: Tuner.on ? 0 : 1;
+                        animate opacity {
+                            duration: 600ms;
+                            easing: ease-in-out;
+                        }
+                        Text {
+                            text: Player.live ? "" : Fmt.time(Player.position);
+                            color: #ffffff90;
+                            font-size: 11px;
+                        }
+
+                        Text {
+                            property <float> mhz: Player.live-mhz;
+                            property <int> tenths: Math.round(mhz * 10);
+                            animate mhz {
+                                duration: 420ms;
+                                easing: ease-in-out;
+                            }
+                            text: !Player.live ? "-" + Fmt.time(Player.duration - Player.position) : Player.live-mhz > 0 ? Math.floor(tenths / 10) + "." + mod(tenths, 10) + " · LIVE" : "LIVE";
+                            color: #ffffff90;
+                            font-size: 11px;
+                        }
+                    }
+                }
+
+                MiniDial {
+                    opacity: Tuner.on ? 1 : 0;
+                    animate opacity {
+                        duration: 600ms;
+                        easing: ease-in-out;
+                    }
+                    visible: self.opacity > 0;
+                    y: 0;
+                    init => {
+                        root.dial-reading = self.reading;
+                    }
+                    changed reading => {
+                        root.dial-reading = self.reading;
+                    }
+                    height: parent.height;
+                    line-y: seek.y + seek.height / 2;
+                    hunting: Player.live-loading;
+                    needle: Tuner.needle;
+                    marks: Tuner.marks;
+                    enabled: Tuner.ready && Tuner.on;
+                    accent: root.accent;
+                    moved(mhz) => {
+                        Tuner.moved(mhz);
+                    }
+                    released(mhz) => {
+                        Tuner.released(mhz);
+                    }
+                    step(n) => {
+                        Tuner.step(n);
+                    }
                 }
             }
 
-            HorizontalLayout {
-                padding-top: 2px;
-                alignment: space-between;
-                Text {
-                    text: Fmt.time(Player.position);
-                    color: #ffffff90;
-                    font-size: 11px;
-                }
-
-                Text {
-                    text: "-" + Fmt.time(Player.duration - Player.position);
-                    color: #ffffff90;
-                    font-size: 11px;
-                }
+            Rectangle {
+                height: 12px;
             }
 
             HorizontalLayout {
-                padding-top: 6px;
                 alignment: space-between;
-                ShowcaseButton {
+                // A very narrow window keeps only what it has room for.
+                if root.width >= 300px: ShowcaseButton {
+                    opacity: Player.live ? 0.35 : 1;
                     icon: Icons.shuffle;
                     size: 17px;
                     active: Player.shuffle;
@@ -2339,7 +2527,9 @@ component MiniView inherits Rectangle {
                     }
                 }
 
-                ShowcaseButton {
+                // A very narrow window keeps only what it has room for.
+                if root.width >= 300px: ShowcaseButton {
+                    opacity: Player.live ? 0.35 : 1;
                     icon: Player.repeat == 2 ? Icons.repeat-one : Icons.repeat;
                     size: 17px;
                     active: Player.repeat != 0;
@@ -2392,7 +2582,34 @@ component MiniView inherits Rectangle {
                     }
                 }
             }
+
+            Rectangle {
+                vertical-stretch: 1;
+            }
         }
+        }
+    }
+
+    // To the show (ui/show.slint) and back: always in the window's top right corner.
+    Rectangle {
+        x: parent.width - self.width - 14px;
+        y: 12px;
+        width: 30px;
+        height: 30px;
+        border-radius: 15px;
+        background: show-ta.pressed ? #ffffff38 : show-ta.has-hover ? #ffffff26 : #ffffff14;
+        show-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                Player.switch-show();
+            }
+        }
+
+        Image {
+            source: Icons.expand;
+            colorize: #ffffffe6;
+            width: 15px;
+            height: 15px;
         }
     }
 }
@@ -2599,6 +2816,9 @@ export component AppWindow inherits Window {
                         if !Prefs.offline && Nav.page == 15: FadeIn {
                             RadioPage { }
                         }
+                        if !Prefs.offline && Nav.page == 16: FadeIn {
+                            FmPage { }
+                        }
                         if !Prefs.offline && Nav.page == 4: FadeIn {
                             GridPage {
                                 cards: Lib.playlists;
@@ -2697,7 +2917,7 @@ export component MiniWindow inherits Window {
     icon: @image-url("icons/app-icon.svg");
     always-on-top: true;
     preferred-width: 380px;
-    preferred-height: 660px;
+    preferred-height: 600px;
     min-width: 300px;
     min-height: 470px;
     background: WindowChrome.enabled ? transparent : Theme.panel;
@@ -2735,9 +2955,24 @@ export component MiniWindow inherits Window {
                 WindowChrome.quit();
                 return accept;
             }
+            // The show (ui/show.slint): Escape closes its menu, then goes back to the mini player.
+            if (Show.active && e.text == Key.Escape) {
+                if (Show.menu-open) {
+                    Show.menu-open = false;
+                } else {
+                    Show.close();
+                }
+                return accept;
+            }
             return reject;
         }
     MiniView {
+    }
+
+    if Show.active: ShowView {
+        drag => {
+            WindowChrome.action("drag-release");
+        }
     }
 
     MenuOverlay {

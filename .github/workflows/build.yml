@@ -1,0 +1,86 @@
+# Compiles MĒDU for Linux, Windows and macOS on every push that changes the code, so a platform
+# that stops building is caught before a release (release.yml).
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "ui/**", "build.rs", "Cargo.toml", "Cargo.lock", "packaging/**", ".github/workflows/build.yml"]
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: "Also build the Flatpak and the Snap (as a release would) and keep them as artifacts"
+        type: boolean
+        default: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpipewire-0.3-dev libspa-0.2-dev libclang-dev clang cmake pkg-config \
+            libasound2-dev libfontconfig1-dev libfreetype-dev libxkbcommon-dev libwayland-dev
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --all-targets
+
+  windows:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix cmake
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+      - run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          rustup target add x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --target x86_64-pc-windows-gnu
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          rustup target add x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check && cargo check --target x86_64-apple-darwin
+
+  # Only when run by hand with "packages": tries the Flatpak and Snap builds without a release.
+  flatpak:
+    if: inputs.packages
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          sh scripts/package-flatpak.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak
+          path: dist/*.flatpak
+
+  snap:
+    if: inputs.packages
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - id: build
+        uses: snapcore/action-build@v1
+      - run: mkdir -p dist && cp "${{ steps.build.outputs.snap }}" dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snap
+          path: dist/*.snap

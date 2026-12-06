@@ -1,12 +1,9 @@
 # MĒDU
 
-A native Jellyfin music player for Linux and Windows, written in Rust with a
+A native Jellyfin music player for Linux, Windows and macOS, written in Rust with a
 [Slint](https://slint.dev) interface. No web view, no Electron.
 
 ## Features
-
-The layout and behaviour follow [Discrete](https://discrete.app/), the Jellyfin player for
-Apple devices; `docs/DISCRETE-PARITY.md` lists every Discrete feature and its status here.
 
 - Sidebar with Home, Library and Shortcuts, now-playing artwork, Force Offline and account
 - Inspector with a compact player and the queue: History, Now Playing, Next Up
@@ -17,9 +14,17 @@ Apple devices; `docs/DISCRETE-PARITY.md` lists every Discrete feature and its st
 - Offline downloads of tracks, albums and playlists
 - Copes with slow or flaky connections: buffers instead of stuttering, resumes dropped
   downloads where they stopped, and keeps finished tracks in a local cache
-- Media keys and desktop media controls (MPRIS on Linux, SMTC on Windows)
+- Media keys and desktop media controls (MPRIS on Linux, SMTC on Windows, Now Playing on macOS)
 - Auto / light / dark colour scheme and ten accent colours
 - Reports playback to Jellyfin so play counts and history stay accurate
+
+## Download
+
+Get the latest version from [Releases](https://github.com/craftpip/medu/releases/latest):
+`.deb` (Ubuntu, Debian), `.rpm` (Fedora, openSUSE), `.tar.gz` (any other Linux), a portable
+Windows `.exe` and a macOS app. Also part of MĒDU:
+[MĒDU for Android](https://github.com/craftpip/medu-android) and
+[MĒDU Server](https://github.com/craftpip/medu-server) (optional).
 
 ## Build
 
@@ -27,7 +32,9 @@ Linux needs a Rust toolchain plus the ALSA, fontconfig and Wayland/X11 developme
 
     cargo run --release            # run
     scripts/install-linux.sh       # install for the current user
-    scripts/build-windows.sh       # cross-compile dist/MĒDU.exe
+    scripts/build-windows.sh       # cross-compile dist/medu-<version>-windows-x86_64.exe
+
+Releases are built by GitHub Actions from a version tag; see [RELEASING.md](RELEASING.md).
 
 ## Shortcuts
 
@@ -77,3 +84,8 @@ SDK and Swift toolchain.
 To build the macOS app bundle, run `scripts/build-macos.sh`. It creates
 `target/macos/MĒDU.app` with a signed executable and the Finder/Dock icon rendered
 from Medu's existing waveform. Copy that bundle into Applications to install it.
+
+## Licence
+
+MĒDU is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License, version 3 or (at your option) any later version. See `LICENSE`.

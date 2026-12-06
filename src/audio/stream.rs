@@ -6,6 +6,11 @@
 //! Dropped connections are resumed with a range request instead of failing
 //! the track, and `Progress` lets the engine see how far ahead the download
 //! is so it can buffer instead of stuttering on a slow network.
+//!
+//! A read far ahead of the download (starting deep inside a long file: an FM station
+//! joined part way through an hours-long mix) does not wait for everything before it: the
+//! download jumps there with a range request. The file then has a hole in it, so it is not
+//! kept for next time.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -16,10 +21,19 @@ use std::time::Duration;
 use symphonia::core::io::MediaSource;
 
 const MAX_ATTEMPTS: u32 = 8;
+/// A read this far past the download's end jumps the download there. Ordinary songs are
+/// smaller than this from end to end, so they still arrive whole and are kept.
+const JUMP_AHEAD: u64 = 12 * 1024 * 1024;
 
 #[derive(Default)]
 struct State {
+    /// Bytes `start..downloaded` of the file are here to be read.
+    start: u64,
     downloaded: u64,
+    /// The decoder wants the download to carry on from here instead.
+    jump: Option<u64>,
+    /// The server answers range requests with the range asked for.
+    ranged: bool,
     total: Option<u64>,
     done: bool,
     error: Option<String>,
@@ -40,8 +54,10 @@ pub struct Progress(Arc<Shared>);
 impl Progress {
     /// Bytes downloaded but not yet read by the decoder.
     pub fn lead(&self) -> u64 {
-        let downloaded = self.0.state.lock().unwrap().downloaded;
-        downloaded.saturating_sub(self.0.read_pos.load(Ordering::Relaxed))
+        let st = self.0.state.lock().unwrap();
+        let at = self.0.read_pos.load(Ordering::Relaxed);
+        // Nothing in hand while the download is on its way to where the decoder is.
+        if st.jump.is_some() || at < st.start { 0 } else { st.downloaded.saturating_sub(at) }
     }
     /// True once nothing more will arrive (finished or failed).
     pub fn finished(&self) -> bool {
@@ -67,11 +83,11 @@ static PART_COUNTER: AtomicU64 = AtomicU64::new(0);
 fn fetch(client: &reqwest::blocking::Client, url: &str, auth: &str, writer: &mut File, sh: &Shared) -> Result<bool, String> {
     let have = sh.state.lock().unwrap().downloaded;
     let mut req = client.get(url).header("Authorization", auth);
-    if have > 0 {
-        req = req.header("Range", format!("bytes={have}-"));
-    }
+    // Always a range, even from the start: the answer tells us whether jumps are possible.
+    req = req.header("Range", format!("bytes={have}-"));
     let mut resp = req.send().map_err(|e| e.to_string())?;
     let status = resp.status();
+    writer.seek(SeekFrom::Start(have)).map_err(|e| format!("fatal: {e}"))?;
     if have > 0 && status != reqwest::StatusCode::PARTIAL_CONTENT {
         // The server cannot resume (e.g. a transcode); we cannot stitch the stream back together.
         return Err(format!("fatal: connection lost and the server cannot resume (HTTP {status})"));
@@ -83,7 +99,10 @@ fn fetch(client: &reqwest::blocking::Client, url: &str, auth: &str, writer: &mut
         return Err(format!("HTTP {status}"));
     }
     if have == 0 {
-        sh.state.lock().unwrap().total = resp.content_length().filter(|l| *l > 0);
+        let mut st = sh.state.lock().unwrap();
+        st.total = resp.content_length().filter(|l| *l > 0);
+        st.ranged = status == reqwest::StatusCode::PARTIAL_CONTENT && st.total.is_some();
+        drop(st);
         sh.cv.notify_all();
     }
     // Testing aid: MEDU_THROTTLE_KBPS=<n> simulates a slow connection.
@@ -92,6 +111,9 @@ fn fetch(client: &reqwest::blocking::Client, url: &str, auth: &str, writer: &mut
     loop {
         if sh.cancelled.load(Ordering::Relaxed) {
             return Err("fatal: cancelled".into());
+        }
+        if sh.state.lock().unwrap().jump.is_some() {
+            return Err("jump".into());
         }
         let n = resp.read(&mut buf).map_err(|e| e.to_string())?;
         if n == 0 {
@@ -152,6 +174,18 @@ pub fn open(url: &str, auth: &str, cache: &Path, interrupt: Arc<AtomicBool>) -> 
                             break;
                         }
                         Ok(false) => result = Err("connection closed early".into()),
+                        Err(e) if e == "jump" => {
+                            // Carry on from where the decoder is reading.
+                            let mut st = sh.state.lock().unwrap();
+                            if let Some(to) = st.jump.take() {
+                                st.start = to;
+                                st.downloaded = to;
+                            }
+                            drop(st);
+                            sh.cv.notify_all();
+                            attempt = 0;
+                            continue;
+                        }
                         Err(e) if e.starts_with("fatal: ") => {
                             result = Err(e["fatal: ".len()..].to_string());
                             break;
@@ -172,6 +206,24 @@ pub fn open(url: &str, auth: &str, cache: &Path, interrupt: Arc<AtomicBool>) -> 
             let _ = writer.flush();
             let mut st = sh.state.lock().unwrap();
             match result {
+                // A jump left a hole: the decoder may come back for it, so wait to be asked.
+                Ok(()) if st.start > 0 => {
+                    st.done = true;
+                    loop {
+                        if sh.cancelled.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if st.jump.is_some() {
+                            // Not reached in practice: a finished download is not resumed. The
+                            // reader gets an error and the engine asks for the track again.
+                            st.error = Some("the part of the file wanted was skipped".into());
+                            break;
+                        }
+                        st = sh.cv.wait_timeout(st, Duration::from_millis(200)).unwrap().0;
+                    }
+                    drop(st);
+                    let _ = std::fs::remove_file(&part);
+                }
                 Ok(()) => {
                     st.done = true;
                     st.total = Some(st.downloaded);
@@ -197,7 +249,40 @@ impl HttpStream {
     fn wait_for(&self, upto: u64) -> io::Result<u64> {
         let mut st = self.shared.state.lock().unwrap();
         loop {
-            if st.downloaded >= upto || st.done {
+            // Far ahead of the download, or behind where it last jumped to: have it carry on
+            // from here, when the server can.
+            let at = upto.saturating_sub(1);
+            let outside = at < st.start || at > st.downloaded + JUMP_AHEAD;
+            if upto != u64::MAX && outside && st.ranged && !st.done && st.jump != Some(at) && st.total.is_some_and(|t| at < t) {
+                st.jump = Some(at);
+            }
+            if st.jump.is_none() && at >= st.start && (st.downloaded >= upto || st.done) {
+                return Ok(st.downloaded);
+            }
+            if st.done && at < st.start {
+                return Err(io::Error::new(io::ErrorKind::Other, "that part of the file was skipped"));
+            }
+            if let Some(e) = &st.error {
+                return Err(io::Error::new(io::ErrorKind::Other, e.clone()));
+            }
+            if self.interrupt.load(Ordering::Relaxed) {
+                return Err(io::Error::new(io::ErrorKind::Other, "interrupted"));
+            }
+            st = self.shared.cv.wait_timeout(st, Duration::from_millis(50)).unwrap().0;
+        }
+    }
+}
+
+impl HttpStream {
+    /// The file's length: known once the server has answered, or when a stream of unknown
+    /// length has ended.
+    fn wait_total(&self) -> io::Result<u64> {
+        let mut st = self.shared.state.lock().unwrap();
+        loop {
+            if let Some(t) = st.total {
+                return Ok(t);
+            }
+            if st.done {
                 return Ok(st.downloaded);
             }
             if let Some(e) = &st.error {
@@ -235,10 +320,9 @@ impl Seek for HttpStream {
             SeekFrom::Start(p) => p as i64,
             SeekFrom::Current(d) => self.pos as i64 + d,
             SeekFrom::End(d) => {
-                let total = match self.shared.state.lock().unwrap().total {
-                    Some(t) => t,
-                    None => self.wait_for(u64::MAX)?,
-                };
+                // The size comes with the server's first answer: wait for that, not for the
+                // whole file (only a stream of unknown length has to arrive in full).
+                let total = self.wait_total()?;
                 total as i64 + d
             }
         };

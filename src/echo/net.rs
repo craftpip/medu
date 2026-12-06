@@ -414,9 +414,9 @@ mod tests {
     #[test]
     fn candidates_are_filtered() {
         let v = serde_json::json!([
-            {"ip": "10.69.1.20", "port": 50123}, {"ip": "127.0.0.1", "port": 5}, {"ip": "169.254.1.1", "port": 5},
+            {"ip": "192.168.1.20", "port": 50123}, {"ip": "127.0.0.1", "port": 5}, {"ip": "169.254.1.1", "port": 5},
             {"ip": "fe80::1", "port": 5}, {"ip": "192.168.1.2", "port": 0}, {"ip": "nonsense", "port": 5}, {"ip": "192.168.1.3"}]);
-        assert_eq!(parse_candidates(&v), vec!["10.69.1.20:50123".parse().unwrap()]);
+        assert_eq!(parse_candidates(&v), vec!["192.168.1.20:50123".parse().unwrap()]);
         assert_eq!(decode_key("000102030405060708090a0b0c0d0e0f"), Some([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]));
         assert_eq!(decode_key("zz"), None);
         assert!(local_addresses().iter().all(|ip| !ip.is_loopback()));

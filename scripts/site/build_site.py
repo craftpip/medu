@@ -50,10 +50,18 @@ SPRITE = "\n  ".join([
     lucide("globe", "i-globe"), lucide("shuffle", "i-shuffle"), lucide("panel-left", "i-panel"),
 ])
 
+exec(open(__file__.replace("build_site.py", "server_map.py")).read())
+SPRITE += "\n  " + JELLYFIN + "\n  " + FOLDER
+
 NAV = [("desktop.html", "Desktop"), ("android.html", "Android"), ("echo.html", "Echo"),
        ("party.html", "Party"), ("server.html", "Server")]
 
 GH = "https://github.com/craftpip"
+# The released versions the download page links to. Desktop comes from Cargo.toml; bump the other
+# two here when medu-android or medu-server is released (each repo's RELEASING.md says so).
+DESKTOP_VERSION = re.search(r'^version = "(.*)"', (REPO / "Cargo.toml").read_text(), re.M).group(1)
+ANDROID_VERSION = "0.1.0"
+SERVER_VERSION = "0.2.0"
 
 
 CUR = ' aria-current="page"'
@@ -62,7 +70,7 @@ CUR = ' aria-current="page"'
 def page(file, title, description, body, og="assets/shots/desktop-d-home.webp"):
     links = "\n      ".join(
         f'<a href="{href}"{CUR if href == file else ""}>{name}</a>' for href, name in NAV)
-    full_title = "MĒDU · The Jellyfin music player, made with love" if file == "index.html" else f"{title} · MĒDU"
+    full_title = "MĒDU · The one Jellyfin music player for all your devices" if file == "index.html" else f"{title} · MĒDU for Jellyfin"
     html = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -224,9 +232,9 @@ page("desktop.html", "Desktop",
 <header class="page-hero">
   <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
   <div class="wrap">
-    <span class="eyebrow"><svg width="18" height="18"><use href="#i-monitor"/></svg>Desktop · Linux, Windows &amp; macOS</span>
-    <h1 data-split>Fast, native, and <em>built for big libraries.</em></h1>
-    <p class="lede">Written in Rust with a Slint interface, with no browser engine inside. It opens instantly, scrolls through tens of thousands of tracks without a stutter, and copes with a slow connection by buffering instead of breaking up.</p>
+    <span class="eyebrow"><svg width="18" height="18"><use href="#i-monitor"/></svg>Desktop · for Jellyfin · Linux, Windows &amp; macOS</span>
+    <h1 data-split>The Jellyfin music player <em>your desktop deserves.</em></h1>
+    <p class="lede">Made only for Jellyfin, and built for big libraries. Written in Rust with a Slint interface, with no browser engine inside. It opens instantly, scrolls through tens of thousands of tracks without a stutter, and copes with a slow connection by buffering instead of breaking up.</p>
     <div class="cta"><a class="btn primary" href="download.html"><svg><use href="#i-download"/></svg>Download for desktop</a></div>
   </div>
 </header>
@@ -253,6 +261,21 @@ page("desktop.html", "Desktop",
       {feature("i-timer", "Sleep timer", "Fall asleep to an album. The music stops when you asked it to, not three songs later.")}
       {feature("i-history", "A queue that remembers", "History, Now Playing and Next Up, restored exactly where you left them, even after a restart.")}
     </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="head reveal">
+      <span class="eyebrow">Resources</span>
+      <h2 data-split>Light on <em>your computer.</em></h2>
+      <p>No browser engine in the background, so the music doesn't cost you a fan spinning up or a gigabyte of memory.</p>
+    </div>
+    <div class="stats">
+      <div class="stat reveal"><b>&lt;1%</b><span>of one CPU core while playing music</span></div>
+      <div class="stat reveal"><b>~120 MB</b><span>of memory while playing, with a 25,000-song library</span></div>
+    </div>
+    <p class="reveal" style="color:var(--dim);font-size:14px;margin-top:22px">Measured on Linux with an Intel Core i5-8600K: MĒDU playing music after 16 hours open, sampled over a minute. Browsing lots of album covers raises memory for a while (up to about 400 MB in that session).</p>
   </div>
 </section>
 
@@ -314,8 +337,8 @@ page("android.html", "Android",
   <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
   <div class="wrap split" style="align-items:center">
     <div>
-      <span class="eyebrow"><svg width="18" height="18"><use href="#i-phone"/></svg>Android</span>
-      <h1 data-split>The same player, <em>in your pocket.</em></h1>
+      <span class="eyebrow"><svg width="18" height="18"><use href="#i-phone"/></svg>Android · for Jellyfin</span>
+      <h1 data-split>Your Jellyfin music, <em>in your pocket.</em></h1>
       <p class="lede">Built with Kotlin, Jetpack Compose and Media3. It looks and feels like the desktop app, down to the colours, and it's made for the real world: patchy mobile data, a locked screen, and a pocket.</p>
       <div class="cta"><a class="btn primary" href="download.html"><svg><use href="#i-download"/></svg>Download the APK</a></div>
     </div>
@@ -369,7 +392,7 @@ page("echo.html", "MĒDU Echo",
 <header class="page-hero">
   <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
   <div class="wrap">
-    <span class="eyebrow"><svg width="18" height="18"><use href="#i-speaker"/></svg>MĒDU Echo · with MĒDU Server</span>
+    <span class="eyebrow"><svg width="18" height="18"><use href="#i-speaker"/></svg>MĒDU Echo · for Jellyfin, with MĒDU Server</span>
     <h1 data-split>Your computer's sound, <em>wherever you are.</em></h1>
     <p class="lede">Echo sends whatever your computer is playing (a film, a match, a game, a video call) live to your phone or another computer in the house. It plays over the music that's already on, so nothing pauses and nothing needs pairing.</p>
   </div>
@@ -457,7 +480,7 @@ page("party.html", "MĒDU Party",
   <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
   <div class="wrap split" style="align-items:center">
     <div>
-      <span class="eyebrow"><svg width="18" height="18"><use href="#i-cast"/></svg>MĒDU Party · with MĒDU Server</span>
+      <span class="eyebrow"><svg width="18" height="18"><use href="#i-cast"/></svg>MĒDU Party · for Jellyfin, with MĒDU Server</span>
       <h1 data-split>Start on the desk. <em>Finish on the phone.</em></h1>
       <p class="lede">Every device you're signed in on shows up in one list. Control any of them from any other, or bring what's playing to the device in your hand, same song, same second, same queue.</p>
     </div>
@@ -494,24 +517,14 @@ page("party.html", "MĒDU Party",
 """, og="assets/shots/android-devices.webp")
 
 # ---------------------------------------------------------------- Server
-SERVER_VIEWS = [("discover", "Discover", "Dashboard: vibe search and taste pills"),
-                ("devices", "Devices", "Dashboard: your devices, what each is playing, and controls"),
-                ("status", "Status", "Dashboard: server status and analysis progress"),
-                ("data", "Your data", "Dashboard: your listening data and how to delete it")]
-SERVER_TABS = ('<div class="tabs" role="tablist" aria-label="Dashboard screens" data-target="srv-shot">'
-               + "".join(f'<button class="tab" role="tab" aria-selected="{"true" if i == 0 else "false"}" '
-                         f'data-light="assets/shots/server-l-{k}.webp" data-dark="assets/shots/server-d-{k}.webp" data-alt="{alt}">{label}</button>'
-                         for i, (k, label, alt) in enumerate(SERVER_VIEWS))
-               + '</div>')
-
 page("server.html", "MĒDU Server",
      "MĒDU Server is an optional, self-hosted gateway in front of Jellyfin: vibe search, neural Instant Mix, endless radio, taste that learns, and the hub for MĒDU Party and Echo.",
      f"""
 <header class="page-hero">
   <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
   <div class="wrap">
-    <span class="eyebrow"><svg width="18" height="18"><use href="#i-server"/></svg>MĒDU Server · optional</span>
-    <h1 data-split>Discovery for the library <em>you already own.</em></h1>
+    <span class="eyebrow"><svg width="18" height="18"><use href="#i-server"/></svg>MĒDU Server · for Jellyfin · optional</span>
+    <h1 data-split>Discovery for your <em>Jellyfin library.</em></h1>
     <p class="lede"><b style="color:var(--text)">Optional.</b> MĒDU plays your Jellyfin library without it. Add it for rich suggestions, radio, MĒDU Echo and MĒDU Party. It's a gateway that sits in front of your Jellyfin server. Point any MĒDU app at it, sign in with your usual Jellyfin account, and your library starts to understand what you like. It all runs on your own hardware.</p>
     <div class="cta">
       <a class="btn primary" href="#setup"><svg><use href="#i-terminal"/></svg>Set it up</a>
@@ -520,34 +533,35 @@ page("server.html", "MĒDU Server",
   </div>
 </header>
 
-<section style="padding-top:40px">
+<section style="padding-top:24px">
   <div class="wrap">
-    <div class="needs-table reveal" style="margin-bottom:64px">
-      <div><b>Works with plain Jellyfin</b><span>Playing your library · gapless and normalised · equaliser · offline downloads · playlists and favourites · the player window · themes</span></div>
-      <div class="hot"><b>Add MĒDU Server for</b><span>Rich suggestions and vibe search · radio · MĒDU Echo · MĒDU Party</span></div>
+    <div class="head reveal">
+      <span class="eyebrow">How it connects</span>
+      <h2 data-split>One address, <em>in front of Jellyfin.</em></h2>
+      <p>Your apps sign in to MĒDU Server instead of Jellyfin, with the same account. It answers what it makes better and hands everything else to Jellyfin untouched.</p>
     </div>
-    <div class="flow reveal" aria-label="How MĒDU Server connects">
-      <div class="node"><b>Your players</b><span>MĒDU desktop · Android · other Jellyfin apps</span></div>
-      <div class="arrow"><svg><use href="#i-arrow"/></svg></div>
-      <div class="node hot"><b>MĒDU Server</b><span>search · mixes · radio · Party · Echo</span></div>
-      <div class="arrow"><svg><use href="#i-arrow"/></svg></div>
-      <div class="node"><b>Jellyfin</b><span>+ AudioMuse-AI, optional</span></div>
-    </div>
-    <div class="reveal">
-      {SERVER_TABS}
-      <div class="tilt">{shot("", "Dashboard: vibe search and taste pills", "server-l-discover", "server-d-discover", w=1800, h=1438, id_="srv-shot")}</div>
-    </div>
+    {SERVER_MAP}
   </div>
 </section>
 
 <section class="band">
   <div class="wrap">
     <div class="head reveal">
+      <span class="eyebrow">What goes where</span>
+      <h2 data-split>Three parts, <em>one job each.</em></h2>
+    </div>
+    {SERVER_LANES}
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="head reveal">
       <span class="eyebrow">What it adds</span>
       <h2 data-split>Your library, but it gets you.</h2>
       <p>Jellyfin is brilliant at keeping your music. MĒDU Server is about finding the right song in it.</p>
     </div>
-    <div class="grid">
+    <div class="grid plain">
       {feature("i-search", "Vibe search", "Describe a sound, like “warm acoustic music for a quiet evening”, and get songs that sound like it. Steer it with “more piano” or “less vocals”. Weak matches are dropped, and songs you love rise to the top.")}
       {feature("i-sparkles", "Taste, in words", "MĒDU describes what you're into (“relaxed jazz”, “indie”, an artist) from your favourites, plays, likes and recent listening. Tap one and it plays.")}
       {feature("i-lines", "Smart Instant Mix", "Similar tracks from a neural model that listened to your music, then a local acoustic analysis, then Jellyfin's own mix as a last resort. Works for other Jellyfin apps too.")}
@@ -678,10 +692,20 @@ python -m medu_server doctor --live</pre>
 """, og="assets/shots/server-l-discover.webp")
 
 # ---------------------------------------------------------------- Download
-def dl(title, text, small, href, code, label="Download", icon="i-download"):
+def dl(title, text, small, files, repo, notes, icon="i-download"):
+    """A download card: the first file is the main button, the rest are smaller choices."""
+    btns = "".join(f'<a class="btn {"primary" if i == 0 else "ghost"}" href="{href}"><svg><use href="#{icon if i == 0 else "i-download"}"/></svg>{label}</a>'
+                   for i, (label, href) in enumerate(files))
     return (f'<div class="feature reveal"><h3>{title}</h3><p>{text}</p><small>{small}</small>'
-            f'<div class="dl-btns"><a class="btn primary" href="{href}"><svg><use href="#{icon}"/></svg>{label}</a>'
-            f'<a class="btn ghost" href="{code}"><svg><use href="#i-github"/></svg>Code</a></div></div>')
+            f'<div class="dl-btns">{btns}</div>'
+            f'<p class="dl-more"><a href="{notes}">Release notes</a> · <a href="{GH}/{repo}"><svg><use href="#i-github"/></svg>Code</a></p></div>')
+
+
+def rel(repo, version, file):
+    return f"{GH}/{repo}/releases/download/v{version}/{file}"
+
+
+D, A, S = DESKTOP_VERSION, ANDROID_VERSION, SERVER_VERSION
 
 
 page("download.html", "Download",
@@ -691,7 +715,7 @@ page("download.html", "Download",
   <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
   <div class="wrap">
     <span class="eyebrow"><svg width="18" height="18"><use href="#i-download"/></svg>Download</span>
-    <h1 data-split>Get <em>MĒDU.</em></h1>
+    <h1 data-split>Get MĒDU <em>for Jellyfin.</em></h1>
     <p class="lede">Bring your own Jellyfin server. MĒDU plays what's already on it, beautifully.</p>
   </div>
 </header>
@@ -699,11 +723,18 @@ page("download.html", "Download",
 <section style="padding-top:32px">
   <div class="wrap">
     <div class="dl">
-      {dl("Linux", "Native build with a tray icon, media keys and desktop integration.", "Wayland or X11 · PipeWire or ALSA", f"{GH}/medu/releases/latest", f"{GH}/medu")}
-      {dl("Windows", "A single portable <code>.exe</code> with media keys through the system media controls.", "Portable · no installer", f"{GH}/medu/releases/latest", f"{GH}/medu")}
-      {dl("macOS", "A native app for your Mac, with media keys through the system's Now Playing controls.", "macOS", f"{GH}/medu/releases/latest", f"{GH}/medu")}
-      {dl("Android", "Install the APK directly. Background playback, downloads and Echo included.", "APK", f"{GH}/medu-android/releases/latest", f"{GH}/medu-android")}
-      {dl("MĒDU Server", "Optional. Adds rich suggestions, radio, MĒDU Echo and MĒDU Party. Docker Compose or Python 3.11+.", "Docker · Python", "server.html#setup", f"{GH}/medu-server", "Setup guide", icon="i-server")}
+      {dl("Linux", "Native build with a tray icon, media keys and desktop integration. <code>Flatpak</code> runs on any distro, <code>.deb</code> on Ubuntu and Debian, <code>.rpm</code> on Fedora and openSUSE, and <code>Snap</code> wherever snaps work.", f"Version {D} · Wayland or X11 · PipeWire or ALSA",
+          [("Flatpak", rel("medu", D, f"medu-{D}-x86_64.flatpak")), (".deb", rel("medu", D, f"medu_{D}-1_amd64.deb")), (".rpm", rel("medu", D, f"medu-{D}-1.x86_64.rpm")),
+           ("Snap", rel("medu", D, f"medu-{D}-amd64.snap")), (".tar.gz", rel("medu", D, f"medu-{D}-linux-x86_64.tar.gz"))],
+          "medu", f"{GH}/medu/releases/tag/v{D}")}
+      {dl("Windows", "A single portable <code>.exe</code> with media keys through the system media controls.", f"Version {D} · Windows 10 or 11 · no installer",
+          [("Download", rel("medu", D, f"medu-{D}-windows-x86_64.exe"))], "medu", f"{GH}/medu/releases/tag/v{D}")}
+      {dl("macOS", "A native app for your Mac, with media keys through the system's Now Playing controls.", f"Version {D} · macOS 11+ · Apple Silicon and Intel",
+          [("Download", rel("medu", D, f"medu-{D}-macos-universal.zip"))], "medu", f"{GH}/medu/releases/tag/v{D}")}
+      {dl("Android", "Install the APK directly. Background playback, downloads and Echo included.", f"Version {A} · Android 8.0+",
+          [("Download APK", rel("medu-android", A, f"medu-android-{A}.apk"))], "medu-android", f"{GH}/medu-android/releases/tag/v{A}")}
+      {dl("MĒDU Server", "Optional. Adds rich suggestions, radio, MĒDU Echo and MĒDU Party. Docker image <code>ghcr.io/craftpip/medu-server</code>, or Python 3.11+.", f"Version {S} · Docker · Python",
+          [("Setup guide", "server.html#setup")], "medu-server", f"{GH}/medu-server/releases/tag/v{S}", icon="i-server")}
     </div>
   </div>
 </section>

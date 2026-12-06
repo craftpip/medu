@@ -1,6 +1,5 @@
-# Publishes site/ (the landing page) to GitHub Pages whenever it changes on main.
-# One-time setup: repo Settings → Pages → Source: "GitHub Actions".
-name: Pages
+# Publishes the website in site/ to GitHub Pages on every push to main that changes it.
+name: Website
 
 on:
   push:

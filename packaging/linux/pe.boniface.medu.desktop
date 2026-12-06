@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=MĒDU
+GenericName=Music Player
+Comment=Jellyfin music player
+Exec=medu
+Icon=pe.boniface.medu
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=Jellyfin;Music;Player;Audio;
+StartupNotify=true
+StartupWMClass=pe.boniface.medu
+SingleMainWindow=true
