@@ -16,6 +16,7 @@ mod places;
 mod playback;
 mod radios;
 mod remote;
+mod show;
 #[cfg(target_os = "linux")]
 mod single_instance;
 
@@ -108,6 +109,7 @@ fn main() -> Result<(), slint::PlatformError> {
     wire_party(app.mini.global::<Party>());
     wire_settings(&app);
     wire_windows(&app);
+    show::wire(&app);
     echo::init(&app);
     setup_media_controls(&app);
 
@@ -795,6 +797,7 @@ fn wire_player(p: Player) {
             set_mini_mode(app, false);
         })
     });
+    p.on_switch_show(|| with_app(|app| app.open_show()));
     p.on_show_main(|| with_app(|app| app.show_main()));
 }
 
@@ -1084,6 +1087,7 @@ fn wire_windows(app: &Rc<App>) {
         slint::CloseRequestResponse::HideWindow
     });
     app.mini.window().on_close_requested(|| {
+        with_app(|app| app.close_show());
         with_app(|app| app.ui.global::<Player>().set_mini_open(false));
         slint::CloseRequestResponse::HideWindow
     });
@@ -1603,6 +1607,7 @@ fn run_script(app: &Rc<App>, script: String) {
                 }
                 "quit" => app.quit(),
                 c if c.starts_with("echo-") => echo::script(&app, c, arg),
+                c if c.starts_with("show") => show::script(&app, c, arg),
                 _ => {}
             }
         }

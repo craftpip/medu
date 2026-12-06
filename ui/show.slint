@@ -1,0 +1,362 @@
+// The show: the mini player's full-screen mode. What is playing, large, for a monitor or TV left on while the music plays.
+import { Player, Icons } from "common.slint";
+
+export global Show {
+    // The mini player is in this mode (and its window full screen).
+    in-out property <bool> active;
+    // The display styles, in the menu's order; `style` is an index into them (Config.show_style).
+    // A new style is a name here and a component under "The styles" in ShowView.
+    out property <[string]> styles: ["Artwork"];
+    in-out property <int> style;
+    in-out property <bool> menu-open;
+    // The cover at full size; until it arrives the styles draw Player.art.
+    in property <image> art;
+    in property <bool> has-art;
+    // The pointer moved a moment ago: the controls and the pointer are showing.
+    in-out property <bool> awake: true;
+    // Back to the ordinary mini player.
+    callback close();
+    callback style-picked(int);
+    // Another track's name is showing (asks for its cover at full size).
+    callback track-changed();
+}
+
+// The button in the top right corner of a cover that switches to the show. `shown` = the cover is hovered.
+export component CoverExpand inherits Rectangle {
+    in property <bool> shown;
+    in property <length> inset: 8px;
+    Rectangle {
+        x: parent.width - self.width - root.inset;
+        y: root.inset;
+        width: 30px;
+        height: 30px;
+        border-radius: 15px;
+        background: ta.pressed ? #000000d8 : ta.has-hover ? #000000b8 : #00000088;
+        opacity: root.shown || ta.has-hover ? 1 : 0;
+        animate opacity { duration: 120ms; }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                Player.switch-show();
+            }
+        }
+
+        Image {
+            source: Icons.expand;
+            colorize: white;
+            width: 15px;
+            height: 15px;
+        }
+    }
+}
+
+// Style 0: the cover, large, over its own colours, with the song's name under it.
+component ArtworkStyle inherits Rectangle {
+    in property <color> accent;
+    // Everything is sized from the screen's height (a narrow window: from its width).
+    property <length> u: min(self.height, self.width * 0.6);
+    property <length> side: self.u * 0.52;
+    // Long names take smaller type, and wrap onto a second line (the longest, a third).
+    property <int> letters: Player.title.character-count;
+    property <length> title-size: self.u * (self.letters <= 22 ? 0.062 : self.letters <= 44 ? 0.05 : self.letters <= 100 ? 0.04 : 0.032);
+
+    // A soft glow of the cover's colour behind it.
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: column.y + art-box.y - root.side * 0.25;
+        width: root.side * 2.6;
+        height: root.side * 1.5;
+        background: @radial-gradient(circle, root.accent.with-alpha(0.22) 0%, root.accent.with-alpha(0.0) 60%);
+    }
+
+    column := VerticalLayout {
+        alignment: center;
+        padding: root.u * 0.04;
+        art-box := Rectangle {
+            height: root.side;
+            Rectangle {
+                width: root.side;
+                height: root.side;
+                border-radius: root.side * 0.03;
+                background: #00000040;
+                drop-shadow-blur: root.u * 0.04;
+                drop-shadow-offset-y: root.u * 0.015;
+                drop-shadow-color: #000000a0;
+            }
+
+            Rectangle {
+                width: root.side;
+                height: root.side;
+                border-radius: root.side * 0.03;
+                clip: true;
+                background: #ffffff10;
+                if !Player.has-art: Image {
+                    source: @image-url("icons/logo-mark.svg");
+                    colorize: #ffffff50;
+                    width: parent.width * 0.3;
+                    height: self.width;
+                }
+                if Player.has-art: Image {
+                    source: Show.has-art ? Show.art : Player.art;
+                    width: 100%;
+                    height: 100%;
+                    image-fit: cover;
+                }
+            }
+        }
+
+        Rectangle {
+            height: root.u * 0.05;
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            Text {
+                width: min(root.width * 0.86, root.u * 1.5);
+                text: Player.has-track ? Player.title : "Not Playing";
+                color: #ffffff;
+                font-size: root.title-size;
+                font-weight: 700;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+
+        Rectangle {
+            height: root.u * 0.014;
+        }
+
+        Text {
+            text: Player.artist;
+            color: #ffffffd0;
+            font-size: root.u * 0.03;
+            font-weight: 500;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+
+        if Player.album != "": Text {
+            text: Player.album;
+            color: #ffffff80;
+            font-size: root.u * 0.023;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+
+        Rectangle {
+            height: root.u * 0.04;
+        }
+
+        // How far the song is: a thin line, no numbers.
+        Rectangle {
+            height: max(3px, root.u * 0.004);
+            if Player.has-track && !Player.live && Player.duration > 0: Rectangle {
+                width: root.side;
+                border-radius: self.height / 2;
+                background: #ffffff26;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * clamp(Player.position / Player.duration, 0, 1);
+                    border-radius: self.height / 2;
+                    background: #ffffffe0;
+                }
+            }
+        }
+    }
+}
+
+// A round or pill-shaped control over the show.
+component ShowControl inherits Rectangle {
+    in property <bool> enabled;
+    out property <bool> has-hover: ta.has-hover;
+    callback clicked();
+    height: 40px;
+    border-radius: 20px;
+    background: ta.pressed ? #000000b0 : ta.has-hover ? #00000090 : #00000058;
+    animate background { duration: 120ms; }
+    ta := TouchArea {
+        // Hidden controls take no clicks.
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    @children
+}
+
+// The mini player's third face, drawn over the ordinary one while its window is full screen.
+export component ShowView inherits Rectangle {
+    // The tones glide from one cover's colours to the next.
+    property <color> bg: Player.art-bg;
+    property <color> deep: Player.art-deep;
+    property <color> accent: Player.art-accent;
+    animate bg, deep, accent {
+        duration: 800ms;
+        easing: ease-in-out;
+    }
+    background: root.deep;
+    property <bool> controls: Show.awake || Show.menu-open;
+    property <string> track: Player.track-id;
+    changed track => {
+        Show.track-changed();
+    }
+    // The controls and the pointer go away a moment after the pointer stops. Runs only while they show.
+    idle := Timer {
+        interval: 2.5s;
+        running: Show.awake && !Show.menu-open && !style-button.has-hover && !to-mini.has-hover && !to-full.has-hover;
+        triggered => {
+            Show.awake = false;
+        }
+    }
+
+    Rectangle {
+        background: @linear-gradient(180deg, root.bg 0%, root.bg.mix(root.deep, 0.55) 55%, root.deep 100%);
+    }
+
+    Rectangle {
+        TouchArea {
+            mouse-cursor: root.controls ? MouseCursor.default : MouseCursor.none;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move) {
+                    Show.awake = true;
+                    idle.restart();
+                }
+            }
+            clicked => {
+                Show.menu-open = false;
+            }
+        }
+
+        // The styles: one component each, in the order of Show.styles.
+        if Show.style == 0: ArtworkStyle {
+            accent: root.accent;
+        }
+
+        HorizontalLayout {
+            x: 0;
+            y: 24px;
+            width: parent.width - 24px;
+            height: 40px;
+            alignment: end;
+            spacing: 8px;
+            opacity: root.controls ? 1 : 0;
+            animate opacity { duration: 250ms; }
+            style-button := ShowControl {
+                enabled: root.controls;
+                clicked => {
+                    Show.menu-open = !Show.menu-open;
+                }
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 12px;
+                    spacing: 6px;
+                    Text {
+                        text: Show.styles[Show.style];
+                        color: #ffffff;
+                        font-size: 14px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: Icons.chevron-down;
+                            colorize: #ffffffc0;
+                            width: 16px;
+                            height: 16px;
+                        }
+                    }
+                }
+            }
+
+            // The other two modes, with the icons the rest of the app uses for them.
+            to-mini := ShowControl {
+                enabled: root.controls;
+                width: 40px;
+                clicked => {
+                    Show.close();
+                }
+                Image {
+                    source: Icons.mini;
+                    colorize: #ffffff;
+                    width: 18px;
+                    height: 18px;
+                }
+            }
+
+            to-full := ShowControl {
+                enabled: root.controls;
+                width: 40px;
+                clicked => {
+                    Player.switch-full();
+                }
+                Image {
+                    source: Icons.window;
+                    colorize: #ffffff;
+                    width: 18px;
+                    height: 18px;
+                }
+            }
+        }
+
+        if Show.menu-open: Rectangle {
+            x: parent.width - self.width - 24px - 96px;
+            y: 24px + 40px + 8px;
+            width: 200px;
+            height: menu.preferred-height;
+            border-radius: 12px;
+            background: root.deep.mix(#000000, 0.6);
+            border-width: 1px;
+            border-color: #ffffff1c;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: #00000080;
+            // Clicks between the rows do not fall through and close the menu.
+            TouchArea { }
+
+            menu := VerticalLayout {
+                padding: 6px;
+                Text {
+                    height: 26px;
+                    text: "  Style";
+                    color: #ffffff80;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+
+                for name[i] in Show.styles: Rectangle {
+                    height: 34px;
+                    border-radius: 7px;
+                    background: row.pressed ? #ffffff26 : row.has-hover ? #ffffff14 : transparent;
+                    row := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            Show.style = i;
+                            Show.style-picked(i);
+                            Show.menu-open = false;
+                        }
+                    }
+
+                    Text {
+                        x: 10px;
+                        text: name;
+                        color: #ffffff;
+                        font-size: 14px;
+                        vertical-alignment: center;
+                    }
+
+                    if Show.style == i: Image {
+                        x: parent.width - self.width - 10px;
+                        source: Icons.check;
+                        colorize: root.accent;
+                        width: 16px;
+                        height: 16px;
+                    }
+                }
+            }
+        }
+    }
+}
