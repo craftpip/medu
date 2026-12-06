@@ -1333,6 +1333,8 @@ impl App {
     }
 
     pub fn hide_player_window(&self) {
+        // The show is a mode of this window; it does not outlive it.
+        self.close_show();
         let _ = self.mini.hide();
         self.ui.global::<Player>().set_mini_open(false);
     }

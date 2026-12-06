@@ -608,6 +608,8 @@ export global Player {
     // Open or close the mini player window (the main window is untouched).
     callback switch-mini();
     callback switch-full();
+    // The third mode, after the main window and the mini player: the show (ui/show.slint), full screen.
+    callback switch-show();
 }
 
 export global Prefs {
