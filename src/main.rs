@@ -19,6 +19,7 @@ mod remote;
 mod show;
 #[cfg(target_os = "linux")]
 mod single_instance;
+mod tuner;
 
 slint::include_modules!();
 
@@ -107,6 +108,8 @@ fn main() -> Result<(), slint::PlatformError> {
     wire_party(app.ui.global::<Party>());
     app.ui.global::<Sort>().on_pick(|i| with_app(|app| app.sort_pick(i)));
     wire_party(app.mini.global::<Party>());
+    wire_tuner(app.ui.global::<Tuner>());
+    wire_tuner(app.mini.global::<Tuner>());
     wire_settings(&app);
     wire_windows(&app);
     show::wire(&app);
@@ -157,6 +160,7 @@ fn apply_settings_to_ui(app: &Rc<App>) {
     prefs.set_sidebar_controls(cfg.sidebar_controls);
     prefs.set_sidebar_art(cfg.sidebar_art);
     prefs.set_cover_tap(cfg.cover_tap);
+    app.each_tuner(|t| t.set_on(cfg.fm_tuner));
     prefs.set_downloads_info(format!("Downloads are stored in {}", app.paths.downloads.display()).into());
     app.ui.global::<Player>().set_panel(cfg.panel.clamp(0, 1));
     app.mini.global::<Player>().set_panel(1);
@@ -737,6 +741,15 @@ fn toggle_track_favorite(app: &Rc<App>, track: Track) {
             }
         }
     });
+}
+
+/// The FM tuner's dial, in whichever window shows it.
+fn wire_tuner(t: Tuner) {
+    t.on_set_view(|on| with_app(|app| app.set_tuner_view(on)));
+    t.on_moved(|mhz| with_app(|app| app.tuner_move(mhz)));
+    t.on_released(|mhz| with_app(|app| app.tuner_drop(mhz)));
+    t.on_step(|n| with_app(|app| app.tuner_step(n)));
+    t.on_seek(|up| with_app(|app| app.tuner_seek(up)));
 }
 
 fn wire_player(p: Player) {
@@ -1479,6 +1492,39 @@ fn run_script(app: &Rc<App>, script: String) {
                         Some(id) => app.tune_fm(id),
                         None => println!("FM no station {arg}"),
                     }
+                }
+                // The FM page's Tuner: "tuner:1" shows it ("tuner:0" the tiles), "dial:98.3" drags
+                // the needle there and holds it, "dial-drop:98.3" lets go there, "dial-step:-2"
+                // tunes two tenths down, "dial-seek:up" jumps to the next station.
+                "tuner" => app.set_tuner_view(arg != "0"),
+                "dial" => app.tuner_move(arg.parse().unwrap_or(98.0)),
+                "dial-drop" => app.tuner_drop(arg.parse().unwrap_or(98.0)),
+                "dial-step" => app.tuner_step(arg.parse().unwrap_or(1)),
+                "dial-seek" => app.tuner_seek(arg != "down"),
+                "tuner-state" => println!("{}", app.tuner_state()),
+                // sweep:<x1>,<y>,<x2>,<moves>,<ms between> presses at x1, drags to x2 and lets go.
+                "sweep" => {
+                    use slint::platform::{PointerEventButton, WindowEvent};
+                    let v: Vec<f32> = arg.split(',').filter_map(|x| x.parse().ok()).collect();
+                    if v.len() == 5 {
+                        let at = |x: f32| slint::LogicalPosition::new(x, v[1]);
+                        let (moves, every) = (v[3].max(1.0) as usize, Duration::from_millis(v[4] as u64));
+                        app.ui.window().dispatch_event(WindowEvent::PointerMoved { position: at(v[0]) });
+                        app.ui.window().dispatch_event(WindowEvent::PointerPressed { position: at(v[0]), button: PointerEventButton::Left });
+                        for i in 1..=moves {
+                            app.bg(async move { tokio::time::sleep(every).await }).await;
+                            let position = at(v[0] + (v[2] - v[0]) * i as f32 / moves as f32);
+                            app.ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+                        }
+                        app.ui.window().dispatch_event(WindowEvent::PointerReleased { position: at(v[2]), button: PointerEventButton::Left });
+                    }
+                }
+                // "arrow:left" / "arrow:right": the key, as the window gets it.
+                "arrow" => {
+                    use slint::platform::{Key, WindowEvent};
+                    let text: slint::SharedString = if arg == "left" { Key::LeftArrow } else { Key::RightArrow }.into();
+                    app.ui.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                    app.ui.window().dispatch_event(WindowEvent::KeyReleased { text });
                 }
                 // The player's own buttons, to see what a station does with them.
                 "press" => match arg {

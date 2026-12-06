@@ -5,12 +5,14 @@ import { SidebarMarquee } from "sidebar-marquee.slint";
 import { Theme, Fmt, Nav, Lib, Player, Prefs, Auth, Toast, Ctx, Party, PartyDevice, Sort, SortOption, Icons, Card, TrackRow, DownloadJob, NamedId, IconButton, Pill, Bar, Art, Ico, VolumeWheel, Heading, Toggle, FadeIn, Select } from "common.slint";
 import { Echo, EchoTarget, EchoLive, EchoReceiverRow, EchoButton, EchoPanel, EchoSettings, EchoSendBar } from "echo.slint";
 import { Show, ShowView, CoverExpand } from "show.slint";
+import { Tuner, TunerMark } from "tuner.slint";
 import { TrackRowView, HomePage, GridPage, TracksPage, RadioPage, FmPage, FavoritesPage, HistoryPage, DownloadedPage, DownloadingPage, SearchPage, SimilarPage, DetailPage, ArtistPage, Empty } from "views.slint";
 
 export { Theme, Nav, Lib, Player, Prefs, Auth, Toast, Ctx, Party, PartyDevice, Sort, SortOption, Card, TrackRow, DownloadJob, NamedId, ScrollInput }
 export { DashboardSection } from "common.slint";
 export { Echo, EchoTarget, EchoLive, EchoReceiverRow }
 export { Show }
+export { Tuner, TunerMark }
 
 export global WindowChrome {
     in property <bool> enabled;
@@ -2655,6 +2657,11 @@ export component AppWindow inherits Window {
             }
             if ((e.modifiers.control && e.text == "]") || (e.modifiers.alt && e.text == Key.RightArrow)) {
                 Nav.forward();
+                return accept;
+            }
+            // The FM tuner's dial: left and right tune in fine steps.
+            if (Nav.page == 16 && Tuner.on && Tuner.ready && !e.modifiers.control && !e.modifiers.alt && (e.text == Key.LeftArrow || e.text == Key.RightArrow)) {
+                Tuner.step(e.text == Key.LeftArrow ? -1 : 1);
                 return accept;
             }
             if (Player.handle-key(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt)) {

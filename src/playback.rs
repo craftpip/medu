@@ -722,6 +722,7 @@ impl App {
     // ------------------------------------------------------------ engine events
 
     pub fn on_engine(self: &Rc<Self>, ev: Event) {
+        self.tuner_engine(&ev);
         match ev {
             Event::Started { token } => {
                 let advanced = {
@@ -1344,6 +1345,8 @@ impl App {
         self.party_tick();
         self.fm_keep_up();
         self.fm_page_tick();
+        // Catches what has no hook of its own: the window hidden, another device taking over.
+        self.tuner_sync(false);
         let sleep = self.q.borrow().sleep_until;
         if let Some(until) = sleep {
             let now = Instant::now();
