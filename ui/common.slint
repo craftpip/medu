@@ -512,6 +512,8 @@ export global Player {
     in property <string> radio;
     // Tuned to a MĒDU FM station: no skipping, seeking, shuffle or repeat.
     in property <bool> live;
+    // The station's name while live ("98.3 Midnight FM").
+    in property <string> live-name;
     callback clear-upcoming();
     callback show-main();
     in-out property <float> unmuted: 0.8;
@@ -938,10 +940,15 @@ export component Bar inherits Rectangle {
     // Not the accent: the gray default made the played part and the hover too faint to read.
     in property <color> hot-color: Theme.text;
     in property <color> knob-color: Theme.text;
-    out property <bool> dragging: ta.pressed;
+    // Live (an FM station): there is no place to show or move to. A soft light drifts along
+    // the bar while it plays, and rests in the middle when paused.
+    in property <bool> live;
+    in property <bool> live-moving: true;
+    property <float> live-phase: root.live && root.live-moving ? mod(animation-tick(), 3600ms) / 3600ms : 0.5;
+    out property <bool> dragging: ta.pressed && !root.live;
     property <float> drag-value;
     property <float> shown: dragging ? drag-value : value;
-    property <float> frac: maximum > 0 ? clamp(shown / maximum, 0, 1) : 0;
+    property <float> frac: root.live ? 0 : maximum > 0 ? clamp(shown / maximum, 0, 1) : 0;
     callback released(float);
     callback moved(float);
     height: 16px;
@@ -956,10 +963,15 @@ export component Bar inherits Rectangle {
             width: parent.width * root.frac;
             background: ta.has-hover || root.dragging || root.accent-always ? root.hot-color : root.fill-color;
         }
+        if root.live: Rectangle {
+            width: parent.width * 0.3;
+            x: (parent.width + self.width) * root.live-phase - self.width;
+            background: @linear-gradient(90deg, root.fill-color.with-alpha(0) 0%, root.fill-color.with-alpha(0.5) 50%, root.fill-color.with-alpha(0) 100%);
+        }
     }
 
     Rectangle {
-        opacity: root.knob && (ta.has-hover || root.dragging) ? 1 : 0;
+        opacity: root.knob && !root.live && (ta.has-hover || root.dragging) ? 1 : 0;
         animate opacity {
             duration: 150ms;
             easing: ease-out;
@@ -973,7 +985,8 @@ export component Bar inherits Rectangle {
     }
 
     ta := TouchArea {
-        mouse-cursor: pointer;
+        enabled: !root.live;
+        mouse-cursor: root.live ? default : pointer;
         pointer-event(e) => {
             if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
                 root.drag-value = clamp(self.mouse-x / self.width, 0, 1) * root.maximum;

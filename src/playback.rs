@@ -622,7 +622,17 @@ impl App {
                 Some(i) => {
                     let mut history = q.tracks[..i.min(q.tracks.len())].to_vec();
                     history.reverse();
-                    (q.current().cloned(), q.tracks.get(i + 1..).map(|t| t.to_vec()).unwrap_or_default(), history)
+                    let mut upcoming = q.tracks.get(i + 1..).map(|t| t.to_vec()).unwrap_or_default();
+                    if q.live {
+                        // A station's plan repeats (a single song on a loop is the same row
+                        // over and over): each song is shown once, and not the one playing.
+                        let playing = q.current().map(|t| t.id.clone());
+                        let mut seen = std::collections::HashSet::new();
+                        upcoming.retain(|t| Some(&t.id) != playing.as_ref() && seen.insert(t.id.clone()));
+                        seen.clear();
+                        history.retain(|t| Some(&t.id) != playing.as_ref() && seen.insert(t.id.clone()));
+                    }
+                    (q.current().cloned(), upcoming, history)
                 }
                 None => (None, q.tracks.clone(), Vec::new()),
             }

@@ -139,6 +139,7 @@ impl App {
         };
         self.each_player(|p| {
             p.set_live(live.is_some());
+            p.set_live_name(live.clone().unwrap_or_default().into());
             p.set_radio(label.into());
         });
         self.refresh_fm_live();
