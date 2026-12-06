@@ -114,6 +114,7 @@ impl App {
             q.original = None;
             q.live = true;
         }
+        self.cfg.borrow_mut().fm_live = Some((station.id.clone(), label(&station)));
         *self.fm.borrow_mut() = Some(Live {
             id: station.id.clone(),
             name: label(&station),
@@ -130,8 +131,21 @@ impl App {
     pub fn stop_fm(&self) {
         if self.fm.borrow_mut().take().is_some() {
             self.q.borrow_mut().live = false;
+            self.cfg.borrow_mut().fm_live = None;
             self.fm_changed();
         }
+    }
+
+    /// After a restart: still on the station that was live. Nothing is known yet of its
+    /// clock, so Play tunes in afresh (see `fm_resume`).
+    pub fn restore_fm(&self) {
+        let Some((id, name)) = self.cfg.borrow().fm_live.clone() else { return };
+        if self.q.borrow().tracks.is_empty() {
+            return;
+        }
+        self.q.borrow_mut().live = true;
+        *self.fm.borrow_mut() = Some(Live { id, name, offset: 0, starts: Vec::new(), fetching: false });
+        self.fm_changed();
     }
 
     /// The player shows the station, and that it's live, instead of the queue's time left.
@@ -190,7 +204,8 @@ impl App {
         let arrived = self.tuner_heard();
         let (expected, left) = {
             let fm = self.fm.borrow();
-            let Some(live) = fm.as_ref() else { return };
+            // Restored after a restart and not tuned in yet: no clock to keep to.
+            let Some(live) = fm.as_ref().filter(|l| !l.starts.is_empty()) else { return };
             let q = self.q.borrow();
             let Some(i) = q.index else { return };
             let left = q.tracks.len().saturating_sub(i + 1);

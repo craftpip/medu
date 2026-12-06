@@ -1521,6 +1521,7 @@ impl App {
             p.set_shuffle(shuffle);
             p.set_repeat(repeat);
         });
+        self.restore_fm();
         self.now_playing_changed();
         self.refresh_queue();
     }

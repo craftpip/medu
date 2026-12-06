@@ -212,6 +212,9 @@ pub struct Config {
     pub cover_tap: bool,
     /// The show's display style: an index into `Show.styles` (ui/show.slint); 0 = Artwork
     pub show_style: i32,
+    /// The FM station that was live (id, and its name as the player shows it): after a
+    /// restart the player is still on it, and Play tunes in to what is on air then.
+    pub fm_live: Option<(String, String)>,
     /// 0 = hidden, 1 = queue
     pub panel: i32,
     pub offline: bool,
@@ -274,6 +277,7 @@ library: None,
             sidebar_art: 1,
             cover_tap: true,
             show_style: 0,
+            fm_live: None,
             panel: 1,
             offline: false,
             shuffle: false,
