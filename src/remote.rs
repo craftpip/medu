@@ -284,7 +284,11 @@ fn run(app: &Rc<App>, cmd: RemoteCommand) {
         RemoteCommand::Next => app.next(),
         RemoteCommand::Previous => app.previous(),
         RemoteCommand::Seek(s) => app.seek(s),
-        RemoteCommand::Stop => app.stop_playback(),
+        RemoteCommand::Stop => {
+            // A station stopped from elsewhere (it moved to another device) is left whole.
+            app.stop_fm();
+            app.stop_playback();
+        }
         RemoteCommand::SetVolume(v) => app.set_volume_remote(v as f32 / 100.0),
         RemoteCommand::VolumeUp => app.set_volume_remote(app.cfg.borrow().volume + 0.05),
         RemoteCommand::VolumeDown => app.set_volume_remote(app.cfg.borrow().volume - 0.05),

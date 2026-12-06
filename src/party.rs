@@ -64,6 +64,9 @@ pub struct Device {
     pub last_updated: f64,
     /// How many tracks its queue has (`now_playing.queue_length`): a new queue changes it.
     pub queue_length: usize,
+    /// A station this device has been asked to tune in to: (station id, request id, when,
+    /// in Unix seconds).
+    pub tune: Option<(String, String, f64)>,
 }
 
 impl Device {
@@ -130,6 +133,7 @@ pub fn parse_devices(json: &str) -> Result<Vec<Device>> {
                 volume: d["volume"].as_u64().map(|v| v.min(100) as u8),
                 now: now_playing(&d["now_playing"]),
                 resume: now_playing(&d["resume"]),
+                tune: d["tune"]["station_id"].as_str().zip(d["tune"]["request"].as_str()).map(|(s, r)| (s.to_string(), r.to_string(), d["tune"]["at"].as_f64().unwrap_or(0.0))),
                 last_seen: d["last_seen"].as_f64().unwrap_or(0.0),
                 active: d["active"].as_bool().unwrap_or(false),
                 shuffle: d["shuffle"].as_bool().unwrap_or(false),
@@ -536,6 +540,18 @@ impl App {
     }
 
     pub fn party_update(self: &Rc<Self>, devices: Vec<Device>) {
+        // A station moved here from another device: tune in, here.
+        let own = self.own_device_id();
+        if let Some((station, request, at)) = devices.iter().find(|d| d.id == own).and_then(|d| d.tune.clone()) {
+            let new = TUNED.with(|t| t.borrow_mut().insert(request));
+            // Only a fresh request: one a restart finds still listed was meant for before.
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+            if new && (now - at).abs() < 20.0 {
+                self.set_target(None);
+                self.tune_fm(station);
+                self.party_hold.set(Some(Instant::now() + Duration::from_secs(5)));
+            }
+        }
         let current = self.remote_target();
         let held = self.party_hold.get().map(|t| t > Instant::now()).unwrap_or(false);
         let next = if held {
@@ -1317,6 +1333,11 @@ impl App {
     }
 }
 
+thread_local! {
+    /// Tune requests already acted on (each is in the device list for a minute).
+    static TUNED: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(Default::default());
+}
+
 /// `http://host` → `ws://host/backend/v1/devices/socket`.
 fn devices_socket_url(server: &str) -> String {
     let base = server.trim_end_matches('/');
@@ -1393,6 +1414,14 @@ mod tests {
         let fm = d.iter().find(|d| d.id == "p").unwrap().now.as_ref().unwrap().fm.clone().unwrap();
         assert_eq!((fm.id.as_str(), fm.label().as_str()), ("st", "97.9 Flash FM"));
         assert!(d.iter().find(|d| d.id == "q").unwrap().now.as_ref().unwrap().fm.is_none());
+    }
+
+    #[test]
+    fn a_tune_request_is_read() {
+        let json = r#"{"devices":[{"device_id":"me","name":"Desk","online":true,"current":true,"tune":{"station_id":"st","request":"r1","at":1700000000.5}},{"device_id":"p","name":"Phone","online":true,"tune":null}]}"#;
+        let d = super::parse_devices(json).unwrap();
+        assert_eq!(d.iter().find(|d| d.id == "me").unwrap().tune, Some(("st".into(), "r1".into(), 1700000000.5)));
+        assert!(d.iter().find(|d| d.id == "p").unwrap().tune.is_none());
     }
     use super::*;
 
