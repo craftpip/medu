@@ -2452,6 +2452,8 @@ component MiniView inherits Rectangle {
                     hunting: Player.live-loading;
                     needle: Tuner.needle;
                     marks: Tuner.marks;
+                    low: Tuner.low;
+                    high: Tuner.high;
                     enabled: Tuner.ready && Tuner.on;
                     accent: root.accent;
                     moved(mhz) => {

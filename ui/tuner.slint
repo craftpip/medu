@@ -15,6 +15,9 @@ export global Tuner {
     // Where the needle is (MHz).
     in property <float> needle: 87.5;
     in property <[TunerMark]> marks;
+    // The dial's range (MHz): the FM band, or wider to take in every station's number.
+    in property <float> low: 87.5;
+    in property <float> high: 108;
     // The needle's frequency as the display shows it: "98.3".
     in property <string> frequency: "87.5";
     // The station under the needle ("" between stations) and the song on air there.
@@ -55,8 +58,12 @@ export component MiniDial inherits Rectangle {
     callback moved(float);
     callback released(float);
     callback step(int);
-    property <float> low: 87.5;
-    property <float> span: 20.5;
+    in property <float> low: 87.5;
+    in property <float> high: 108;
+    property <float> span: max(1, root.high - root.low);
+    // Numbers every 4 MHz on the FM band, further apart on a wider dial.
+    property <int> every: root.span > 30 ? 8 : 4;
+    property <float> first-number: Math.ceil(root.low / root.every) * root.every;
     // The scale's line sits exactly where the seek bar's does, so one turns into the other
     // in place; the readout is where the bar's times are.
     in property <length> line-y: 7px;
@@ -96,10 +103,11 @@ export component MiniDial inherits Rectangle {
         background: root.ink.with-alpha(0.55);
     }
 
-    for i in 42: Rectangle {
-        property <bool> whole: mod(i, 2) == 1;
-        property <bool> numbered: whole && mod((i - 1) / 2, 4) == 0;
-        x: root.at(87.5 + i * 0.5) - 0.5px;
+    for i in Math.floor(root.span * 2) + 1: Rectangle {
+        property <float> mhz: root.low + i * 0.5;
+        property <bool> whole: Math.floor(mhz) == mhz;
+        property <bool> numbered: whole && mod(Math.round(mhz), root.every) == 0;
+        x: root.at(mhz) - 0.5px;
         y: root.line-y;
         width: 1px;
         height: numbered ? 9px : whole ? 6px : 3px;
@@ -107,10 +115,10 @@ export component MiniDial inherits Rectangle {
     }
 
     // 88, 92, … 108
-    for i in 6: Text {
-        x: clamp(root.at(88 + i * 4) - self.width / 2, 0px, root.width - self.width);
+    for i in Math.floor((root.low + root.span - root.first-number) / root.every) + 1: Text {
+        x: clamp(root.at(root.first-number + i * root.every) - self.width / 2, 0px, root.width - self.width);
         y: root.line-y + 11px;
-        text: 88 + i * 4;
+        text: root.first-number + i * root.every;
         color: root.ink.with-alpha(0.6);
         font-size: 9px;
         font-weight: 600;

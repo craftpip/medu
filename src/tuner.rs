@@ -14,8 +14,21 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// The FM band, in tenths of a MHz: 87.5 to 108.0.
-const BAND: (i32, i32) = (875, 1080);
+/// The FM band, in tenths of a MHz: 87.5 to 108.0. The dial reaches further when a station
+/// is given a frequency outside it (an administrator's "69.7"), so every station sits at its
+/// own number and they follow one another up the dial in order.
+const FM_BAND: (i32, i32) = (875, 1080);
+/// Frequencies taken as meant for the dial at all (tenths of a MHz).
+const ANY: (i32, i32) = (500, 1500);
+
+thread_local! {
+    static BAND_NOW: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new(FM_BAND) };
+}
+
+/// The dial's range now, in tenths of a MHz.
+pub fn band() -> (i32, i32) {
+    BAND_NOW.with(|b| b.get())
+}
 /// Stations given no frequency of their own are placed at least this far from the others
 /// (tenths of a MHz), so each has clear static on both sides.
 const SPACING: i32 = 8;
@@ -42,18 +55,18 @@ pub fn wanted(frequency: &str) -> Option<i32> {
     let number: String = frequency.trim().chars().take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ',')).collect();
     let mhz: f64 = number.replace(',', ".").parse().ok()?;
     let tenths = (mhz * 10.0).round() as i32;
-    (BAND.0..=BAND.1).contains(&tenths).then_some(tenths)
+    (ANY.0..=ANY.1).contains(&tenths).then_some(tenths)
 }
 
 /// A place on the band from a station's id alone (FNV-1a, so the same on every run and build).
 fn from_id(id: &str) -> i32 {
     let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
-    BAND.0 + (hash % (BAND.1 - BAND.0 + 1) as u64) as i32
+    band().0 + (hash % (band().1 - band().0 + 1) as u64) as i32
 }
 
 /// The free place nearest `want`: at least `spacing` from every place taken (upwards first).
 fn free_near(want: i32, taken: &[i32], spacing: i32) -> Option<i32> {
-    (0..=BAND.1 - BAND.0).flat_map(|k| [want + k, want - k]).find(|t| (BAND.0..=BAND.1).contains(t) && taken.iter().all(|p| (p - t).abs() >= spacing))
+    (0..=band().1 - band().0).flat_map(|k| [want + k, want - k]).find(|t| (band().0..=band().1).contains(t) && taken.iter().all(|p| (p - t).abs() >= spacing))
 }
 
 /// Where each station sits on the dial, in tenths of a MHz, for `(id, frequency)` pairs.
@@ -64,11 +77,16 @@ fn free_near(want: i32, taken: &[i32], spacing: i32) -> Option<i32> {
 /// answer depends only on the set of stations, not their order, so a station is found at the
 /// same frequency every time.
 pub fn place(stations: &[(&str, &str)]) -> Vec<i32> {
+    // The dial covers the FM band and every station given a number, in whole MHz.
+    let given: Vec<i32> = stations.iter().filter_map(|s| wanted(s.1)).collect();
+    let lo = given.iter().filter(|t| **t < FM_BAND.0).map(|t| (t - 5).div_euclid(10) * 10).min().unwrap_or(FM_BAND.0);
+    let hi = given.iter().filter(|t| **t > FM_BAND.1).map(|t| (t + 14).div_euclid(10) * 10).max().unwrap_or(FM_BAND.1);
+    BAND_NOW.with(|b| b.set((lo, hi)));
     let mut order: Vec<usize> = (0..stations.len()).collect();
     // Those with a frequency of their own choose first, then by id.
     order.sort_by_key(|i| (wanted(stations[*i].1).is_none(), stations[*i].0, stations[*i].1));
     let mut taken: Vec<i32> = Vec::with_capacity(stations.len());
-    let mut places = vec![BAND.0; stations.len()];
+    let mut places = vec![band().0; stations.len()];
     for i in order {
         let (id, frequency) = stations[i];
         let given = wanted(frequency);
@@ -103,7 +121,7 @@ pub fn nearest(places: &[f32], needle: f32) -> Option<(usize, f32)> {
 
 /// Where the needle waits before it has been moved: the middle of the widest empty stretch.
 pub fn home(places: &[f32]) -> f32 {
-    let (lo, hi) = (BAND.0 as f32 / 10.0, BAND.1 as f32 / 10.0);
+    let (lo, hi) = (band().0 as f32 / 10.0, band().1 as f32 / 10.0);
     let mut edges: Vec<f32> = places.to_vec();
     edges.extend([lo, hi]);
     edges.sort_by(f32::total_cmp);
@@ -112,7 +130,7 @@ pub fn home(places: &[f32]) -> f32 {
 }
 
 fn clamp(mhz: f32) -> f32 {
-    mhz.clamp(BAND.0 as f32 / 10.0, BAND.1 as f32 / 10.0)
+    mhz.clamp(band().0 as f32 / 10.0, band().1 as f32 / 10.0)
 }
 
 /// The dial's state.
@@ -411,7 +429,7 @@ impl App {
         }
         let needle = d.needle.get();
         if d.heard_at.replace(needle) != needle {
-            self.engine.set_needle((needle - BAND.0 as f32 / 10.0) / ((BAND.1 - BAND.0) as f32 / 10.0));
+            self.engine.set_needle((needle - band().0 as f32 / 10.0) / ((band().1 - band().0) as f32 / 10.0));
         }
         let note = if on_screen { self.tuner_note() } else { String::new() };
         let active = on_screen && note.is_empty();
@@ -510,9 +528,12 @@ impl App {
             .collect();
         let live_mhz = live.as_ref().and_then(|id| d.place_of(id)).unwrap_or(0.0);
         self.each_player(|p| p.set_live_mhz(live_mhz));
+        let (lo, hi) = band();
         self.each_tuner(|t| {
             use slint::Model;
-            t.set_needle(if needle == 0.0 { BAND.0 as f32 / 10.0 } else { needle });
+            t.set_low(lo as f32 / 10.0);
+            t.set_high(hi as f32 / 10.0);
+            t.set_needle(if needle == 0.0 { band().0 as f32 / 10.0 } else { needle });
             t.set_frequency(format!("{needle:.1}").into());
             t.set_station(name.into());
             t.set_title(title.as_str().into());
@@ -585,13 +606,27 @@ mod tests {
     }
 
     #[test]
+    fn a_dial_wide_enough_for_every_station_keeps_them_in_order() {
+        let stations = [("a", "97.5"), ("b", "69.7"), ("c", "67.420"), ("d", "90.4")];
+        let places = place(&stations);
+        assert_eq!(places, vec![975, 697, 674, 904]);
+        assert_eq!(band(), (660, 1080));
+        // Back to the FM band once no station is off it.
+        place(&[("a", "97.5")]);
+        assert_eq!(band(), FM_BAND);
+    }
+
+    #[test]
     fn a_typed_frequency_is_used_when_it_is_on_the_band() {
         assert_eq!(wanted("98.3"), Some(983));
         assert_eq!(wanted(" 98,3 FM"), Some(983));
         assert_eq!(wanted("87.5"), Some(875));
         assert_eq!(wanted("108"), Some(1080));
-        assert_eq!(wanted("108.1"), None);
-        assert_eq!(wanted("87.4"), None);
+        // Off the FM band but plainly a frequency: the dial widens to take it in.
+        assert_eq!(wanted("108.1"), Some(1081));
+        assert_eq!(wanted("69.7"), Some(697));
+        assert_eq!(wanted("67.420"), Some(674));
+        assert_eq!(wanted("49.9"), None);
         assert_eq!(wanted("1035"), None);
         assert_eq!(wanted(""), None);
         assert_eq!(wanted("Rock FM"), None);
@@ -607,7 +642,7 @@ mod tests {
         assert_eq!(places[2], 1015);
         // Close to "c", but it is where it was put: the dial shows it there.
         assert_eq!(places[3], 1017);
-        assert!(places.iter().all(|p| (BAND.0..=BAND.1).contains(p)), "{places:?}");
+        assert!(places.iter().all(|p| (band().0..=band().1).contains(p)), "{places:?}");
         // Those without a frequency keep clear of everything.
         for i in [1, 4, 5] {
             assert!(places.iter().enumerate().all(|(j, p)| j == i || (p - places[i]).abs() >= SPACING), "{places:?}");
@@ -646,7 +681,7 @@ mod tests {
         let ids: Vec<String> = (0..60).map(|i| format!("station-{i}")).collect();
         let stations: Vec<(&str, &str)> = ids.iter().map(|i| (i.as_str(), "")).collect();
         let places = place(&stations);
-        assert!(places.iter().all(|p| (BAND.0..=BAND.1).contains(p)));
+        assert!(places.iter().all(|p| (band().0..=band().1).contains(p)));
         // More than fit at the full spacing: closer together, but never on top of each other.
         assert!(apart(&places) >= 1, "{places:?}");
         let few: Vec<(&str, &str)> = stations[..20].to_vec();
