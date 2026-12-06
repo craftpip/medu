@@ -1,8 +1,8 @@
-// The show: the mini player's full-screen mode. What is playing, large, for a monitor or TV left on while the music plays.
+// The show: a mode of the mini player, in a larger window. What is playing, drawn large.
 import { Player, Icons } from "common.slint";
 
 export global Show {
-    // The mini player is in this mode (and its window full screen).
+    // The mini player is in this mode (and its window at the show's size).
     in-out property <bool> active;
     // The display styles, in the menu's order; `style` is an index into them (Config.show_style).
     // A new style is a name here and a component under "The styles" in ShowView.
@@ -21,40 +21,11 @@ export global Show {
     callback track-changed();
 }
 
-// The button in the top right corner of a cover that switches to the show. `shown` = the cover is hovered.
-export component CoverExpand inherits Rectangle {
-    in property <bool> shown;
-    in property <length> inset: 8px;
-    Rectangle {
-        x: parent.width - self.width - root.inset;
-        y: root.inset;
-        width: 30px;
-        height: 30px;
-        border-radius: 15px;
-        background: ta.pressed ? #000000d8 : ta.has-hover ? #000000b8 : #00000088;
-        opacity: root.shown || ta.has-hover ? 1 : 0;
-        animate opacity { duration: 120ms; }
-        ta := TouchArea {
-            mouse-cursor: pointer;
-            clicked => {
-                Player.switch-show();
-            }
-        }
-
-        Image {
-            source: Icons.expand;
-            colorize: white;
-            width: 15px;
-            height: 15px;
-        }
-    }
-}
-
 // Style 0: the cover, large, over its own colours, with the song's name under it.
 component ArtworkStyle inherits Rectangle {
     in property <color> accent;
     // Everything is sized from the screen's height (a narrow window: from its width).
-    property <length> u: min(self.height, self.width * 0.6);
+    property <length> u: min(self.height * 0.85, self.width);
     property <length> side: self.u * 0.52;
     // Long names take smaller type, and wrap onto a second line (the longest, a third).
     property <int> letters: Player.title.character-count;
@@ -127,7 +98,7 @@ component ArtworkStyle inherits Rectangle {
         }
 
         Text {
-            text: Player.artist;
+            text: Player.live ? Player.live-name : Player.artist;
             color: #ffffffd0;
             font-size: root.u * 0.03;
             font-weight: 500;
@@ -186,7 +157,7 @@ component ShowControl inherits Rectangle {
     @children
 }
 
-// The mini player's third face, drawn over the ordinary one while its window is full screen.
+// The mini player's third face, drawn over the ordinary one while it is in that mode.
 export component ShowView inherits Rectangle {
     // The tones glide from one cover's colours to the next.
     property <color> bg: Player.art-bg;

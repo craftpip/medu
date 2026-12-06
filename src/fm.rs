@@ -74,6 +74,7 @@ impl App {
             return;
         };
         self.toast_busy("Tuning in…", "");
+        self.tuner_tuning();
         self.task(|app| async move {
             let asked = local_ms();
             let want = id.clone();

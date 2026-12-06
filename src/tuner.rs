@@ -25,11 +25,11 @@ pub const FULL: f32 = 0.05;
 /// dial here pulls the needle onto it, as a set's AFC did.
 pub const LOCK: f32 = 0.15;
 /// Beyond this the station is gone: nothing of it is heard, and it is left.
-pub const CAPTURE: f32 = 0.30;
+pub const CAPTURE: f32 = 0.34;
 /// The needle rests this long on a station before the server is asked for it.
 const REST: Duration = Duration::from_millis(300);
 /// A station that has been left is stopped once its music has faded.
-const FADE: Duration = Duration::from_millis(150);
+const FADE: Duration = Duration::from_millis(350);
 /// The meter gives the seek bar its place back this long after the dial was last touched,
 /// once the station is playing.
 const SETTLE: Duration = Duration::from_millis(2500);
@@ -129,6 +129,13 @@ pub struct Dial {
     on_screen: Cell<bool>,
     /// The mini player is showing the meter in place of its seek bar.
     meter: Cell<bool>,
+    /// The needle's place as the audio engine last heard it.
+    heard_at: Cell<f32>,
+    /// A station is being tuned in, from wherever it was asked for: the track that was
+    /// playing then, and when. Static covers the wait.
+    tuning: Cell<Option<(u64, Instant)>>,
+    /// What the players were last told about the station being on its way.
+    loading: Cell<bool>,
     /// When the dial was last touched.
     touched: Cell<Option<Instant>>,
     idle: slint::Timer,
@@ -306,9 +313,19 @@ impl App {
         self.tuner_move(tenths as f32 / 10.0);
     }
 
+    /// A station is being asked for (the dial, a tile, Next or Previous, or resuming one).
+    pub fn tuner_tuning(&self) {
+        let token = self.q.borrow().token;
+        self.tuner.tuning.set(Some((token, Instant::now())));
+        self.tuner_sync(false);
+    }
+
     /// A station the dial asked for couldn't be tuned in.
     pub fn tuner_failed(&self, id: &str) {
         let d = &self.tuner;
+        if d.tuning.take().is_some() {
+            self.tuner_sync(false);
+        }
         let asked = d.dialled.borrow().iter().position(|i| i == id);
         if let Some(i) = asked {
             d.dialled.borrow_mut().remove(i);
@@ -365,6 +382,9 @@ impl App {
             }
         }
         let needle = d.needle.get();
+        if d.heard_at.replace(needle) != needle {
+            self.engine.set_needle((needle - BAND.0 as f32 / 10.0) / ((BAND.1 - BAND.0) as f32 / 10.0));
+        }
         let note = if on_screen { self.tuner_note() } else { String::new() };
         let active = on_screen && note.is_empty();
         let places: Vec<f32> = d.places.borrow().iter().map(|(_, p)| *p).collect();
@@ -400,8 +420,18 @@ impl App {
         };
         // The station's music has reached the speakers (not still being fetched or buffered).
         let heard = live.is_some() && loaded && playing && d.started.get() == token && !d.buffering.get();
+        // One being tuned in has arrived when a new track is heard (or it has taken too long).
+        let tuning = d.tuning.get().filter(|(was, at)| at.elapsed() < Duration::from_secs(15) && !(heard && token != *was));
+        d.tuning.set(tuning);
+        let loading = tuning.is_some() || (live.is_some() && playing && !heard);
+        if d.loading.replace(loading) != loading {
+            self.each_player(|p| p.set_live_loading(loading));
+        }
         let (music, fade) = mix(live_off.map(signal).unwrap_or(1.0));
-        let hiss = if !active || (loaded && playing && live.is_none()) || (live.is_some() && !playing) {
+        let hiss = if tuning.is_some() {
+            // Static covers the wait, as on a radio, wherever the station was asked for.
+            1.0
+        } else if !active || (loaded && playing && live.is_none()) || (live.is_some() && !playing) {
             // Off screen, other music playing, or the station paused: no static.
             0.0
         } else if heard {
@@ -410,7 +440,8 @@ impl App {
             // Nothing tuned, or a station still on its way: static covers the wait.
             1.0
         };
-        let music = if active && live.is_some() { music } else { 1.0 };
+        // What was playing gives way to the static at once.
+        let music = if tuning.is_some() { 0.0 } else if active && live.is_some() { music } else { 1.0 };
         if d.asked.replace((hiss, music)) != (hiss, music) {
             self.engine.set_static(hiss);
             self.engine.set_music_level(music);

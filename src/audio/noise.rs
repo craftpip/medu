@@ -7,11 +7,11 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// The static's RMS at full level, relative to full scale: about -32 dBFS. Music mastered
-/// for streaming sits near -14 to -18 dBFS, so the hiss is some 15 dB under it.
-pub const STATIC_RMS: f32 = 0.025;
+/// The static's RMS at full level, relative to full scale: about -24 dBFS. Music mastered
+/// for streaming sits near -14 to -18 dBFS, so the hiss is plainly heard but still under it.
+pub const STATIC_RMS: f32 = 0.06;
 /// How long a level takes to go all the way from 0 to 1 (seconds).
-pub const RAMP_SECS: f32 = 0.05;
+pub const RAMP_SECS: f32 = 0.2;
 /// Below this the hiss is rumble an FM set never passed on (Hz).
 const LOW_CUT: f32 = 600.0;
 /// Above this it rolls off, as after a receiver's de-emphasis: a rush, not a sizzle (Hz).
@@ -27,12 +27,16 @@ pub struct Levels {
     music: AtomicU32,
     hiss_now: AtomicU32,
     music_now: AtomicU32,
+    /// Where the needle is on the band (0 to 1): the static sounds different all the way along.
+    place: AtomicU32,
+    /// How far the needle has moved since the callback last looked (thousandths of the band).
+    stir: AtomicU32,
 }
 
 impl Default for Levels {
     fn default() -> Self {
         let (off, full) = (0f32.to_bits(), 1f32.to_bits());
-        Levels { hiss: AtomicU32::new(off), music: AtomicU32::new(full), hiss_now: AtomicU32::new(off), music_now: AtomicU32::new(full) }
+        Levels { hiss: AtomicU32::new(off), music: AtomicU32::new(full), hiss_now: AtomicU32::new(off), music_now: AtomicU32::new(full), place: AtomicU32::new(0.5f32.to_bits()), stir: AtomicU32::new(0) }
     }
 }
 
@@ -43,6 +47,16 @@ impl Levels {
     }
     pub fn set_music(&self, level: f32) {
         self.music.store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+    /// The needle moved to `place` (0 to 1 along the band).
+    pub fn set_place(&self, place: f32) {
+        let place = place.clamp(0.0, 1.0);
+        let was = f32::from_bits(self.place.swap(place.to_bits(), Ordering::Relaxed));
+        self.stir.fetch_add(((place - was).abs() * 1000.0) as u32, Ordering::Relaxed);
+    }
+    /// For the callback: where the needle is, and how far it has moved since last asked.
+    pub fn needle(&self) -> (f32, f32) {
+        (f32::from_bits(self.place.load(Ordering::Relaxed)), self.stir.swap(0, Ordering::Relaxed) as f32 / 1000.0)
     }
     pub fn hiss(&self) -> f32 {
         f32::from_bits(self.hiss.load(Ordering::Relaxed))
@@ -103,6 +117,12 @@ pub struct Static {
     pop_decay: f32,
     /// A crackle starts when a random number falls under this.
     pop_odds: u32,
+    /// The needle's doing: the low-pass the hiss is heading for (it wanders along the band),
+    /// and the stir a moving needle makes (more crackle, a swell), which dies away.
+    rate: f32,
+    low_to: f32,
+    stir: f32,
+    stir_decay: f32,
 }
 
 impl Static {
@@ -122,7 +142,12 @@ impl Static {
             pop: 0.0,
             pop_decay: (-1.0 / (POP_SECS * r)).exp(),
             pop_odds: (POPS_PER_SEC / r * u32::MAX as f32) as u32,
+            rate: r,
+            low_to: 0.0,
+            stir: 0.0,
+            stir_decay: (-1.0 / (0.25 * r)).exp(),
         };
+        s.low_to = s.low;
         // The filters pass a different share of the noise at each sample rate: measure what
         // comes out (here, not in the callback) and scale it to the level we promise.
         let n = 32_768;
@@ -159,12 +184,15 @@ impl Static {
     fn raw(&mut self) -> (f32, f32) {
         const UNIT: f32 = 1.0 / 2_147_483_648.0;
         let trigger = self.rand();
-        if trigger < self.pop_odds {
+        // Sweeping the dial crackles: up to twenty times as often while the needle moves.
+        if trigger < self.pop_odds.saturating_mul(1 + (self.stir * 19.0) as u32) {
             // Either way up, two to four times the noise's peak: a tick, not a bang.
             let size = 2.0 + (trigger & 0xff) as f32 / 128.0;
             self.pop = if trigger & 0x100 == 0 { size } else { -size };
         }
         self.pop *= self.pop_decay;
+        self.stir *= self.stir_decay;
+        self.low += (self.low_to - self.low) * 0.002;
         let l = self.rand() as i32 as f32 * UNIT + self.pop;
         let r = self.rand() as i32 as f32 * UNIT + self.pop;
         (self.shape(0, l), self.shape(1, r))
@@ -176,10 +204,22 @@ impl Static {
         target <= 0.0 && self.level.now <= 0.0
     }
 
+    /// Once a buffer: where the needle is on the band (0 to 1) and how far it has just moved.
+    /// The hiss is duller in some places and sharper in others, as the band is, and a
+    /// moving needle stirs it up.
+    pub fn tune(&mut self, place: f32, moved: f32) {
+        // A slow wander with a quicker ripple on it: no two places sound quite alike.
+        let t = 0.5 + 0.32 * (place * 23.0).sin() + 0.18 * (place * 71.0).sin();
+        let cut = (1800.0 + 7200.0 * t.clamp(0.0, 1.0)).min(self.rate * 0.45);
+        self.low_to = 1.0 - (-2.0 * std::f32::consts::PI * cut / self.rate).exp();
+        self.stir = (self.stir + moved * 12.0).min(1.0);
+    }
+
     /// The next stereo frame, with the level one step nearer `target`.
     #[inline]
     pub fn next(&mut self, target: f32) -> (f32, f32) {
-        let g = self.gain * self.level.next(target);
+        // A stirred needle swells the hiss by up to a third.
+        let g = self.gain * self.level.next(target) * (1.0 + 0.35 * self.stir);
         let (l, r) = self.raw();
         (l * g, r * g)
     }
@@ -254,7 +294,7 @@ mod tests {
         let mean = x.iter().map(|s| *s as f64).sum::<f64>() / x.len() as f64;
         assert!(mean.abs() < 1e-4, "DC offset {mean}");
         let peak = x.iter().fold(0f32, |m, s| m.max(s.abs()));
-        assert!(peak < 0.3, "peak {peak}");
+        assert!(peak < 0.8, "peak {peak}");
         // It does crackle: something stands well clear of the hiss.
         assert!(peak > 5.0 * STATIC_RMS, "peak {peak}");
     }
@@ -300,7 +340,7 @@ mod tests {
             x.chunks_exact(2).zip(x.chunks_exact(2).skip(1)).map(|(a, b)| (b[0] - a[0]).abs()).fold(0f32, f32::max)
         };
         assert!(s.silent(0.0));
-        let up = run(&mut s, 1.0, rate as usize / 10);
+        let up = run(&mut s, 1.0, (RAMP_SECS * rate as f32) as usize + 2);
         assert!(up[..2 * 24].iter().all(|v| v.abs() < 0.002), "a burst as the static starts");
         let mut prev = 0.0;
         for f in up.chunks_exact(2) {

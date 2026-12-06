@@ -516,6 +516,8 @@ export global Player {
     in property <string> live-name;
     // Its place on the dial (MHz); 0 when not known.
     in property <float> live-mhz;
+    // The station is on its way: being fetched or buffered.
+    in property <bool> live-loading;
     callback clear-upcoming();
     callback show-main();
     in-out property <float> unmuted: 0.8;
@@ -612,7 +614,7 @@ export global Player {
     // Open or close the mini player window (the main window is untouched).
     callback switch-mini();
     callback switch-full();
-    // The third mode, after the main window and the mini player: the show (ui/show.slint), full screen.
+    // The third mode, after the main window and the mini player: the show (ui/show.slint), in a larger window.
     callback switch-show();
 }
 
@@ -944,11 +946,19 @@ export component Bar inherits Rectangle {
     // Not the accent: the gray default made the played part and the hover too faint to read.
     in property <color> hot-color: Theme.text;
     in property <color> knob-color: Theme.text;
-    // Live (an FM station): there is no place to show or move to. A soft light drifts along
-    // the bar while it plays, and rests in the middle when paused.
+    // Live (an FM station): there is no place to show or move to. While it plays, colour
+    // flows along the whole bar (still when paused). While the station is on its way, a
+    // light runs along the bar instead.
     in property <bool> live;
     in property <bool> live-moving: true;
-    property <float> live-phase: root.live && root.live-moving ? mod(animation-tick(), 3600ms) / 3600ms : 0.5;
+    in property <bool> live-loading;
+    in property <color> live-color: Theme.accent;
+    property <float> live-phase: root.live && root.live-loading ? mod(animation-tick(), 1400ms) / 1400ms : 0.5;
+    property <angle> live-turn: root.live && root.live-moving && !root.live-loading ? mod(animation-tick(), 6s) / 6s * 360deg : 0deg;
+    // How far towards the live colour the bar is at stop `i` of five.
+    pure function tide(i: int) -> color {
+        return root.fill-color.with-alpha(0.55).mix(root.live-color, 0.5 + 0.5 * sin(root.live-turn - i * 80deg));
+    }
     out property <bool> dragging: ta.pressed && !root.live;
     property <float> drag-value;
     property <float> shown: dragging ? drag-value : value;
@@ -967,10 +977,13 @@ export component Bar inherits Rectangle {
             width: parent.width * root.frac;
             background: ta.has-hover || root.dragging || root.accent-always ? root.hot-color : root.fill-color;
         }
-        if root.live: Rectangle {
+        if root.live && !root.live-loading: Rectangle {
+            background: @linear-gradient(90deg, root.tide(0) 0%, root.tide(1) 25%, root.tide(2) 50%, root.tide(3) 75%, root.tide(4) 100%);
+        }
+        if root.live && root.live-loading: Rectangle {
             width: parent.width * 0.3;
             x: (parent.width + self.width) * root.live-phase - self.width;
-            background: @linear-gradient(90deg, root.fill-color.with-alpha(0) 0%, root.fill-color.with-alpha(0.5) 50%, root.fill-color.with-alpha(0) 100%);
+            background: @linear-gradient(90deg, root.fill-color.with-alpha(0) 0%, root.fill-color.with-alpha(0.6) 50%, root.fill-color.with-alpha(0) 100%);
         }
     }
 

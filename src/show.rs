@@ -1,7 +1,6 @@
 //! The show: the player's third mode, after the main window and the mini player. The mini
-//! player's window goes full screen and draws what is playing large (ui/show.slint), for a
-//! monitor or TV left on while the music plays. Leaving it is only leaving full screen, so
-//! the window system puts the mini player back at the size and place it had.
+//! player's window grows to the show's size and draws what is playing large (ui/show.slint).
+//! Leaving it puts the window back at the mini player's size.
 
 use crate::app::{with_app, App};
 use crate::*;
@@ -28,6 +27,10 @@ pub fn wire(app: &Rc<App>) {
     });
 }
 
+/// The window's size as the mini player and as the show: each always opens at its own.
+const MINI_SIZE: (f32, f32) = (380.0, 660.0);
+const SHOW_SIZE: (f32, f32) = (620.0, 740.0);
+
 /// A saved style that this version does not have (an older build, an edited file) is the first one.
 fn valid_style(saved: i32, count: usize) -> i32 {
     if saved >= 0 && (saved as usize) < count { saved } else { 0 }
@@ -41,7 +44,7 @@ impl App {
         show.set_menu_open(false);
         show.set_active(true);
         self.show_player_window();
-        self.mini.window().set_fullscreen(true);
+        self.mini.window().set_size(slint::LogicalSize::new(SHOW_SIZE.0, SHOW_SIZE.1));
         load_art(self);
     }
 
@@ -52,7 +55,7 @@ impl App {
             return;
         }
         show.set_active(false);
-        self.mini.window().set_fullscreen(false);
+        self.mini.window().set_size(slint::LogicalSize::new(MINI_SIZE.0, MINI_SIZE.1));
         // The large cover is only worth its memory while it is on screen.
         show.set_has_art(false);
         show.set_art(Image::default());

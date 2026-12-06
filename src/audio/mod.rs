@@ -151,6 +151,10 @@ impl Engine {
         *self.eq.lock().unwrap() = s;
         self.eq_gen.fetch_add(1, Ordering::SeqCst);
     }
+    /// Where the tuner's needle is along the band, 0 to 1: the static changes with it.
+    pub fn set_needle(&self, place: f32) {
+        self.out.tuner.set_place(place);
+    }
     /// FM static (the tuner between stations), 0 to 1; it plays with or without a track.
     pub fn set_static(&self, level: f32) {
         if self.out.tuner.set_hiss(level) <= 0.0 && level > 0.0 {
@@ -202,6 +206,11 @@ impl Callback {
         let target = if paused { 0.0 } else { 1.0 };
         let volume = f32::from_bits(self.out.volume.load(Ordering::Relaxed));
         let (hiss, music) = (self.out.tuner.hiss(), self.out.tuner.music());
+        if !self.hiss.silent(hiss) {
+            // Once a buffer: the static follows the needle.
+            let (place, moved) = self.out.tuner.needle();
+            self.hiss.tune(place, moved);
+        }
         let mut taken = 0u64;
         for frame in data.chunks_mut(ch) {
             let (mut l, mut r) = (0.0f32, 0.0f32);

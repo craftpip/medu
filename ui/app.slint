@@ -4,7 +4,7 @@ import { MenuOverlay } from "menu.slint";
 import { SidebarMarquee } from "sidebar-marquee.slint";
 import { Theme, Fmt, Nav, Lib, Player, Prefs, Auth, Toast, Ctx, Party, PartyDevice, Sort, SortOption, Icons, Card, TrackRow, DownloadJob, NamedId, IconButton, Pill, Bar, Art, Ico, VolumeWheel, Heading, Toggle, FadeIn, Select } from "common.slint";
 import { Echo, EchoTarget, EchoLive, EchoReceiverRow, EchoButton, EchoPanel, EchoSettings, EchoSendBar } from "echo.slint";
-import { Show, ShowView, CoverExpand } from "show.slint";
+import { Show, ShowView } from "show.slint";
 import { Tuner, TunerMark, MiniDial } from "tuner.slint";
 import { TrackRowView, HomePage, GridPage, TracksPage, RadioPage, FmPage, FavoritesPage, HistoryPage, DownloadedPage, DownloadingPage, SearchPage, SimilarPage, DetailPage, ArtistPage, Empty } from "views.slint";
 
@@ -482,12 +482,6 @@ component Sidebar inherits Rectangle {
                         height: 34px;
                     }
                 }
-
-                // Opens the show (ui/show.slint).
-                if Player.has-track: CoverExpand {
-                    shown: cover.has-hover;
-                    inset: 6px;
-                }
             }
         }
 
@@ -518,7 +512,7 @@ component Sidebar inherits Rectangle {
                         }
                     }
                     SidebarMarquee {
-                        text: Player.artist;
+                        text: Player.live ? Player.live-name : Player.artist;
                         restart-key: Player.track-id;
                         text-color: artist-link.has-hover && Player.artist-id != "" ? Theme.text : Theme.text-dim;
                     }
@@ -539,6 +533,7 @@ component Sidebar inherits Rectangle {
                 thickness: 4px;
                 live: Player.live;
                 live-moving: Player.playing;
+                live-loading: Player.live-loading;
                 value: Player.position;
                 maximum: Player.duration;
                 released(v) => {
@@ -1316,7 +1311,7 @@ component Inspector inherits Rectangle {
                     Text {
                         x: 0;
                         width: parent.width;
-                        text: Player.buffering ? "Buffering…" : Player.album != "" ? Player.artist + " · " + Player.album : Player.artist;
+                        text: Player.buffering ? "Buffering…" : Player.live ? Player.live-name : Player.album != "" ? Player.artist + " · " + Player.album : Player.artist;
                         color: at.has-hover ? Theme.text : Theme.text-dim;
                         font-size: 11px;
                         overflow: elide;
@@ -2318,13 +2313,6 @@ component MiniView inherits Rectangle {
                         background: #ffffff10;
                     }
 
-                    // The button that opens the show (ui/show.slint), always in the corner; drags still move the window.
-                    mini-cover := TouchArea { }
-
-                    if Player.has-track: CoverExpand {
-                        shown: true;
-                        inset: 10px;
-                    }
                 }
             }
 
@@ -2353,7 +2341,7 @@ component MiniView inherits Rectangle {
                     }
                     line := Text {
                         width: parent.width;
-                        text: Player.buffering ? "Buffering…" : Player.album != "" ? Player.artist + "  ·  " + Player.album : Player.artist;
+                        text: Player.buffering ? "Buffering…" : Player.live ? Player.live-name : Player.album != "" ? Player.artist + "  ·  " + Player.album : Player.artist;
                         color: artist.has-hover && Player.artist-id != "" ? #ffffff : #ffffffa8;
                         font-size: 13px;
                         horizontal-alignment: center;
@@ -2368,12 +2356,16 @@ component MiniView inherits Rectangle {
 
             // The seek bar and its times; the FM frequency meter takes their place when tuning.
             Rectangle {
-                VerticalLayout {
+                vertical-stretch: 0;
+                height: seek-rows.preferred-height;
+                seek-rows := VerticalLayout {
                     seek := Bar {
                         height: 14px;
                         thickness: 4px;
                         live: Player.live;
                         live-moving: Player.playing;
+                        live-loading: Player.live-loading;
+                        live-color: root.accent;
                         value: Player.position;
                         maximum: Player.duration;
                         track-color: #ffffff26;
@@ -2553,6 +2545,29 @@ component MiniView inherits Rectangle {
                 }
             }
         }
+        }
+    }
+
+    // To the show (ui/show.slint) and back: always in the window's top right corner.
+    Rectangle {
+        x: parent.width - self.width - 14px;
+        y: 12px;
+        width: 30px;
+        height: 30px;
+        border-radius: 15px;
+        background: show-ta.pressed ? #ffffff38 : show-ta.has-hover ? #ffffff26 : #ffffff14;
+        show-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                Player.switch-show();
+            }
+        }
+
+        Image {
+            source: Icons.expand;
+            colorize: #ffffffe6;
+            width: 15px;
+            height: 15px;
         }
     }
 }
