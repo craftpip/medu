@@ -1,6 +1,7 @@
 import { ListView, LineEdit, Switch, ComboBox } from "std-widgets.slint";
 import { ElasticViewport, ElasticScrollView, KeptFlickable } from "common.slint";
 import { Theme, Fmt, Nav, Lib, Player, Prefs, Ctx, Icons, Card, TrackRow, Station, FmCard, IconButton, Pill, Bar, Art, Ico, Heading, Toggle, FadeIn } from "common.slint";
+import { Tuner, TunerView } from "tuner.slint";
 
 export component CardView inherits Rectangle {
     in property <Card> card;
@@ -1472,6 +1473,16 @@ export component FmPage inherits Rectangle {
                     vertical-alignment: center;
                     wrap: word-wrap;
                 }
+                // The tiles, or a dial to tune along.
+                for name[i] in ["Stations", "Tuner"]: Pill {
+                    height: 30px;
+                    text: name;
+                    has-icon: false;
+                    primary: Tuner.on == (i == 1);
+                    clicked => {
+                        Tuner.set-view(i == 1);
+                    }
+                }
                 Pill {
                     height: 30px;
                     text: "Refresh";
@@ -1481,10 +1492,12 @@ export component FmPage inherits Rectangle {
                     }
                 }
             }
+            if Tuner.on: TunerView { }
             grid := Rectangle {
+                visible: !Tuner.on;
                 property <int> cols: max(2, floor((self.width - 2 * root.pad + root.gap) / (190px + root.gap)));
                 property <length> cell: (self.width - 2 * root.pad - (cols - 1) * root.gap) / cols;
-                height: Math.ceil(Lib.fm-stations.length / cols) * (cell + root.gap) - (Lib.fm-stations.length > 0 ? root.gap : 0);
+                height: Tuner.on ? 0px : Math.ceil(Lib.fm-stations.length / cols) * (cell + root.gap) - (Lib.fm-stations.length > 0 ? root.gap : 0);
                 for s[i] in Lib.fm-stations: FmBlock {
                     x: root.pad + mod(i, grid.cols) * (grid.cell + root.gap);
                     y: floor(i / grid.cols) * (grid.cell + root.gap);
@@ -1492,7 +1505,7 @@ export component FmPage inherits Rectangle {
                     station: s;
                 }
             }
-            if Lib.fm-stations.length == 0: Empty {
+            if !Tuner.on && Lib.fm-stations.length == 0: Empty {
                 height: 240px;
                 icon: Icons.radio-tower;
                 text: Nav.loading ? "Loading…" : Lib.fm-note;

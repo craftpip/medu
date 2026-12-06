@@ -65,16 +65,19 @@ impl App {
     pub fn tune_fm(self: &Rc<Self>, id: String) {
         if self.target.borrow().is_some() {
             self.toast("FM plays on this device: switch playback here first");
+            self.tuner_failed(&id);
             return;
         }
         let Some(c) = self.online() else {
             self.toast("FM needs a connection to your MĒDU Server");
+            self.tuner_failed(&id);
             return;
         };
         self.toast_busy("Tuning in…", "");
         self.task(|app| async move {
             let asked = local_ms();
-            let result = app.bg(async move { c.fm_station(&id).await }).await;
+            let want = id.clone();
+            let result = app.bg(async move { c.fm_station(&want).await }).await;
             let answered = local_ms();
             let station = match result {
                 Some(Ok(s)) => s,
@@ -83,6 +86,7 @@ impl App {
                         eprintln!("MĒDU FM: tuning in failed: {e:#}");
                     }
                     app.toast("That station can't be tuned in right now");
+                    app.tuner_failed(&id);
                     return;
                 }
             };
@@ -95,6 +99,7 @@ impl App {
     fn fm_play(self: &Rc<Self>, station: FmStation, offset: i64) {
         let Some((first, at)) = tune_plan(&station.on_air, local_ms() + offset) else {
             self.toast("That station has nothing on air right now");
+            self.tuner_failed(&station.id);
             return;
         };
         let on_air = &station.on_air[first..];
@@ -142,6 +147,7 @@ impl App {
             p.set_radio(label.into());
         });
         self.refresh_fm_live();
+        self.tuner_sync(false);
     }
 
     /// Resuming a station goes back to what is on air now, as a radio does.
@@ -235,6 +241,7 @@ impl App {
         *self.fm_stations.borrow_mut() = list;
         self.ui.global::<crate::Lib>().set_fm_note(note.into());
         self.refresh_fm_live();
+        self.tuner_stations();
     }
 
     /// Redraw the station cards (which one is live, covers that arrived).

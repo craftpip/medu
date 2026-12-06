@@ -210,6 +210,8 @@ pub struct Config {
     /// The sidebar's artwork: 0 = visible, 1 = adaptive (rolls away while the mini player is open), 2 = hidden
     pub sidebar_art: i32,
     pub cover_tap: bool,
+    /// The FM page shows the Tuner (a dial to tune along) instead of the station tiles.
+    pub fm_tuner: bool,
     /// 0 = hidden, 1 = queue
     pub panel: i32,
     pub offline: bool,
@@ -271,6 +273,7 @@ library: None,
             sidebar_controls: true,
             sidebar_art: 1,
             cover_tap: true,
+            fm_tuner: false,
             panel: 1,
             offline: false,
             shuffle: false,

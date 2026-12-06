@@ -4,6 +4,7 @@
 //! are gapless.
 
 pub mod dsp;
+pub mod noise;
 pub mod stream;
 #[cfg(target_os = "linux")]
 pub(crate) mod realtime;
@@ -72,6 +73,8 @@ struct Out {
     broken: AtomicBool,
     /// Frames taken out of the ring buffer since start.
     consumed: AtomicU64,
+    /// The tuner's static, and how far the music is turned up under it.
+    tuner: noise::Levels,
 }
 
 pub struct Engine {
@@ -93,6 +96,7 @@ impl Engine {
             flush: AtomicBool::new(false),
             broken: AtomicBool::new(false),
             consumed: AtomicU64::new(0),
+            tuner: Default::default(),
         });
         let eq = Arc::new(Mutex::new(EqSettings::default()));
         let eq_gen = Arc::new(AtomicU64::new(1));
@@ -147,6 +151,21 @@ impl Engine {
         *self.eq.lock().unwrap() = s;
         self.eq_gen.fetch_add(1, Ordering::SeqCst);
     }
+    /// FM static (the tuner between stations), 0 to 1; it plays with or without a track.
+    pub fn set_static(&self, level: f32) {
+        if self.out.tuner.set_hiss(level) <= 0.0 && level > 0.0 {
+            // The sound card may be asleep, or never opened.
+            let _ = self.tx.send(Cmd::Wake);
+        }
+    }
+    /// How far the music is turned up under the static: 1 is untouched.
+    pub fn set_music_level(&self, level: f32) {
+        self.out.tuner.set_music(level);
+    }
+    /// The static and music levels the sound card callback is applying right now.
+    pub fn tuner_levels(&self) -> (f32, f32) {
+        self.out.tuner.now()
+    }
 }
 
 // ---------------------------------------------------------------- output
@@ -162,6 +181,8 @@ struct Callback {
     last_l: f32,
     last_r: f32,
     underrun_fade: f32,
+    music: noise::Ramp,
+    hiss: noise::Static,
 }
 
 impl Callback {
@@ -180,9 +201,12 @@ impl Callback {
         let paused = self.out.paused.load(Ordering::Relaxed) || self.out.hold.load(Ordering::Relaxed);
         let target = if paused { 0.0 } else { 1.0 };
         let volume = f32::from_bits(self.out.volume.load(Ordering::Relaxed));
+        let (hiss, music) = (self.out.tuner.hiss(), self.out.tuner.music());
         let mut taken = 0u64;
         for frame in data.chunks_mut(ch) {
             let (mut l, mut r) = (0.0f32, 0.0f32);
+            let turned = self.music.next(music);
+            let before = taken;
             // Keep draining while fading out so pausing does not click.
             let fading = paused && self.gain > 0.0005;
             if (!paused || fading) && self.cons.slots() >= 2 {
@@ -199,8 +223,8 @@ impl Callback {
                 } else if self.volume_gain > volume {
                     self.volume_gain = (self.volume_gain - self.volume_step).max(volume);
                 }
-                l *= self.gain * self.volume_gain;
-                r *= self.gain * self.volume_gain;
+                l *= self.gain * self.volume_gain * turned;
+                r *= self.gain * self.volume_gain * turned;
                 self.last_l = l;
                 self.last_r = r;
                 self.underrun_fade = 1.0;
@@ -218,6 +242,20 @@ impl Callback {
                 self.underrun_fade = 0.0;
                 self.gain = 0.0;
             }
+            // The tuner's static goes on top, at the listener's volume; one test when there is none.
+            if !self.hiss.silent(hiss) {
+                if taken == before {
+                    // No music moved the volume along this frame.
+                    if self.volume_gain < volume {
+                        self.volume_gain = (self.volume_gain + self.volume_step).min(volume);
+                    } else if self.volume_gain > volume {
+                        self.volume_gain = (self.volume_gain - self.volume_step).max(volume);
+                    }
+                }
+                let (nl, nr) = self.hiss.next(hiss);
+                l = (l + nl * self.volume_gain).clamp(-1.0, 1.0);
+                r = (r + nr * self.volume_gain).clamp(-1.0, 1.0);
+            }
             if ch == 1 {
                 frame[0] = T::from_sample((l + r) * 0.5);
             } else {
@@ -231,6 +269,7 @@ impl Callback {
         if taken > 0 {
             self.out.consumed.fetch_add(taken, Ordering::AcqRel);
         }
+        self.out.tuner.report(self.hiss.level(), self.music.now());
     }
 }
 
@@ -240,6 +279,7 @@ impl Callback {
             cons, out, gain: 0.0, step: 1.0 / (0.12 * rate as f32),
             volume_gain: 1.0, volume_step: 1.0 / (0.02 * rate as f32),
             last_l: 0.0, last_r: 0.0, underrun_fade: 0.0,
+            music: noise::Ramp::new(1.0, rate), hiss: noise::Static::new(rate),
         }
     }
 }
@@ -603,7 +643,8 @@ impl Worker {
                     match self.rx.recv_timeout(Duration::from_secs(3)) {
                         Ok(c) => Some(c),
                         Err(RecvTimeoutError::Timeout) => {
-                            if let Some(o) = output.as_mut() {
+                            // The tuner's static plays with no track: the sound card stays up for it.
+                            if let Some(o) = output.as_mut().filter(|_| self.out.tuner.hiss() <= 0.0) {
                                 o.set_suspended(true);
                             }
                             None
@@ -631,7 +672,19 @@ impl Worker {
                     o.set_suspended(false);
                 }
                 match c {
-                    Cmd::Wake => {}
+                    Cmd::Wake => {
+                        // Static was asked for before anything has played.
+                        if output.is_none() && self.out.tuner.hiss() > 0.0 {
+                            match build_output(&self.out) {
+                                Ok(o) => {
+                                    output = Some(o);
+                                    pushed = self.out.consumed.load(Ordering::Acquire);
+                                    eq_seen = 0;
+                                }
+                                Err(e) => eprintln!("audio: no output for the tuner's static: {e}"),
+                            }
+                        }
+                    }
                     Cmd::SetNext(req) => {
                         // Its download starts once the current track is fully fetched (see below),
                         // so the two never compete for a slow connection.
@@ -734,7 +787,7 @@ impl Worker {
 
             // ---- paused for a while: stop the stream; resume as soon as playback does
             let paused = self.out.paused.load(Ordering::Relaxed);
-            if !paused {
+            if !paused || self.out.tuner.hiss() > 0.0 {
                 paused_since = None;
                 o.set_suspended(false);
             } else if paused_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(3) {
@@ -929,6 +982,7 @@ mod tests {
                 flush: AtomicBool::new(false),
                 broken: AtomicBool::new(false),
                 consumed: AtomicU64::new(0),
+                tuner: Default::default(),
             });
             let (mut producer, cons) = rtrb::RingBuffer::new(1024);
             for _ in 0..800 { producer.push(1.0).unwrap(); }
@@ -964,6 +1018,7 @@ mod tests {
             flush: AtomicBool::new(false),
             broken: AtomicBool::new(false),
             consumed: AtomicU64::new(0),
+            tuner: Default::default(),
         });
         let device = cpal::default_host().default_output_device().expect("an output device");
         let supported = device.default_output_config().unwrap();
@@ -991,11 +1046,12 @@ mod tests {
             flush: AtomicBool::new(false),
             broken: AtomicBool::new(false),
             consumed: AtomicU64::new(0),
+            tuner: Default::default(),
         });
         let (mut producer, cons) = rtrb::RingBuffer::new(16);
         producer.push(1.0).unwrap();
         producer.push(-1.0).unwrap();
-        let mut callback = Callback { cons, out: out.clone(), gain: 1.0, step: 0.25, volume_gain: 1.0, volume_step: 0.25, last_l: 0.0, last_r: 0.0, underrun_fade: 0.0 };
+        let mut callback = Callback { cons, out: out.clone(), gain: 1.0, step: 0.25, volume_gain: 1.0, volume_step: 0.25, last_l: 0.0, last_r: 0.0, underrun_fade: 0.0, music: noise::Ramp::new(1.0, 1000), hiss: noise::Static::new(1000) };
         let mut samples = [0.0f32; 12];
         callback.fill(&mut samples, 2);
         assert_eq!(samples, [1.0, -1.0, 1.0, -1.0, 0.75, -0.75, 0.5, -0.5, 0.25, -0.25, 0.0, 0.0]);
