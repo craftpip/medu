@@ -946,19 +946,17 @@ export component Bar inherits Rectangle {
     // Not the accent: the gray default made the played part and the hover too faint to read.
     in property <color> hot-color: Theme.text;
     in property <color> knob-color: Theme.text;
-    // Live (an FM station): there is no place to show or move to. While it plays, colour
-    // flows along the whole bar (still when paused). While the station is on its way, a
-    // light runs along the bar instead.
+    // Live (an FM station): there is no place to show or move to. While it plays the whole
+    // bar glows, breathing slowly between its own colour and the live one (still when
+    // paused); nothing travels along it, which would read as progress. While the station is
+    // on its way, a light runs along the bar instead.
     in property <bool> live;
     in property <bool> live-moving: true;
     in property <bool> live-loading;
     in property <color> live-color: Theme.accent;
     property <float> live-phase: root.live && root.live-loading ? mod(animation-tick(), 1400ms) / 1400ms : 0.5;
-    property <angle> live-turn: root.live && root.live-moving && !root.live-loading ? mod(animation-tick(), 6s) / 6s * 360deg : 0deg;
-    // How far towards the live colour the bar is at stop `i` of five.
-    pure function tide(i: int) -> color {
-        return root.fill-color.with-alpha(0.55).mix(root.live-color, 0.5 + 0.5 * sin(root.live-turn - i * 80deg));
-    }
+    property <angle> live-turn: root.live && root.live-moving && !root.live-loading ? mod(animation-tick(), 3.2s) / 3.2s * 360deg : 90deg;
+    property <float> live-glow: 0.5 + 0.5 * sin(root.live-turn);
     out property <bool> dragging: ta.pressed && !root.live;
     property <float> drag-value;
     property <float> shown: dragging ? drag-value : value;
@@ -978,7 +976,7 @@ export component Bar inherits Rectangle {
             background: ta.has-hover || root.dragging || root.accent-always ? root.hot-color : root.fill-color;
         }
         if root.live && !root.live-loading: Rectangle {
-            background: @linear-gradient(90deg, root.tide(0) 0%, root.tide(1) 25%, root.tide(2) 50%, root.tide(3) 75%, root.tide(4) 100%);
+            background: root.fill-color.with-alpha(0.45).mix(root.live-color, 0.35 + 0.65 * root.live-glow);
         }
         if root.live && root.live-loading: Rectangle {
             width: parent.width * 0.3;

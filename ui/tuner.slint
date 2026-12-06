@@ -48,6 +48,9 @@ export component MiniDial inherits Rectangle {
     in property <bool> enabled: true;
     in property <color> ink: #ffffff;
     in property <color> accent: #f5bd41;
+    in property <color> needle-color: #ff5a47;
+    // The frequency under the needle as drawn (it counts along while the needle glides).
+    out property <string> reading: Math.floor(root.tenths / 10) + "." + mod(root.tenths, 10);
     out property <bool> dragging: ta.pressed;
     callback moved(float);
     callback released(float);
@@ -57,15 +60,23 @@ export component MiniDial inherits Rectangle {
     // The scale's line sits exactly where the seek bar's does, so one turns into the other
     // in place; the readout is where the bar's times are.
     in property <length> line-y: 7px;
+    // The station is being looked for: the needle hunts about its place until it comes in.
+    in property <bool> hunting;
+    property <float> sway: root.hunting && !root.dragging ? 1 : 0;
+    animate sway {
+        duration: 500ms;
+        easing: ease-in-out;
+    }
+    property <float> drawn: clamp(root.shown + root.sway * (0.45 * sin(mod(animation-tick(), 1.3s) / 1.3s * 360deg) + 0.2 * sin(mod(animation-tick(), 0.47s) / 0.47s * 360deg)), root.low, root.low + root.span);
     property <length> scale: max(1px, self.width - 4px);
     property <length> wheel;
     // What is drawn: the needle itself while it is dragged, a glide to it otherwise.
     property <float> shown: root.needle;
     animate shown {
-        duration: root.dragging ? 0ms : 420ms;
+        duration: root.dragging ? 0ms : 800ms;
         easing: ease-in-out;
     }
-    property <int> tenths: Math.round(shown * 10);
+    property <int> tenths: Math.round(drawn * 10);
     pure function at(mhz: float) -> length {
         return 2px + (mhz - low) / span * scale;
     }
@@ -75,52 +86,62 @@ export component MiniDial inherits Rectangle {
     height: 32px;
     opacity: root.enabled ? 1 : 0.5;
 
+    // The scale: a line (where the seek bar's is), a tick every half MHz hanging from it,
+    // longer at each whole one and longest at the numbered ones, and the numbers beneath.
     rule := Rectangle {
         x: 2px;
         y: root.line-y - 0.5px;
         width: root.scale;
         height: 1px;
-        background: root.ink.with-alpha(0.45);
+        background: root.ink.with-alpha(0.55);
     }
 
-    // A tick every MHz hanging from the line, longer every five.
-    for i in 21: Rectangle {
-        property <bool> tall: mod(i + 88, 5) == 0;
-        x: root.at(88 + i) - 0.5px;
+    for i in 42: Rectangle {
+        property <bool> whole: mod(i, 2) == 1;
+        property <bool> numbered: whole && mod((i - 1) / 2, 4) == 0;
+        x: root.at(87.5 + i * 0.5) - 0.5px;
         y: root.line-y;
         width: 1px;
-        height: tall ? 8px : 4px;
-        background: root.ink.with-alpha(tall ? 0.6 : 0.3);
+        height: numbered ? 9px : whole ? 6px : 3px;
+        background: root.ink.with-alpha(numbered ? 0.75 : whole ? 0.45 : 0.25);
     }
 
-    // Stations: a lamp on the line at each one.
+    // 88, 92, … 108
+    for i in 6: Text {
+        x: clamp(root.at(88 + i * 4) - self.width / 2, 0px, root.width - self.width);
+        y: root.line-y + 11px;
+        text: 88 + i * 4;
+        color: root.ink.with-alpha(0.6);
+        font-size: 9px;
+        font-weight: 600;
+    }
+
+    // Stations: a fine mark standing on the line at each one (there may be dozens), the
+    // live one taller and in the accent colour.
     for m in root.marks: Rectangle {
-        x: root.at(m.mhz) - self.width / 2;
-        y: root.line-y - self.height / 2;
+        x: root.at(m.mhz) - 1px;
+        y: root.line-y - self.height;
+        width: 2px;
+        height: m.live ? 7px : 5px;
+        background: m.live ? root.accent : root.ink.with-alpha(0.9);
+    }
+
+    // The needle: a thin red line right down the scale, with a soft glow.
+    Rectangle {
+        x: root.at(root.drawn) - 3px;
+        y: 0;
         width: 6px;
-        height: 6px;
+        height: parent.height - 2px;
         border-radius: 3px;
-        background: m.live ? root.accent : root.ink.with-alpha(0.85);
+        background: root.needle-color.with-alpha(0.22);
     }
 
     Rectangle {
-        x: root.at(root.shown) - 1px;
-        y: root.line-y - 8px;
-        width: 2px;
-        height: 20px;
-        border-radius: 1px;
-        background: root.accent;
-    }
-
-    Text {
-        x: 0;
-        width: parent.width;
-        y: parent.height - self.height;
-        text: Math.floor(root.tenths / 10) + "." + mod(root.tenths, 10) + " MHz";
-        color: root.ink.with-alpha(0.75);
-        font-size: 11px;
-        font-weight: 700;
-        horizontal-alignment: right;
+        x: root.at(root.drawn) - 0.75px;
+        y: 0;
+        width: 1.5px;
+        height: parent.height - 2px;
+        background: root.needle-color;
     }
 
     ta := TouchArea {

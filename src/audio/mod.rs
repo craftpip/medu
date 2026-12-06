@@ -18,13 +18,16 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_MP3, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
+
+/// Seeks to at least this far in (seconds) go by the file's size where the format allows.
+const COARSE_FROM: f64 = 600.0;
 
 #[derive(Clone, Debug)]
 pub enum Source {
@@ -251,7 +254,7 @@ impl Callback {
                 self.underrun_fade = 0.0;
                 self.gain = 0.0;
             }
-            // The tuner's static goes on top, at the listener's volume; one test when there is none.
+            // The tuner's static goes on top; one test when there is none.
             if !self.hiss.silent(hiss) {
                 if taken == before {
                     // No music moved the volume along this frame.
@@ -262,8 +265,11 @@ impl Callback {
                     }
                 }
                 let (nl, nr) = self.hiss.next(hiss);
-                l = (l + nl * self.volume_gain).clamp(-1.0, 1.0);
-                r = (r + nr * self.volume_gain).clamp(-1.0, 1.0);
+                // The static has one loudness of its own: it does not rise with the volume,
+                // so it never gets loud. Only a volume at (or all but at) nothing silences it.
+                let audible = (self.volume_gain * 25.0).min(1.0);
+                l = (l + nl * audible).clamp(-1.0, 1.0);
+                r = (r + nr * audible).clamp(-1.0, 1.0);
             }
             if ch == 1 {
                 frame[0] = T::from_sample((l + r) * 0.5);
@@ -421,8 +427,16 @@ fn open_stream(
 
 struct Deck {
     token: u64,
-    format: Box<dyn FormatReader>,
+    /// Always there, but for the moment a seek by size takes it apart to read from elsewhere.
+    format: Option<Box<dyn FormatReader>>,
     decoder: Box<dyn Decoder>,
+    /// An MP3: it has no index, so a place deep inside is found by the file's size.
+    mp3: bool,
+    /// The file's size, when it was known on opening (a download learns it a moment later).
+    bytes: Option<u64>,
+    /// The reader was started again part way into the file: its own clock no longer
+    /// counts from the song's start, so every later seek goes by size too.
+    rebased: bool,
     track_id: u32,
     in_rate: u32,
     conv: Option<Converter>,
@@ -456,6 +470,7 @@ fn open_source(src: &Source, interrupt: &Arc<AtomicBool>) -> Result<Opened> {
 fn open_deck(req: &TrackReq, opened: Opened, out_rate: u32) -> Result<Deck> {
     let (token, gain) = (req.token, req.gain);
     let (media, progress) = opened;
+    let bytes = media.byte_len();
     let mss = MediaSourceStream::new(media, Default::default());
     let probed = symphonia::default::get_probe().format(
         &Hint::new(),
@@ -472,10 +487,14 @@ fn open_deck(req: &TrackReq, opened: Opened, out_rate: u32) -> Result<Deck> {
     let decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
     let track_id = track.id;
     let in_rate = track.codec_params.sample_rate.unwrap_or(44_100);
+    let mp3 = track.codec_params.codec == CODEC_TYPE_MP3;
     Ok(Deck {
         token,
-        format,
+        format: Some(format),
         decoder,
+        mp3,
+        bytes,
+        rebased: false,
         track_id,
         in_rate,
         conv: Converter::new(in_rate, out_rate),
@@ -528,7 +547,8 @@ impl Deck {
 
     /// Decode one packet and append the processed stereo frames to `out`.
     fn step(&mut self, out: &mut Vec<f32>, eq: &mut Equalizer, interrupt: &AtomicBool) -> Step {
-        let packet = match self.format.next_packet() {
+        let Some(format) = self.format.as_mut() else { return Step::Failed("the file could not be read from there".into()) };
+        let packet = match format.next_packet() {
             Ok(p) => p,
             Err(SymError::IoError(e)) => {
                 if interrupt.load(Ordering::Relaxed) {
@@ -593,11 +613,44 @@ impl Deck {
         }
     }
 
+    /// Go to `secs` in an MP3 that says nothing of its own length (no index, no frame
+    /// count: a plain constant-bitrate file), by the share of the file's bytes that `secs`
+    /// is of the song's length. The reader starts afresh there and finds the next frame.
+    /// False when this file can't be done that way.
+    fn seek_by_size(&mut self, secs: f64) -> Result<bool, SymError> {
+        let total = self.bytes.or_else(|| self.progress.as_ref().and_then(|p| p.total()));
+        let (Some(total), true) = (total, self.mp3 && self.duration > 1.0) else { return Ok(false) };
+        let Some(format) = self.format.take() else { return Ok(false) };
+        let mut mss = format.into_inner();
+        let at = ((secs / self.duration).clamp(0.0, 1.0) * total as f64) as u64;
+        std::io::Seek::seek(&mut mss, std::io::SeekFrom::Start(at.min(total.saturating_sub(1))))?;
+        let format = symphonia::default::formats::MpaReader::try_new(mss, &FormatOptions::default())?;
+        if let Some(track) = format.tracks().first() {
+            self.track_id = track.id;
+        }
+        self.format = Some(Box::new(format));
+        self.rebased = true;
+        Ok(true)
+    }
+
     fn seek(&mut self, secs: f64, out_rate: u32) -> Result<(), SymError> {
-        self.format.seek(
-            SeekMode::Accurate,
-            SeekTo::Time { time: Time::from(secs.max(0.0)), track_id: Some(self.track_id) },
-        )?;
+        let track_id = self.track_id;
+        let to = move || SeekTo::Time { time: Time::from(secs.max(0.0)), track_id: Some(track_id) };
+        // Deep into a long file an exact seek reads everything before the place (an MP3 has
+        // no index), which over the network means downloading it. A coarse one goes there by
+        // the file's size, near enough for a point an hour in, and falls back when it can't.
+        let deep = secs >= COARSE_FROM || self.rebased;
+        let unreadable = || SymError::IoError(std::io::Error::new(std::io::ErrorKind::Other, "the file could not be read from there"));
+        let mut done = false;
+        if deep && !self.rebased {
+            done = self.format.as_mut().ok_or_else(unreadable)?.seek(SeekMode::Coarse, to()).is_ok();
+        }
+        if !done && deep {
+            done = self.seek_by_size(secs)?;
+        }
+        if !done {
+            self.format.as_mut().ok_or_else(unreadable)?.seek(SeekMode::Accurate, to())?;
+        }
         self.decoder.reset();
         self.conv = Converter::new(self.in_rate, out_rate);
         Ok(())

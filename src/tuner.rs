@@ -129,6 +129,9 @@ pub struct Dial {
     on_screen: Cell<bool>,
     /// The mini player is showing the meter in place of its seek bar.
     meter: Cell<bool>,
+    /// The track last reported on, where it had got to, and whether it had moved on since
+    /// the report before.
+    moving: Cell<(u64, f64, bool)>,
     /// The needle's place as the audio engine last heard it.
     heard_at: Cell<f32>,
     /// A station is being tuned in, from wherever it was asked for: the track that was
@@ -313,6 +316,14 @@ impl App {
         self.tuner_move(tenths as f32 / 10.0);
     }
 
+    /// The track now playing has begun to sound and is not waiting for the network.
+    pub fn tuner_heard(&self) -> bool {
+        let d = &self.tuner;
+        let q = self.q.borrow();
+        let moving = d.moving.get().0 == q.token && d.moving.get().2;
+        q.loaded && ((d.started.get() == q.token && !d.buffering.get()) || moving)
+    }
+
     /// A station is being asked for (the dial, a tile, Next or Previous, or resuming one).
     pub fn tuner_tuning(&self) {
         let token = self.q.borrow().token;
@@ -341,7 +352,15 @@ impl App {
             Event::Started { token } => d.started.set(*token),
             Event::Buffering { on, .. } => d.buffering.set(*on),
             Event::Ended | Event::Error { .. } => {}
-            Event::Position { .. } => return,
+            Event::Position { token, secs } => {
+                // Sound that is moving along is being heard, whatever else was last said.
+                let (was, at, moving) = d.moving.get();
+                let now = *token == was && *secs > at + 0.05;
+                d.moving.set((*token, *secs, now));
+                if now == moving && *token == was {
+                    return;
+                }
+            }
         }
         // After the queue has taken the event in, so both tell the same story.
         slint::Timer::single_shot(Duration::ZERO, || with_app(|app| app.tuner_sync(false)));
@@ -419,17 +438,19 @@ impl App {
             (q.loaded, q.playing, q.token)
         };
         // The station's music has reached the speakers (not still being fetched or buffered).
-        let heard = live.is_some() && loaded && playing && d.started.get() == token && !d.buffering.get();
+        let moving = d.moving.get().0 == token && d.moving.get().2;
+        let heard = live.is_some() && loaded && playing && ((d.started.get() == token && !d.buffering.get()) || moving);
         // One being tuned in has arrived when a new track is heard (or it has taken too long).
-        let tuning = d.tuning.get().filter(|(was, at)| at.elapsed() < Duration::from_secs(15) && !(heard && token != *was));
+        let tuning = d.tuning.get().filter(|(was, at)| at.elapsed() < Duration::from_secs(90) && !(heard && token != *was));
         d.tuning.set(tuning);
         let loading = tuning.is_some() || (live.is_some() && playing && !heard);
         if d.loading.replace(loading) != loading {
             self.each_player(|p| p.set_live_loading(loading));
         }
         let (music, fade) = mix(live_off.map(signal).unwrap_or(1.0));
-        let hiss = if tuning.is_some() {
-            // Static covers the wait, as on a radio, wherever the station was asked for.
+        let hiss = if loading {
+            // Static covers the wait, as on a radio, wherever the station was asked for and
+            // however long it takes: tuning in, or the station's song still buffering.
             1.0
         } else if !active || (loaded && playing && live.is_none()) || (live.is_some() && !playing) {
             // Off screen, other music playing, or the station paused: no static.

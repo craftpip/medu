@@ -2228,6 +2228,8 @@ component ShowcaseButton inherits Rectangle {
 // The mini player: a showcase of what is playing. A large cover on a backdrop
 // tinted from its colours, then the title, progress and the basic controls.
 component MiniView inherits Rectangle {
+    // What the frequency meter reads, shown in the artist's line while it is up.
+    property <string> dial-reading;
     // The tones glide from one cover's colours to the next.
     property <color> bg: Player.art-bg;
     property <color> deep: Player.art-deep;
@@ -2325,7 +2327,7 @@ component MiniView inherits Rectangle {
             }
 
             Rectangle {
-                height: 20px;
+                height: 30px;
             }
 
             VerticalLayout {
@@ -2349,7 +2351,7 @@ component MiniView inherits Rectangle {
                     }
                     line := Text {
                         width: parent.width;
-                        text: Player.buffering ? "Buffering…" : Player.live ? Player.live-name : Player.album != "" ? Player.artist + "  ·  " + Player.album : Player.artist;
+                        text: Tuner.on ? root.dial-reading + " MHz" + (Tuner.station != "" ? "  ·  " + Tuner.station : "") : Player.buffering ? "Buffering…" : Player.live ? Player.live-name : Player.album != "" ? Player.artist + "  ·  " + Player.album : Player.artist;
                         color: artist.has-hover && Player.artist-id != "" ? #ffffff : #ffffffa8;
                         font-size: 13px;
                         horizontal-alignment: center;
@@ -2424,8 +2426,15 @@ component MiniView inherits Rectangle {
 
                 if Tuner.on: MiniDial {
                     y: 0;
+                    init => {
+                        root.dial-reading = self.reading;
+                    }
+                    changed reading => {
+                        root.dial-reading = self.reading;
+                    }
                     height: parent.height;
                     line-y: seek.y + seek.height / 2;
+                    hunting: Player.live-loading;
                     needle: Tuner.needle;
                     marks: Tuner.marks;
                     enabled: Tuner.ready;
@@ -2938,7 +2947,7 @@ export component MiniWindow inherits Window {
 
     if Show.active: ShowView {
         drag => {
-            WindowChrome.action("drag");
+            WindowChrome.action("drag-release");
         }
     }
 

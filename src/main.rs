@@ -1203,7 +1203,8 @@ fn handle_window_action(app: &App, mini: bool, action: &str) {
         return;
     }
     window.with_winit_window(|window| match action {
-        "drag" => { let _ = window.drag_window(); }
+        // "drag-release": from a plain touch area, which must be told the press is over.
+        "drag" | "drag-release" => { let _ = window.drag_window(); }
         "minimize" => window.set_minimized(true),
         "maximize" => window.set_maximized(!window.is_maximized()),
         resize => {
@@ -1216,11 +1217,11 @@ fn handle_window_action(app: &App, mini: bool, action: &str) {
             let _ = window.drag_resize_window(direction);
         }
     });
-    if action.starts_with("resize-") {
+    if action.starts_with("resize-") || action == "drag-release" {
         // The compositor now owns the pointer, so Slint never sees the button
         // release and the grip would keep the mouse grab: every later click
-        // would start another resize. End the press ourselves once this event
-        // has finished dispatching.
+        // would start another resize (or move). End the press ourselves once this
+        // event has finished dispatching.
         slint::Timer::single_shot(std::time::Duration::ZERO, move || {
             with_app(|app| {
                 use slint::platform::{PointerEventButton, WindowEvent};

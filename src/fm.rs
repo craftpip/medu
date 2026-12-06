@@ -167,6 +167,9 @@ impl App {
     /// Keep to the station's clock, and top the queue up. Called on every song change and
     /// every second or so.
     pub fn fm_keep_up(self: &Rc<Self>) {
+        // Not while the song is still on its way: a seek then would cut the loading short,
+        // and it would never arrive.
+        let arrived = self.tuner_heard();
         let (expected, left) = {
             let fm = self.fm.borrow();
             let Some(live) = fm.as_ref() else { return };
@@ -177,7 +180,7 @@ impl App {
             let duration = q.current().map(|t| t.duration).unwrap_or(0.0);
             // Only within the song: a song this listener can't play leaves a gap before the
             // next, which is waited out by playing the next one early.
-            let expected = expected.filter(|e| q.loaded && q.playing && *e >= 0.0 && *e < duration - 2.0 && (e - q.position).abs() > DRIFT);
+            let expected = expected.filter(|e| arrived && q.loaded && q.playing && *e >= 0.0 && *e < duration - 2.0 && (e - q.position).abs() > DRIFT);
             (expected, left)
         };
         if let Some(at) = expected {
@@ -231,7 +234,18 @@ impl App {
     // ------------------------------------------------------------ the FM page
 
     /// Show these stations on the FM page (`note` when there are none to show).
-    pub fn set_fm_stations(&self, list: Vec<FmStation>, note: &str) {
+    pub fn set_fm_stations(&self, mut list: Vec<FmStation>, note: &str) {
+        // Up the dial: by frequency, then those without one, by name.
+        list.sort_by(|a, b| {
+            let f = |s: &FmStation| s.frequency.trim().parse::<f64>().ok().filter(|f| f.is_finite());
+            match (f(a), f(b)) {
+                (Some(x), Some(y)) => x.total_cmp(&y),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            }
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
         let now = local_ms();
         // When the first song on air ends, as this device's clock has it: the page reloads then.
         let due = list
