@@ -142,6 +142,9 @@ pub struct Dial {
     places: RefCell<Vec<(String, f32)>>,
     /// Stations the dial has asked for and not yet heard back about.
     dialled: RefCell<Vec<String>>,
+    /// Counts the stations asked for: only the answer to the latest is played, so a burst of
+    /// clicks or Next presses ends on the last one, not on whichever answer came back last.
+    pub asked_for: Cell<u64>,
     /// The station under the needle couldn't be tuned in; not asked again until the needle moves off.
     failed: RefCell<Option<String>>,
     /// The live station as last seen, to tell when it changes.
@@ -358,6 +361,16 @@ impl App {
         self.tuner_sync(false);
     }
 
+    /// A station asked for has been overtaken by a later one: forget it, quietly.
+    pub fn tuner_overtaken(&self, id: &str) {
+        let d = &self.tuner;
+        let at = d.dialled.borrow().iter().position(|i| i == id);
+        if let Some(i) = at {
+            d.dialled.borrow_mut().remove(i);
+            self.tuner_sync(false);
+        }
+    }
+
     /// A station the dial asked for couldn't be tuned in.
     pub fn tuner_failed(&self, id: &str) {
         let d = &self.tuner;
@@ -554,7 +567,8 @@ impl App {
         let d = &self.tuner;
         let on_it = d.place_of(id).is_some_and(|p| (p - d.needle.get()).abs() <= LOCK);
         if on_it && self.tuner_on_screen() && self.tuner_note().is_empty() && !self.fm.borrow().as_ref().is_some_and(|l| l.id == id) {
-            d.dialled.borrow_mut().push(id.to_string());
+            // Only the latest station asked for is waited on.
+            *d.dialled.borrow_mut() = vec![id.to_string()];
             self.tune_fm(id.to_string());
         }
         self.tuner_sync(false);

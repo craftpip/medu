@@ -75,11 +75,18 @@ impl App {
         };
         self.toast_busy("Tuning in…", "");
         self.tuner_tuning();
-        self.task(|app| async move {
+        let ask = self.tuner.asked_for.get() + 1;
+        self.tuner.asked_for.set(ask);
+        self.task(move |app| async move {
             let asked = local_ms();
             let want = id.clone();
             let result = app.bg(async move { c.fm_station(&want).await }).await;
             let answered = local_ms();
+            if app.tuner.asked_for.get() != ask {
+                // Another station was asked for meanwhile: that one is played, not this.
+                app.tuner_overtaken(&id);
+                return;
+            }
             let station = match result {
                 Some(Ok(s)) => s,
                 other => {
