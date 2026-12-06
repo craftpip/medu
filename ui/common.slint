@@ -318,6 +318,23 @@ export struct Station {
     has-image: bool,
 }
 
+// A MĒDU FM station: always on air. title/artist/image are the song on air now.
+export struct FmCard {
+    id: string,
+    name: string,
+    frequency: string,
+    description: string,
+    title: string,
+    artist: string,
+    image-id: string,
+    image: image,
+    has-image: bool,
+    tint: color,
+    deep: color,
+    // This device is tuned to it.
+    live: bool,
+}
+
 export struct DashboardSection {
     id: string,
     title: string,
@@ -435,6 +452,10 @@ export global Lib {
     in property <[Station]> search-radio;
     callback play-station(Station);
     callback forget-station(string);
+    // MĒDU FM stations, and what the page says when there are none.
+    in property <[FmCard]> fm-stations;
+    in property <string> fm-note;
+    callback tune-fm(string);
     in property <[DownloadJob]> jobs;
     in property <[NamedId]> playlist-names;
     // True when `name` contains `query`, ignoring case.
@@ -489,6 +510,8 @@ export global Player {
     in property <string> queue-remaining;
     // "Radio" while a MĒDU Server radio keeps the queue going.
     in property <string> radio;
+    // Tuned to a MĒDU FM station: no skipping, seeking, shuffle or repeat.
+    in property <bool> live;
     callback clear-upcoming();
     callback show-main();
     in-out property <float> unmuted: 0.8;
@@ -759,6 +782,7 @@ export global Icons {
     out property <image> sort: @image-url("icons/arrow-up-down.svg");
     out property <image> chevron-down: @image-url("icons/chevron-down.svg");
     out property <image> radio: @image-url("icons/radio.svg");
+    out property <image> radio-tower: @image-url("icons/radio-tower.svg");
     out property <image> trash: @image-url("icons/trash-2.svg");
     out property <image> check: @image-url("icons/check.svg");
     out property <image> offline: @image-url("icons/cloud-off.svg");

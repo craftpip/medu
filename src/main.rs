@@ -8,6 +8,7 @@ mod audio;
 mod config;
 mod downloads;
 mod echo;
+mod fm;
 mod jellyfin;
 mod medu;
 mod party;
@@ -490,6 +491,7 @@ fn wire_library(lib: Lib) {
 
     lib.on_new_playlist(|name| with_app(|app| create_playlist(app, name.to_string(), Vec::new())));
     lib.on_play_station(|s| with_app(|app| app.play_station(&s.key)));
+    lib.on_tune_fm(|id| with_app(|app| app.tune_fm(id.to_string())));
     lib.on_forget_station(|key| with_app(|app| app.forget_station(&key)));
 }
 
@@ -1455,6 +1457,37 @@ fn run_script(app: &Rc<App>, script: String) {
                     );
                     let libs: Vec<String> = app.ui.global::<Prefs>().get_library_names().iter().map(|s| s.to_string()).collect();
                     println!("LIBRARIES {libs:?} selected={}", app.ui.global::<Prefs>().get_library_index());
+                }
+                // MĒDU FM: tune in to the station at this place on the FM page ("fm:0").
+                "fm" => {
+                    let id = app.fm_stations.borrow().get(arg.parse::<usize>().unwrap_or(0)).map(|s| s.id.clone());
+                    match id {
+                        Some(id) => app.tune_fm(id),
+                        None => println!("FM no station {arg}"),
+                    }
+                }
+                // The player's own buttons, to see what a station does with them.
+                "press" => match arg {
+                    "next" => app.next(),
+                    "previous" => app.previous(),
+                    "seek" => app.seek(5.0),
+                    "shuffle" => app.toggle_shuffle(),
+                    "pause" => app.set_playing(false),
+                    "toggle" => app.toggle(),
+                    _ => {}
+                },
+                "fm-state" => {
+                    let q = app.q.borrow();
+                    let live = app.fm.borrow().as_ref().map(|l| l.name.clone());
+                    println!(
+                        "FM-STATE live={live:?} playing={} index={:?} of {} position={:.1} title={:?} label={:?}",
+                        q.playing,
+                        q.index,
+                        q.tracks.len(),
+                        q.position,
+                        q.current().map(|t| t.title.clone()),
+                        app.ui.global::<Player>().get_radio()
+                    );
                 }
                 "shot" => match app.ui.window().take_snapshot() {
                     Ok(buf) => {

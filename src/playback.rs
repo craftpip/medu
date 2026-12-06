@@ -31,6 +31,8 @@ pub struct Queue {
     last_save: Instant,
     pub sleep_until: Option<Instant>,
     errors_in_a_row: u32,
+    /// Tuned to a MĒDU FM station: songs follow the station, never repeat.
+    pub live: bool,
 }
 
 impl Default for Queue {
@@ -52,6 +54,7 @@ impl Default for Queue {
             last_save: Instant::now(),
             sleep_until: None,
             errors_in_a_row: 0,
+            live: false,
         }
     }
 }
@@ -133,6 +136,9 @@ impl Queue {
     /// Index that follows the current one, honouring the repeat mode.
     fn following(&self, manual: bool) -> Option<usize> {
         let i = self.index?;
+        if self.live {
+            return (i + 1 < self.tracks.len()).then_some(i + 1);
+        }
         if self.repeat == 2 && !manual {
             return Some(i);
         }
@@ -283,6 +289,9 @@ impl App {
             (q.loaded, q.playing, q.index, q.position)
         };
         let Some(index) = index else { return };
+        if !(loaded && playing) && self.fm_resume() {
+            return;
+        }
         if !loaded {
             self.play_index(index, position, false);
             return;
@@ -292,6 +301,9 @@ impl App {
 
     pub fn set_playing(self: &Rc<Self>, playing: bool) {
         if self.remote_set_playing(playing) {
+            return;
+        }
+        if playing && !self.q.borrow().playing && self.fm_resume() {
             return;
         }
         {
@@ -319,6 +331,9 @@ impl App {
         if self.remote_skip(true) {
             return;
         }
+        if self.fm_refuses("skip") {
+            return;
+        }
         let n = self.q.borrow().following(true);
         match n {
             Some(i) => {
@@ -331,6 +346,9 @@ impl App {
 
     pub fn previous(self: &Rc<Self>) {
         if self.remote_skip(false) {
+            return;
+        }
+        if self.fm_refuses("skip") {
             return;
         }
         let (index, position, loaded, playing) = {
@@ -347,6 +365,12 @@ impl App {
 
     pub fn seek(self: &Rc<Self>, secs: f64) {
         if self.remote_seek(secs) {
+            return;
+        }
+        if self.fm_refuses("seek") {
+            // The seek bar snaps back to where the station is.
+            let at = self.q.borrow().position;
+            self.each_player(|p| p.set_position(at as f32));
             return;
         }
         let (loaded, index) = {
@@ -380,6 +404,9 @@ impl App {
 
     pub fn toggle_shuffle(self: &Rc<Self>) {
         if self.remote_shuffle() {
+            return;
+        }
+        if self.fm_refuses("shuffle") {
             return;
         }
         {
@@ -416,6 +443,9 @@ impl App {
         if self.remote_repeat() {
             return;
         }
+        if self.fm_refuses("repeat") {
+            return;
+        }
         let r = {
             let mut q = self.q.borrow_mut();
             // off -> repeat one -> repeat all -> off
@@ -438,6 +468,7 @@ impl App {
         if self.remote_play("play_next", &tracks, 0) {
             return;
         }
+        self.stop_fm();
         if tracks.is_empty() {
             return;
         }
@@ -463,6 +494,7 @@ impl App {
         if self.remote_play("play_last", &tracks, 0) {
             return;
         }
+        self.stop_fm();
         if tracks.is_empty() {
             return;
         }
@@ -482,6 +514,10 @@ impl App {
     }
 
     pub fn queue_action(self: &Rc<Self>, index: usize, action: &str) {
+        // An FM station's queue is the station's plan: it can't be reordered or jumped in.
+        if self.fm_refuses("skip") {
+            return;
+        }
         let len = self.q.borrow().tracks.len();
         if index >= len {
             return;
@@ -834,6 +870,7 @@ impl App {
         self.publish_metadata();
         self.update_remaining();
         self.radio_refill();
+        self.fm_keep_up();
         if self.target.borrow().is_some() {
             // Another device is in control: the player bar shows it, not this queue.
             self.show_remote();
@@ -855,6 +892,8 @@ impl App {
     }
 
     pub fn stop_radio(&self) {
+        // A new queue leaves an FM station too.
+        self.stop_fm();
         if self.radio.borrow_mut().take().is_some() {
             // Not to come back after a restart either.
             self.cfg.borrow_mut().radio = None;
@@ -867,9 +906,22 @@ impl App {
     }
 
     fn radio_changed(&self) {
-        // The queue header is narrow: the seed's title would push out the time left.
-        let label = if self.radio_active() { "Radio" } else { "" };
-        self.each_player(|p| p.set_radio(label.into()));
+        // The queue header is narrow: the seed's title would push out the time left ("Radio",
+        // or the FM station's name).
+        self.fm_changed();
+    }
+
+    /// While tuned to an FM station, skipping, seeking, shuffle and repeat do nothing.
+    fn fm_refuses(&self, what: &str) -> bool {
+        if !self.fm_active() {
+            return false;
+        }
+        self.toast(match what {
+            "seek" => "FM is live: it can't be rewound or skipped ahead",
+            "skip" => "FM is live: songs can't be skipped",
+            _ => "FM is live: it plays in the station's order",
+        });
+        true
     }
 
     /// Add tracks to the end of the queue (skipping ones already in it); how many were new.
@@ -1237,6 +1289,8 @@ impl App {
     /// Called twice a second: sleep timer and download progress.
     pub fn tick(self: &Rc<Self>) {
         self.party_tick();
+        self.fm_keep_up();
+        self.fm_page_tick();
         let sleep = self.q.borrow().sleep_until;
         if let Some(until) = sleep {
             let now = Instant::now();
@@ -1336,6 +1390,7 @@ impl App {
             self.report("/Stopped", &id, pos, false);
         }
         self.engine.stop();
+        self.stop_fm();
         // Loads still under way (a radio starting, an album to play) belong to the old library.
         self.library_gen.set(self.library_gen.get() + 1);
         let current = self.saved_queue();

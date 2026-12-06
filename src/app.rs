@@ -43,6 +43,8 @@ pub const L_QHISTORY: i32 = 10;
 pub const L_NOW: i32 = 11;
 /// Songs on the Radio page; each one starts a radio.
 pub const L_RADIO: i32 = 12;
+/// The FM page: MĒDU FM stations, always on air.
+pub const P_FM: i32 = 16;
 const LIST_COUNT: usize = 13;
 
 const IMAGE_SIZE: u32 = 256;
@@ -188,6 +190,11 @@ pub struct App {
     pub shown_queue: RefCell<(Option<String>, Vec<String>)>,
     /// The endless MĒDU Server radio feeding the queue, if one is playing.
     pub radio: RefCell<Option<crate::playback::Radio>>,
+    /// The MĒDU FM station this device is tuned to (`fm.rs`).
+    pub fm: RefCell<Option<crate::fm::Live>>,
+    /// The FM page's stations, and when it next reloads (ms, this device's clock).
+    pub fm_stations: RefCell<Vec<crate::medu::FmStation>>,
+    pub fm_page_due: Cell<i64>,
     /// Bumped on each library switch: a queue load that started before it is dropped.
     pub library_gen: Cell<u64>,
     /// Plain search results, kept so vibe matches can be put above them later.
@@ -703,6 +710,9 @@ impl App {
             tick_timer: slint::Timer::default(),
             shown_queue: RefCell::new((None, Vec::new())),
             radio: RefCell::new(None),
+            fm: RefCell::new(None),
+            fm_stations: RefCell::new(Vec::new()),
+            fm_page_due: Cell::new(i64::MAX),
             library_gen: Cell::new(0),
             search_tracks: RefCell::new(Vec::new()),
             taste_radios: RefCell::new(Vec::new()),
@@ -1151,6 +1161,9 @@ impl App {
     fn apply_image(&self, id: &str, img: Option<Image>) {
         let want = img.is_some();
         self.station_image(id, want);
+        if self.fm_stations.borrow().iter().any(|s| s.on_air.first().is_some_and(|o| o.track.image_id == id)) {
+            self.refresh_fm_live();
+        }
         for model in self.cards.all() {
             for i in 0..model.row_count() {
                 if let Some(mut c) = model.row_data(i) {
@@ -1404,6 +1417,7 @@ impl App {
             Route::Page(7) => self.refresh_downloads(),
             Route::Page(12) => self.refresh_cache_info(),
             Route::Page(15) => self.load_radio(),
+            Route::Page(P_FM) => self.load_fm(),
             Route::Page(_) => {}
             Route::Search(q) => self.load_search(q),
             Route::Album(id) => self.load_detail(id, false),

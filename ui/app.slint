@@ -4,7 +4,7 @@ import { MenuOverlay } from "menu.slint";
 import { SidebarMarquee } from "sidebar-marquee.slint";
 import { Theme, Fmt, Nav, Lib, Player, Prefs, Auth, Toast, Ctx, Party, PartyDevice, Sort, SortOption, Icons, Card, TrackRow, DownloadJob, NamedId, IconButton, Pill, Bar, Art, Ico, VolumeWheel, Heading, Toggle, FadeIn, Select } from "common.slint";
 import { Echo, EchoTarget, EchoLive, EchoReceiverRow, EchoButton, EchoPanel, EchoSettings, EchoSendBar } from "echo.slint";
-import { TrackRowView, HomePage, GridPage, TracksPage, RadioPage, FavoritesPage, HistoryPage, DownloadedPage, DownloadingPage, SearchPage, SimilarPage, DetailPage, ArtistPage, Empty } from "views.slint";
+import { TrackRowView, HomePage, GridPage, TracksPage, RadioPage, FmPage, FavoritesPage, HistoryPage, DownloadedPage, DownloadingPage, SearchPage, SimilarPage, DetailPage, ArtistPage, Empty } from "views.slint";
 
 export { Theme, Nav, Lib, Player, Prefs, Auth, Toast, Ctx, Party, PartyDevice, Sort, SortOption, Card, TrackRow, DownloadJob, NamedId, ScrollInput }
 export { DashboardSection } from "common.slint";
@@ -363,6 +363,16 @@ component Sidebar inherits Rectangle {
                 }
             }
 
+            // MĒDU FM: stations always on air (MĒDU Server).
+            if Prefs.medu-server: NavItem {
+                text: "FM";
+                icon: Icons.radio-tower;
+                selected: Nav.page == 16;
+                clicked => {
+                    Nav.go(16);
+                }
+            }
+
             NavLabel {
                 text: "  Shortcuts";
             }
@@ -533,8 +543,8 @@ component Sidebar inherits Rectangle {
                 }
 
                 Text {
-                    text: "-" + Fmt.time(Player.duration - Player.position);
-                    color: Theme.text-faint;
+                    text: Player.live ? "LIVE" : "-" + Fmt.time(Player.duration - Player.position);
+                    color: Player.live ? Theme.accent-ink : Theme.text-faint;
                     font-size: 10px;
                 }
             }
@@ -543,6 +553,7 @@ component Sidebar inherits Rectangle {
                 alignment: center;
                 spacing: 6px;
                 IconButton {
+                    opacity: Player.live ? 0.35 : 1;
                     icon: Icons.prev;
                     size: 15px;
                     tint: Theme.text;
@@ -561,6 +572,7 @@ component Sidebar inherits Rectangle {
                 }
 
                 IconButton {
+                    opacity: Player.live ? 0.35 : 1;
                     icon: Icons.next;
                     size: 15px;
                     tint: Theme.text;
@@ -1260,6 +1272,7 @@ component Inspector inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 Chip {
+                    opacity: Player.live ? 0.35 : 1;
                     icon: Icons.shuffle;
                     active: Player.shuffle;
                     clicked => {
@@ -1271,6 +1284,7 @@ component Inspector inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 Chip {
+                    opacity: Player.live ? 0.35 : 1;
                     icon: Player.repeat == 2 ? Icons.repeat-one : Icons.repeat;
                     active: Player.repeat != 0;
                     clicked => {
@@ -2288,7 +2302,7 @@ component MiniView inherits Rectangle {
                 }
 
                 Text {
-                    text: "-" + Fmt.time(Player.duration - Player.position);
+                    text: Player.live ? "LIVE" : "-" + Fmt.time(Player.duration - Player.position);
                     color: #ffffff90;
                     font-size: 11px;
                 }
@@ -2298,6 +2312,7 @@ component MiniView inherits Rectangle {
                 padding-top: 6px;
                 alignment: space-between;
                 ShowcaseButton {
+                    opacity: Player.live ? 0.35 : 1;
                     icon: Icons.shuffle;
                     size: 17px;
                     active: Player.shuffle;
@@ -2308,6 +2323,7 @@ component MiniView inherits Rectangle {
                 }
 
                 ShowcaseButton {
+                    opacity: Player.live ? 0.35 : 1;
                     icon: Icons.prev;
                     size: 22px;
                     clicked => {
@@ -2343,6 +2359,7 @@ component MiniView inherits Rectangle {
                 }
 
                 ShowcaseButton {
+                    opacity: Player.live ? 0.35 : 1;
                     icon: Icons.next;
                     size: 22px;
                     clicked => {
@@ -2351,6 +2368,7 @@ component MiniView inherits Rectangle {
                 }
 
                 ShowcaseButton {
+                    opacity: Player.live ? 0.35 : 1;
                     icon: Player.repeat == 2 ? Icons.repeat-one : Icons.repeat;
                     size: 17px;
                     active: Player.repeat != 0;
@@ -2609,6 +2627,9 @@ export component AppWindow inherits Window {
                         }
                         if !Prefs.offline && Nav.page == 15: FadeIn {
                             RadioPage { }
+                        }
+                        if !Prefs.offline && Nav.page == 16: FadeIn {
+                            FmPage { }
                         }
                         if !Prefs.offline && Nav.page == 4: FadeIn {
                             GridPage {

@@ -55,6 +55,59 @@ impl From<PicksBody> for Picks {
     }
 }
 
+/// A song on an FM station's clock: it plays from `start` (ms of server time) for `seconds`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnAir {
+    pub track: Track,
+    pub start: i64,
+    pub seconds: f64,
+}
+
+/// A MĒDU FM station: always on air, the same song at the same moment for every listener.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FmStation {
+    pub id: String,
+    pub name: String,
+    /// What the dial shows, such as "98.3" ("" = none).
+    pub frequency: String,
+    pub description: String,
+    /// What's playing now, then what follows, in order.
+    pub on_air: Vec<OnAir>,
+    /// The server's clock when it answered (ms).
+    pub server_time: i64,
+}
+
+#[derive(Deserialize)]
+struct OnAirBody {
+    item: Item,
+    start: i64,
+    seconds: f64,
+}
+
+#[derive(Deserialize)]
+struct FmBody {
+    id: String,
+    name: String,
+    #[serde(default)]
+    frequency: String,
+    #[serde(default)]
+    description: String,
+    now: OnAirBody,
+    #[serde(default)]
+    next: Vec<OnAirBody>,
+    server_time: i64,
+}
+
+impl From<FmBody> for FmStation {
+    fn from(b: FmBody) -> Self {
+        let on_air = std::iter::once(b.now)
+            .chain(b.next)
+            .map(|o| OnAir { track: Track::from(&o.item), start: o.start, seconds: o.seconds })
+            .collect();
+        FmStation { id: b.id, name: b.name, frequency: b.frequency, description: b.description, on_air, server_time: b.server_time }
+    }
+}
+
 /// Something the listener is into, as the server words it (`GET /taste`).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -299,6 +352,22 @@ impl Client {
     pub async fn radio_next(&self, session: &str, limit: usize) -> Result<Picks> {
         let q = [("limit", limit.to_string())];
         parse_picks(&self.backend(reqwest::Method::POST, &format!("/radio/sessions/{session}/next"), &q, None).await?)
+    }
+
+    /// MĒDU FM: the stations this listener can hear, each with what's on air now.
+    pub async fn fm_stations(&self) -> Result<Vec<FmStation>> {
+        let text = self.backend(reqwest::Method::GET, "/fm", &[], None).await?;
+        #[derive(Deserialize)]
+        struct Body {
+            stations: Vec<FmBody>,
+        }
+        Ok(serde_json::from_str::<Body>(&text)?.stations.into_iter().map(FmStation::from).collect())
+    }
+
+    /// One station on air, with the next few songs and their start times.
+    pub async fn fm_station(&self, id: &str) -> Result<FmStation> {
+        let text = self.backend(reqwest::Method::GET, &format!("/fm/{id}"), &[], None).await?;
+        Ok(serde_json::from_str::<FmBody>(&text)?.into())
     }
 
     /// The library each of this user's playlists belongs to (playlist id → library id, "" =
