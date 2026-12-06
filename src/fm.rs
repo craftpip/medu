@@ -100,6 +100,7 @@ impl App {
         let on_air = &station.on_air[first..];
         // Leave any radio or station that was playing, then be live before the first song is
         // asked for: what follows it is the station's next song, whatever repeat is set to.
+        self.keep_place();
         self.stop_radio();
         {
             let mut q = self.q.borrow_mut();

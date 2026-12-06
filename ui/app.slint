@@ -527,6 +527,8 @@ component Sidebar inherits Rectangle {
             seek := Bar {
                 height: 12px;
                 thickness: 4px;
+                // An FM station is live: there is no place in the song to show or move.
+                visible: !Player.live;
                 value: Player.position;
                 maximum: Player.duration;
                 released(v) => {
@@ -537,7 +539,7 @@ component Sidebar inherits Rectangle {
             HorizontalLayout {
                 alignment: space-between;
                 Text {
-                    text: Player.buffering ? "Buffering…" : Fmt.time(Player.position);
+                    text: Player.buffering ? "Buffering…" : Player.live ? "" : Fmt.time(Player.position);
                     color: Theme.text-faint;
                     font-size: 10px;
                 }
@@ -2281,6 +2283,8 @@ component MiniView inherits Rectangle {
             seek := Bar {
                 height: 14px;
                 thickness: 4px;
+                // An FM station is live: there is no place in the song to show or move.
+                visible: !Player.live;
                 value: Player.position;
                 maximum: Player.duration;
                 track-color: #ffffff26;
@@ -2296,7 +2300,7 @@ component MiniView inherits Rectangle {
                 padding-top: 2px;
                 alignment: space-between;
                 Text {
-                    text: Fmt.time(Player.position);
+                    text: Player.live ? "" : Fmt.time(Player.position);
                     color: #ffffff90;
                     font-size: 11px;
                 }
