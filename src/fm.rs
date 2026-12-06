@@ -135,11 +135,33 @@ impl App {
     }
 
     /// Leave the station; the queue stays as it is.
+    /// Leave the station. Its songs go with it: they are the station's plan, never ordinary
+    /// songs to be played or sought in, so whatever comes next starts from an empty player.
     pub fn stop_fm(&self) {
         if self.fm.borrow_mut().take().is_some() {
-            self.q.borrow_mut().live = false;
+            let id = {
+                let mut q = self.q.borrow_mut();
+                q.live = false;
+                let id = q.loaded.then(|| q.current().map(|t| t.id.clone())).flatten();
+                q.tracks.clear();
+                q.original = None;
+                q.index = None;
+                q.position = 0.0;
+                q.playing = false;
+                q.loaded = false;
+                q.next = None;
+                id
+            };
+            if id.is_some() {
+                self.engine.stop();
+            }
             self.cfg.borrow_mut().fm_live = None;
             self.fm_changed();
+            self.playing_changed();
+            self.refresh_queue();
+            // The now-playing card, once whatever left the station has done its part.
+            slint::Timer::single_shot(std::time::Duration::ZERO, || crate::app::with_app(|app| app.now_playing_changed()));
+            self.persist_queue();
         }
     }
 

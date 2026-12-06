@@ -864,7 +864,7 @@ impl App {
 
     // ------------------------------------------------------------ UI sync
 
-    fn playing_changed(&self) {
+    pub(crate) fn playing_changed(&self) {
         let playing = self.q.borrow().playing;
         if self.target.borrow().is_none() {
             self.each_player(|p| p.set_playing(playing));
