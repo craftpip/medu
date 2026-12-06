@@ -160,7 +160,6 @@ fn apply_settings_to_ui(app: &Rc<App>) {
     prefs.set_sidebar_controls(cfg.sidebar_controls);
     prefs.set_sidebar_art(cfg.sidebar_art);
     prefs.set_cover_tap(cfg.cover_tap);
-    app.each_tuner(|t| t.set_on(cfg.fm_tuner));
     prefs.set_downloads_info(format!("Downloads are stored in {}", app.paths.downloads.display()).into());
     app.ui.global::<Player>().set_panel(cfg.panel.clamp(0, 1));
     app.mini.global::<Player>().set_panel(1);
@@ -745,11 +744,10 @@ fn toggle_track_favorite(app: &Rc<App>, track: Track) {
 
 /// The FM tuner's dial, in whichever window shows it.
 fn wire_tuner(t: Tuner) {
-    t.on_set_view(|on| with_app(|app| app.set_tuner_view(on)));
+    t.on_open(|| with_app(|app| app.tuner_open()));
     t.on_moved(|mhz| with_app(|app| app.tuner_move(mhz)));
     t.on_released(|mhz| with_app(|app| app.tuner_drop(mhz)));
     t.on_step(|n| with_app(|app| app.tuner_step(n)));
-    t.on_seek(|up| with_app(|app| app.tuner_seek(up)));
 }
 
 fn wire_player(p: Player) {
@@ -795,7 +793,12 @@ fn wire_player(p: Player) {
     // the main window stays exactly as it is.
     p.on_switch_mini(|| {
         with_app(|app| {
-            if app.mini.window().is_visible() {
+            if app.mini.window().is_visible() && !app.mini.window().is_minimized() && !app.mini_in_front.get() {
+                // Open, but perhaps behind another app's window: bring it to the front
+                // first (shown afresh, a window lands on top). The next press closes it.
+                let _ = app.mini.hide();
+                app.show_player_window();
+            } else if app.mini.window().is_visible() {
                 app.hide_player_window();
             } else {
                 app.show_player_window();
@@ -1025,8 +1028,19 @@ fn wire_windows(app: &Rc<App>) {
         use slint::winit_030::{winit::{event::{ElementState, MouseButton, WindowEvent}, keyboard::{Key, NamedKey}}, EventResult, WinitWindowAccessor};
         let weak = app.ui.as_weak();
         let mut cursor = None;
+        app.mini.window().on_winit_window_event(|_, event| {
+            if let WindowEvent::Focused(has) = event {
+                let has = *has;
+                with_app(|app| app.window_focus(true, has));
+            }
+            EventResult::Propagate
+        });
         app.ui.window().on_winit_window_event(move |window, event| {
             match event {
+                WindowEvent::Focused(has) => {
+                    let has = *has;
+                    with_app(|app| app.window_focus(false, has));
+                }
                 WindowEvent::CursorMoved { position, .. } => cursor = Some(*position),
                 WindowEvent::CursorLeft { .. } => cursor = None,
                 WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat => {
@@ -1496,11 +1510,11 @@ fn run_script(app: &Rc<App>, script: String) {
                 // The FM page's Tuner: "tuner:1" shows it ("tuner:0" the tiles), "dial:98.3" drags
                 // the needle there and holds it, "dial-drop:98.3" lets go there, "dial-step:-2"
                 // tunes two tenths down, "dial-seek:up" jumps to the next station.
-                "tuner" => app.set_tuner_view(arg != "0"),
+                "tuner" => app.tuner_open(),
                 "dial" => app.tuner_move(arg.parse().unwrap_or(98.0)),
                 "dial-drop" => app.tuner_drop(arg.parse().unwrap_or(98.0)),
                 "dial-step" => app.tuner_step(arg.parse().unwrap_or(1)),
-                "dial-seek" => app.tuner_seek(arg != "down"),
+                "dial-seek" => app.fm_scan(arg != "down"),
                 "tuner-state" => println!("{}", app.tuner_state()),
                 // sweep:<x1>,<y>,<x2>,<moves>,<ms between> presses at x1, drags to x2 and lets go.
                 "sweep" => {

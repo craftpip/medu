@@ -212,8 +212,6 @@ pub struct Config {
     pub cover_tap: bool,
     /// The show's display style: an index into `Show.styles` (ui/show.slint); 0 = Artwork
     pub show_style: i32,
-    /// The FM page shows the Tuner (a dial to tune along) instead of the station tiles.
-    pub fm_tuner: bool,
     /// 0 = hidden, 1 = queue
     pub panel: i32,
     pub offline: bool,
@@ -276,7 +274,6 @@ library: None,
             sidebar_art: 1,
             cover_tap: true,
             show_style: 0,
-            fm_tuner: false,
             panel: 1,
             offline: false,
             shuffle: false,

@@ -1,17 +1,18 @@
-//! The FM page's Tuner: an old radio's dial. Stations sit at their frequency along the FM
-//! band; the listener moves a needle to find them, with static in between.
+//! The mini player's frequency meter: an old radio's dial in the seek bar's place. Stations
+//! sit at their frequency along the FM band; the listener moves a needle to find them, with
+//! static in between. Next and Previous scan to the neighbouring station.
 //!
 //! The dial only decides two things: which station to tune in to or leave (through `fm.rs`,
 //! the same "live" station the tiles use), and how loud the static and the music are (the
-//! audio engine mixes them: `audio/noise.rs`). Static is only ever asked for while the Tuner
+//! audio engine mixes them: `audio/noise.rs`). Static is only ever asked for while the meter
 //! is on screen and nothing else is playing.
 
-use crate::app::{with_app, App, Route, P_FM};
+use crate::app::{with_app, App};
 use crate::audio::Event;
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The FM band, in tenths of a MHz: 87.5 to 108.0.
 const BAND: (i32, i32) = (875, 1080);
@@ -29,6 +30,11 @@ pub const CAPTURE: f32 = 0.30;
 const REST: Duration = Duration::from_millis(300);
 /// A station that has been left is stopped once its music has faded.
 const FADE: Duration = Duration::from_millis(150);
+/// The meter gives the seek bar its place back this long after the dial was last touched,
+/// once the station is playing.
+const SETTLE: Duration = Duration::from_millis(2500);
+/// Left between stations this long, the meter and its static give up.
+const GIVE_UP: Duration = Duration::from_secs(20);
 
 /// The frequency an administrator typed, in tenths of a MHz, when it is on the FM band:
 /// "98.3", "98,3" and "98.3 FM" all are.
@@ -121,6 +127,11 @@ pub struct Dial {
     /// The live station as last seen, to tell when it changes.
     live: RefCell<Option<String>>,
     on_screen: Cell<bool>,
+    /// The mini player is showing the meter in place of its seek bar.
+    meter: Cell<bool>,
+    /// When the dial was last touched.
+    touched: Cell<Option<Instant>>,
+    idle: slint::Timer,
     /// The track the engine has begun to play, and whether it is waiting for the network.
     started: Cell<u64>,
     buffering: Cell<bool>,
@@ -137,12 +148,94 @@ impl Dial {
 }
 
 impl App {
-    /// Switch the FM page between the station tiles and the Tuner.
-    pub fn set_tuner_view(self: &Rc<Self>, on: bool) {
-        self.cfg.borrow_mut().fm_tuner = on;
-        self.save();
-        self.each_tuner(|t| t.set_on(on));
-        self.tuner_sync(false);
+    /// Show the meter in the mini player (the listener reached for the dial, pressed Next or
+    /// Previous, or paused the station).
+    pub fn tuner_open(&self) {
+        let d = &self.tuner;
+        d.touched.set(Some(Instant::now()));
+        if !d.meter.replace(true) {
+            self.each_tuner(|t| t.set_on(true));
+            d.idle.start(slint::TimerMode::Repeated, Duration::from_millis(500), || with_app(|app| app.tuner_idle()));
+            self.tuner_sync(false);
+        }
+    }
+
+    /// The meter is up and has the say: Next and Previous scan, even in the moment between
+    /// stations when nothing is live.
+    pub fn tuner_scanning(&self) -> bool {
+        let q = self.q.borrow();
+        self.tuner.meter.get() && !(q.loaded && q.playing && self.fm.borrow().is_none())
+    }
+
+    /// Back to the seek bar.
+    fn tuner_close(&self) {
+        let d = &self.tuner;
+        if d.meter.replace(false) {
+            d.idle.stop();
+            self.each_tuner(|t| t.set_on(false));
+            self.tuner_sync(false);
+        }
+    }
+
+    /// While the meter shows: has it done its job?
+    fn tuner_idle(&self) {
+        let d = &self.tuner;
+        if !self.mini.window().is_visible() {
+            return self.tuner_close();
+        }
+        let since = d.touched.get().map(|t| t.elapsed()).unwrap_or(GIVE_UP);
+        let live = self.fm.borrow().as_ref().map(|l| l.id.clone());
+        let (loaded, playing, token) = {
+            let q = self.q.borrow();
+            (q.loaded, q.playing, q.token)
+        };
+        let waiting = d.rest.running() || d.leave.running() || !d.dialled.borrow().is_empty();
+        match live {
+            // A paused station keeps its place on the dial in view.
+            Some(_) if !playing => {}
+            Some(id) => {
+                let on_it = d.place_of(&id).is_some_and(|p| (p - d.needle.get()).abs() <= FULL);
+                let heard = loaded && d.started.get() == token && !d.buffering.get();
+                if on_it && heard && since >= SETTLE {
+                    self.tuner_close();
+                }
+            }
+            // Other music has taken over.
+            None if loaded && playing && !waiting => self.tuner_close(),
+            None if since >= GIVE_UP && !waiting => self.tuner_close(),
+            None => {}
+        }
+    }
+
+    /// Next or Previous while a station is live: on to the next station up (or down) the
+    /// band, round to the other end after the last.
+    pub fn fm_scan(self: &Rc<Self>, up: bool) {
+        let d = &self.tuner;
+        // Mid-scan nothing is live for a moment: the station nearest the needle stands in.
+        let from = self.fm.borrow().as_ref().map(|l| l.id.clone()).or_else(|| {
+            let places: Vec<f32> = d.places.borrow().iter().map(|(_, p)| *p).collect();
+            nearest(&places, d.needle.get()).map(|(i, _)| d.places.borrow()[i].0.clone())
+        });
+        let Some(from) = from else { return };
+        if d.places.borrow().len() < 2 {
+            if d.places.borrow().is_empty() {
+                // The stations haven't been listed since the app started.
+                self.load_fm();
+            }
+            self.toast("No other station to scan to");
+            return;
+        }
+        let mut places = d.places.borrow().clone();
+        places.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let at = places.iter().position(|(id, _)| *id == from).unwrap_or(0);
+        let (id, mhz) = places[(at + if up { 1 } else { places.len() - 1 }) % places.len()].clone();
+        if self.mini.window().is_visible() && self.target.borrow().is_none() && self.online().is_some() {
+            // The needle glides there, through the static, and the station is tuned in.
+            self.tuner_open();
+            self.tuner_move(mhz);
+        } else {
+            self.tune_fm(id);
+        }
     }
 
     /// Run `f` for the tuner state of both windows (each has its own copy of the global).
@@ -151,10 +244,9 @@ impl App {
         f(&self.mini.global::<crate::Tuner>());
     }
 
-    /// The Tuner is what the listener is looking at.
+    /// The meter is what the listener is looking at.
     fn tuner_on_screen(&self) -> bool {
-        let w = self.ui.window();
-        self.cfg.borrow().fm_tuner && self.route() == Route::Page(P_FM) && w.is_visible() && !w.is_minimized()
+        self.tuner.meter.get() && self.mini.window().is_visible()
     }
 
     /// Why the dial can't tune right now, in words for the display.
@@ -191,6 +283,7 @@ impl App {
     /// The listener moved the needle to `mhz` (dragging: it may yet move on).
     pub fn tuner_move(self: &Rc<Self>, mhz: f32) {
         if self.tuner_note().is_empty() {
+            self.tuner.touched.set(Some(Instant::now()));
             self.tuner.needle.set(clamp((mhz * 50.0).round() / 50.0));
             self.tuner_sync(true);
         }
@@ -211,17 +304,6 @@ impl App {
     pub fn tuner_step(self: &Rc<Self>, steps: i32) {
         let tenths = (self.tuner.needle.get() * 10.0).round() as i32 + steps;
         self.tuner_move(tenths as f32 / 10.0);
-    }
-
-    /// Jump to the next station up (or down) the band.
-    pub fn tuner_seek(self: &Rc<Self>, up: bool) {
-        let needle = self.tuner.needle.get();
-        let mut places: Vec<f32> = self.tuner.places.borrow().iter().map(|(_, p)| *p).collect();
-        places.sort_by(f32::total_cmp);
-        let next = if up { places.iter().find(|p| **p > needle + 0.01) } else { places.iter().rev().find(|p| **p < needle - 0.01) };
-        if let Some(p) = next {
-            self.tuner_move(*p);
-        }
     }
 
     /// A station the dial asked for couldn't be tuned in.
@@ -253,9 +335,19 @@ impl App {
     /// has just moved the needle (only that can tune a station in).
     pub fn tuner_sync(&self, moved: bool) {
         let d = &self.tuner;
+        let live = self.fm.borrow().as_ref().map(|l| l.id.clone());
+        // A paused station shows where it sits on the dial.
+        if live.is_some() && !d.meter.get() && self.mini.window().is_visible() && {
+            let q = self.q.borrow();
+            q.loaded && !q.playing
+        } {
+            self.tuner_open();
+        }
         let on_screen = self.tuner_on_screen();
         let opened = on_screen && !d.on_screen.replace(on_screen);
-        let live = self.fm.borrow().as_ref().map(|l| l.id.clone());
+        if !on_screen {
+            d.on_screen.set(false);
+        }
         let changed = *d.live.borrow() != live;
         if changed {
             *d.live.borrow_mut() = live.clone();
@@ -355,6 +447,8 @@ impl App {
             .iter()
             .map(|(id, p)| crate::TunerMark { mhz: *p, live: live.as_deref() == Some(id.as_str()) })
             .collect();
+        let live_mhz = live.as_ref().and_then(|id| d.place_of(id)).unwrap_or(0.0);
+        self.each_player(|p| p.set_live_mhz(live_mhz));
         self.each_tuner(|t| {
             use slint::Model;
             t.set_needle(if needle == 0.0 { BAND.0 as f32 / 10.0 } else { needle });

@@ -195,8 +195,13 @@ pub struct App {
     /// The FM page's stations, and when it next reloads (ms, this device's clock).
     pub fm_stations: RefCell<Vec<crate::medu::FmStation>>,
     pub fm_page_due: Cell<i64>,
-    /// The FM page's Tuner: its needle and what the dial has asked for (`tuner.rs`).
+    /// The mini player's frequency meter: its needle and what the dial has asked for (`tuner.rs`).
     pub tuner: crate::tuner::Dial,
+    /// Which of this app's windows have the keyboard (main, mini), and whether the mini
+    /// player is believed to be in front: it was last shown or used since the listener
+    /// last went to another app. (A Wayland window can't ask where it is in the stack.)
+    pub focus: Cell<(bool, bool)>,
+    pub mini_in_front: Cell<bool>,
     /// Bumped on each library switch: a queue load that started before it is dropped.
     pub library_gen: Cell<u64>,
     /// Plain search results, kept so vibe matches can be put above them later.
@@ -716,6 +721,8 @@ impl App {
             fm_stations: RefCell::new(Vec::new()),
             fm_page_due: Cell::new(i64::MAX),
             tuner: Default::default(),
+            focus: Cell::new((false, false)),
+            mini_in_front: Cell::new(false),
             library_gen: Cell::new(0),
             search_tracks: RefCell::new(Vec::new()),
             taste_radios: RefCell::new(Vec::new()),

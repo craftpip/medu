@@ -514,6 +514,8 @@ export global Player {
     in property <bool> live;
     // The station's name while live ("98.3 Midnight FM").
     in property <string> live-name;
+    // Its place on the dial (MHz); 0 when not known.
+    in property <float> live-mhz;
     callback clear-upcoming();
     callback show-main();
     in-out property <float> unmuted: 0.8;

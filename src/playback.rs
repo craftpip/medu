@@ -340,8 +340,8 @@ impl App {
         if self.remote_skip(true) {
             return;
         }
-        if self.fm_refuses("skip") {
-            return;
+        if self.fm_active() || self.tuner_scanning() {
+            return self.fm_scan(true);
         }
         let n = self.q.borrow().following(true);
         match n {
@@ -357,8 +357,8 @@ impl App {
         if self.remote_skip(false) {
             return;
         }
-        if self.fm_refuses("skip") {
-            return;
+        if self.fm_active() || self.tuner_scanning() {
+            return self.fm_scan(false);
         }
         let (index, position, loaded, playing) = {
             let q = self.q.borrow();
@@ -1384,14 +1384,36 @@ impl App {
     pub fn show_player_window(&self) {
         let _ = self.mini.show();
         self.mini.window().set_minimized(false);
+        self.mini_in_front.set(true);
         // The main window's sidebar artwork rolls away while the mini player shows it (Adaptive).
         self.ui.global::<Player>().set_mini_open(true);
+    }
+
+    /// One of this app's windows gained or lost the keyboard. When neither has it the
+    /// listener is in another app, whose windows may now cover the mini player.
+    pub fn window_focus(&self, mini: bool, has: bool) {
+        let mut f = self.focus.get();
+        if mini { f.1 = has } else { f.0 = has }
+        self.focus.set(f);
+        if mini && has {
+            self.mini_in_front.set(true);
+        } else if !has {
+            // Focus passing between our two windows arrives as a loss, then a gain.
+            slint::Timer::single_shot(std::time::Duration::from_millis(150), || {
+                with_app(|app| {
+                    if app.focus.get() == (false, false) {
+                        app.mini_in_front.set(false);
+                    }
+                })
+            });
+        }
     }
 
     pub fn hide_player_window(&self) {
         // The show is a mode of this window; it does not outlive it.
         self.close_show();
         let _ = self.mini.hide();
+        self.mini_in_front.set(false);
         self.ui.global::<Player>().set_mini_open(false);
     }
 
