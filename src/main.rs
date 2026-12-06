@@ -12,6 +12,7 @@ mod fm;
 mod jellyfin;
 mod medu;
 mod party;
+mod places;
 mod playback;
 mod radios;
 mod remote;
@@ -1432,6 +1433,15 @@ fn run_script(app: &Rc<App>, script: String) {
                     }
                 }
                 "seek" => app.seek(arg.parse().unwrap_or(0.0)),
+                // Play these tracks by id, comma-separated ("play-ids:a,b").
+                "play-ids" => {
+                    let ids: Vec<String> = arg.split(',').map(str::to_string).collect();
+                    if let Some(c) = app.online() {
+                        if let Some(Ok(tracks)) = app.bg(async move { c.tracks_by_ids(&ids).await }).await {
+                            app.play_tracks(tracks, 0, false);
+                        }
+                    }
+                }
                 // chrome:macos|linux previews another platform's title bar.
                 "chrome" => {
                     for chrome in [app.ui.global::<WindowChrome>(), app.mini.global::<WindowChrome>()] {

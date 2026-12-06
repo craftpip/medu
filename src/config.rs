@@ -249,6 +249,8 @@ pub struct Config {
     pub remote_control: bool,
     /// Settings → MĒDU Echo.
     pub echo: crate::echo::EchoPrefs,
+    /// Where long tracks (over twenty minutes) were left, to pick them up from there.
+    pub places: Vec<crate::places::Place>,
 }
 
 impl Default for Config {
@@ -292,6 +294,7 @@ library: None,
             device_name: String::new(),
             remote_control: true,
             echo: Default::default(),
+            places: Vec::new(),
         }
     }
 }

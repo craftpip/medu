@@ -33,6 +33,9 @@ pub struct Queue {
     errors_in_a_row: u32,
     /// Tuned to a MĒDU FM station: songs follow the station, never repeat.
     pub live: bool,
+    /// The track `position` belongs to. A new queue can sit under the old position for a
+    /// moment, and a long track's place must not be kept for the wrong track.
+    place_id: String,
 }
 
 impl Default for Queue {
@@ -55,6 +58,7 @@ impl Default for Queue {
             sleep_until: None,
             errors_in_a_row: 0,
             live: false,
+            place_id: String::new(),
         }
     }
 }
@@ -209,6 +213,9 @@ impl App {
         if let Some((id, pos)) = prev {
             self.report("/Stopped", &id, pos, false);
         }
+        self.keep_place();
+        // A long track started from its beginning picks up where it was left.
+        let start = if start == 0.0 { self.q.borrow().tracks.get(index).and_then(|t| self.place_of(t)).unwrap_or(0.0) } else { start };
         let req = {
             let mut q = self.q.borrow_mut();
             if index >= q.tracks.len() {
@@ -220,6 +227,7 @@ impl App {
             let token = q.new_token();
             q.token = token;
             let track = q.tracks[index].clone();
+            q.place_id = track.id.clone();
             self.request(&track, token)
         };
         let Some(req) = req else {
@@ -252,6 +260,7 @@ impl App {
             self.remote_play("play", &tracks, if force_shuffle { 0 } else { start });
             return;
         }
+        self.keep_place();
         self.stop_radio();
         let mut index = start.min(tracks.len() - 1);
         {
@@ -665,6 +674,7 @@ impl App {
     }
 
     pub fn persist_queue(&self) {
+        self.keep_place();
         let saved = self.saved_queue();
         {
             let mut cfg = self.cfg.borrow_mut();
@@ -675,6 +685,28 @@ impl App {
             cfg.radio = saved.radio;
         }
         self.save();
+    }
+
+    /// Remember where the current track is, if it is a long one (over twenty minutes), so it
+    /// picks up from there next time. Not while tuned to an FM station, which has its own clock.
+    pub fn keep_place(&self) {
+        let q = self.q.borrow();
+        if q.live {
+            return;
+        }
+        if let Some(t) = q.current().filter(|t| t.id == q.place_id) {
+            crate::places::note(&mut self.cfg.borrow_mut().places, &t.id, q.position, t.duration);
+        }
+    }
+
+    /// Where a long track was left, if it has a place and this isn't an FM station.
+    fn place_of(&self, track: &Track) -> Option<f64> {
+        if self.q.borrow().live {
+            return None;
+        }
+        let at = crate::places::find(&self.cfg.borrow().places, &track.id, track.duration)?;
+        self.toast(format!("Picking up at {}", crate::app::fmt_duration(at)));
+        Some(at)
     }
 
     // ------------------------------------------------------------ engine events
@@ -693,6 +725,7 @@ impl App {
                         q.index = Some(i.min(q.tracks.len().saturating_sub(1)));
                         q.position = 0.0;
                         q.next = None;
+                        q.place_id = q.current().map(|t| t.id.clone()).unwrap_or_default();
                         Some(finished)
                     } else {
                         return;
@@ -701,6 +734,15 @@ impl App {
                 if let Some(finished) = advanced {
                     if let Some((id, dur)) = finished {
                         self.report("/Stopped", &id, dur, false);
+                        // Played to its end: next time it starts over.
+                        crate::places::note(&mut self.cfg.borrow_mut().places, &id, dur, dur);
+                    }
+                    // The engine began the next track at its start: a long one picks up
+                    // where it was left.
+                    let place = self.q.borrow().current().and_then(|t| self.place_of(t));
+                    if let Some(at) = place {
+                        self.q.borrow_mut().position = at;
+                        self.engine.seek(at);
                     }
                     self.now_playing_changed();
                     self.send_next();
@@ -1148,6 +1190,7 @@ impl App {
         if tracks.is_empty() {
             return;
         }
+        self.keep_place();
         self.stop_radio();
         let index = index.min(tracks.len() - 1);
         {
