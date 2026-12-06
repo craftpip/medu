@@ -315,6 +315,9 @@ impl App {
         if playing && !self.q.borrow().playing && self.fm_resume() {
             return;
         }
+        if !playing {
+            self.tuner_quiet();
+        }
         {
             let mut q = self.q.borrow_mut();
             if !q.loaded || q.playing == playing {

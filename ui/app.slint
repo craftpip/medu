@@ -2382,8 +2382,13 @@ component MiniView inherits Rectangle {
                         fill-color: #ffffffe6;
                         hot-color: root.accent;
                         knob-color: #ffffff;
-                        // Tuning, scanning or paused on a station: the frequency meter has this place.
-                        visible: !Tuner.on;
+                        // Tuning, scanning or paused on a station: the frequency meter fades in over
+                        // this place, and out again.
+                        opacity: Tuner.on ? 0 : 1;
+                        animate opacity {
+                            duration: 600ms;
+                            easing: ease-in-out;
+                        }
                         released(v) => {
                             Player.seek(v);
                         }
@@ -2403,7 +2408,11 @@ component MiniView inherits Rectangle {
                     times := HorizontalLayout {
                         padding-top: 2px;
                         alignment: space-between;
-                        visible: !Tuner.on;
+                        opacity: Tuner.on ? 0 : 1;
+                        animate opacity {
+                            duration: 600ms;
+                            easing: ease-in-out;
+                        }
                         Text {
                             text: Player.live ? "" : Fmt.time(Player.position);
                             color: #ffffff90;
@@ -2424,7 +2433,13 @@ component MiniView inherits Rectangle {
                     }
                 }
 
-                if Tuner.on: MiniDial {
+                MiniDial {
+                    opacity: Tuner.on ? 1 : 0;
+                    animate opacity {
+                        duration: 600ms;
+                        easing: ease-in-out;
+                    }
+                    visible: self.opacity > 0;
                     y: 0;
                     init => {
                         root.dial-reading = self.reading;
@@ -2437,7 +2452,7 @@ component MiniView inherits Rectangle {
                     hunting: Player.live-loading;
                     needle: Tuner.needle;
                     marks: Tuner.marks;
-                    enabled: Tuner.ready;
+                    enabled: Tuner.ready && Tuner.on;
                     accent: root.accent;
                     moved(mhz) => {
                         Tuner.moved(mhz);

@@ -324,6 +324,13 @@ impl App {
         q.loaded && ((d.started.get() == q.token && !d.buffering.get()) || moving)
     }
 
+    /// The listener paused: no static over the silence, even if a station was on its way.
+    pub fn tuner_quiet(&self) {
+        if self.tuner.tuning.take().is_some() {
+            self.tuner_sync(false);
+        }
+    }
+
     /// A station is being asked for (the dial, a tile, Next or Previous, or resuming one).
     pub fn tuner_tuning(&self) {
         let token = self.q.borrow().token;
