@@ -7,10 +7,10 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// The static's RMS at full level, relative to full scale: about -27 dBFS, whatever the
+/// The static's RMS at full level, relative to full scale: about -32 dBFS, whatever the
 /// volume is set to. Music mastered for streaming sits near -14 to -18 dBFS at full volume,
 /// so the hiss is plainly heard but never loud.
-pub const STATIC_RMS: f32 = 0.045;
+pub const STATIC_RMS: f32 = 0.025;
 /// How long a level takes to go all the way from 0 to 1 (seconds).
 pub const RAMP_SECS: f32 = 0.2;
 /// Below this the hiss is rumble an FM set never passed on (Hz).

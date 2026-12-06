@@ -318,6 +318,7 @@ impl App {
         if !playing {
             self.tuner_quiet();
         }
+        let resumed_live = playing && self.fm_active();
         {
             let mut q = self.q.borrow_mut();
             if !q.loaded || q.playing == playing {
@@ -326,6 +327,10 @@ impl App {
             q.playing = playing;
         }
         self.engine.set_paused(!playing);
+        if resumed_live {
+            // Back to where the station has got to.
+            self.fm_keep_up();
+        }
         self.playing_changed();
         let (id, pos) = {
             let q = self.q.borrow();

@@ -152,8 +152,26 @@ impl App {
         self.tuner_sync(false);
     }
 
-    /// Resuming a station goes back to what is on air now, as a radio does.
+    /// Resuming a station goes back to what is on air now, as a radio does. While the song
+    /// that was paused is still on air that is only a jump within it (false: the caller just
+    /// plays on, and `fm_keep_up` catches up with the clock); otherwise the station is asked
+    /// again.
     pub fn fm_resume(self: &Rc<Self>) -> bool {
+        let still_on = {
+            let fm = self.fm.borrow();
+            let q = self.q.borrow();
+            match (fm.as_ref(), q.index) {
+                (Some(live), Some(i)) if q.loaded => {
+                    let at = live.starts.get(i).map(|s| position_in(*s, local_ms() + live.offset));
+                    let length = q.current().map(|t| t.duration).unwrap_or(0.0);
+                    at.is_some_and(|at| at >= 0.0 && at < length - 5.0)
+                }
+                _ => false,
+            }
+        };
+        if still_on {
+            return false;
+        }
         let id = self.fm.borrow().as_ref().map(|l| l.id.clone());
         match id {
             Some(id) => {
