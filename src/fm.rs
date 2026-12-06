@@ -179,7 +179,12 @@ impl App {
 
     /// The player shows the station, and that it's live, instead of the queue's time left.
     pub fn fm_changed(&self) {
-        let live = self.fm.borrow().as_ref().map(|l| l.name.clone());
+        // Showing another device: whether it is on a station, as it says.
+        let remote = self.remote_fm();
+        let live = match &remote {
+            Some(r) => r.as_ref().map(|s| s.label()),
+            None => self.fm.borrow().as_ref().map(|l| l.name.clone()),
+        };
         // The queue header is narrow: the station's name is on its tile and in the toast.
         let label = match &live {
             Some(_) => "Live",
@@ -191,8 +196,31 @@ impl App {
             p.set_live_name(live.clone().unwrap_or_default().into());
             p.set_radio(label.into());
         });
+        if let Some(r) = remote {
+            let mhz = r.and_then(|s| crate::tuner::wanted(&s.frequency)).map(|t| t as f32 / 10.0).unwrap_or(0.0);
+            self.each_player(|p| p.set_live_mhz(mhz));
+            return;
+        }
         self.refresh_fm_live();
         self.tuner_sync(false);
+    }
+
+    /// While another device is shown in the player: the station it is on (Some(None): none).
+    /// None while this device is shown.
+    pub fn remote_fm(&self) -> Option<Option<crate::party::LiveStation>> {
+        self.target.borrow().as_ref()?;
+        Some(self.remote_view.borrow().now.as_ref().and_then(|n| n.fm.clone()))
+    }
+
+    /// The station this device is tuned to, for its reports.
+    pub fn fm_reported(&self) -> Option<crate::party::LiveStation> {
+        let live = self.fm.borrow();
+        let live = live.as_ref()?;
+        let station = self.fm_stations.borrow().iter().find(|s| s.id == live.id).cloned();
+        Some(match station {
+            Some(s) => crate::party::LiveStation { id: s.id, name: s.name, frequency: s.frequency },
+            None => crate::party::LiveStation { id: live.id.clone(), name: live.name.clone(), frequency: String::new() },
+        })
     }
 
     /// Resuming a station goes back to what is on air now, as a radio does. While the song

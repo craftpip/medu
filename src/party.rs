@@ -18,6 +18,24 @@ pub struct NowPlaying {
     pub track: Track,
     pub paused: bool,
     pub position: f64,
+    /// The FM station the device is tuned to: it plays live, as this app does on one.
+    pub fm: Option<LiveStation>,
+}
+
+/// An FM station a device is tuned to, as MĒDU Server passes it between devices.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LiveStation {
+    pub id: String,
+    pub name: String,
+    /// As the administrator typed it: "98.3", or empty.
+    pub frequency: String,
+}
+
+impl LiveStation {
+    /// "98.3 Flash FM", as the player shows a station.
+    pub fn label(&self) -> String {
+        if self.frequency.is_empty() { self.name.clone() } else { format!("{} {}", self.frequency, self.name) }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -85,6 +103,11 @@ fn now_playing(v: &serde_json::Value) -> Option<NowPlaying> {
         track: track(&v["track"]),
         paused: v["paused"].as_bool().unwrap_or(false),
         position: v["position_seconds"].as_f64().unwrap_or(0.0),
+        fm: v["fm"]["id"].as_str().filter(|id| !id.is_empty()).map(|id| LiveStation {
+            id: id.to_string(),
+            name: v["fm"]["name"].as_str().unwrap_or_default().to_string(),
+            frequency: v["fm"]["frequency"].as_str().unwrap_or_default().to_string(),
+        }),
     })
 }
 
@@ -741,6 +764,7 @@ impl App {
             p.set_shuffle(view.shuffle);
             p.set_repeat(view.repeat);
         });
+        self.fm_changed();
         if let Some(tray) = self.tray.borrow().as_ref() {
             let text = view.now.as_ref().map(|n| format!("{} — {}", n.track.title, n.track.artist)).unwrap_or_default();
             tray.set_now_playing(text.into());
@@ -845,7 +869,7 @@ impl App {
         match absolute {
             Some(index) => {
                 let track = tracks[pos].clone();
-                self.remote_edit(|v| v.now = Some(NowPlaying { track, paused: false, position: 0.0 }));
+                self.remote_edit(|v| v.now = Some(NowPlaying { track, paused: false, position: 0.0, fm: v.now.as_ref().and_then(|n| n.fm.clone()) }));
                 self.remote_command("queue_jump", serde_json::json!({ "index": index }));
             }
             None => {
@@ -1060,7 +1084,7 @@ impl App {
         match target {
             Some(track) => self.remote_edit(|v| {
                 let paused = v.now.as_ref().is_some_and(|n| n.paused);
-                v.now = Some(NowPlaying { track, paused, position: 0.0 });
+                v.now = Some(NowPlaying { track, paused, position: 0.0, fm: v.now.as_ref().and_then(|n| n.fm.clone()) });
             }),
             None if !next => self.remote_edit(|v| {
                 if let Some(n) = v.now.as_mut() {
@@ -1119,7 +1143,7 @@ impl App {
         if mode == "play" {
             let first = tracks.get(start).cloned();
             self.remote_edit(|v| {
-                v.now = first.map(|track| NowPlaying { track, paused: false, position: 0.0 });
+                v.now = first.map(|track| NowPlaying { track, paused: false, position: 0.0, fm: None });
             });
         }
         let name = self.target.borrow().as_ref().map(|t| t.name.clone()).unwrap_or_default();
@@ -1239,7 +1263,7 @@ impl App {
         // Show the music that is moving, not the device's old state, until the next poll.
         let moving = if playing_here {
             let q = self.q.borrow();
-            q.current().map(|t| NowPlaying { track: t.clone(), paused: false, position: q.position })
+            q.current().map(|t| NowPlaying { track: t.clone(), paused: false, position: q.position, fm: None })
         } else if from.is_some() {
             self.remote_view.borrow().now.clone().map(|n| NowPlaying { paused: false, ..n })
         } else {
@@ -1361,6 +1385,15 @@ async fn devices_socket(c: Client, up: std::sync::Arc<std::sync::atomic::AtomicB
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_device_on_a_station_is_live() {
+        let json = r#"{"devices":[{"device_id":"p","name":"Phone","online":true,"now_playing":{"track":{"id":"t","name":"Song"},"paused":false,"position_seconds":3,"fm":{"id":"st","name":"Flash FM","frequency":"97.9"}}},{"device_id":"q","name":"Other","online":true,"now_playing":{"track":{"id":"u","name":"Song"},"fm":null}}]}"#;
+        let d = super::parse_devices(json).unwrap();
+        let fm = d.iter().find(|d| d.id == "p").unwrap().now.as_ref().unwrap().fm.clone().unwrap();
+        assert_eq!((fm.id.as_str(), fm.label().as_str()), ("st", "97.9 Flash FM"));
+        assert!(d.iter().find(|d| d.id == "q").unwrap().now.as_ref().unwrap().fm.is_none());
+    }
     use super::*;
 
     const LIST: &str = r#"{"exclusive_playback":true,"devices":[
@@ -1396,7 +1429,7 @@ mod tests {
 
     #[test]
     fn position_moves_forward_only_while_playing() {
-        let now = NowPlaying { track: Track { duration: 100.0, ..Default::default() }, paused: false, position: 10.0 };
+        let now = NowPlaying { track: Track { duration: 100.0, ..Default::default() }, paused: false, position: 10.0, fm: None };
         let v = RemoteView { now: Some(now.clone()), at: Some(Instant::now() - Duration::from_secs(5)), ..Default::default() };
         assert!((v.position() - 15.0).abs() < 0.2);
         let v = RemoteView { now: Some(NowPlaying { paused: true, ..now.clone() }), at: Some(Instant::now() - Duration::from_secs(5)), ..Default::default() };
@@ -1466,7 +1499,7 @@ mod tests {
     }
 
     fn playing(id: &str, pos: f64, paused: bool) -> Option<NowPlaying> {
-        Some(NowPlaying { track: Track { id: id.into(), duration: 300.0, ..Default::default() }, paused, position: pos })
+        Some(NowPlaying { track: Track { id: id.into(), duration: 300.0, ..Default::default() }, paused, position: pos, fm: None })
     }
 
     #[test]

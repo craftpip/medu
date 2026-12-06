@@ -1168,6 +1168,7 @@ impl App {
             shuffle: q.shuffle,
             queue: q.tracks.iter().map(|t| t.id.clone()).collect(),
             queue_index: q.index.unwrap_or(0),
+            fm: if q.live { self.fm_reported() } else { None },
         }
     }
 

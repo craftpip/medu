@@ -540,7 +540,9 @@ impl App {
             .map(|(id, p)| crate::TunerMark { mhz: *p, live: live.as_deref() == Some(id.as_str()) })
             .collect();
         let live_mhz = live.as_ref().and_then(|id| d.place_of(id)).unwrap_or(0.0);
-        self.each_player(|p| p.set_live_mhz(live_mhz));
+        if self.remote_fm().is_none() {
+            self.each_player(|p| p.set_live_mhz(live_mhz));
+        }
         let (lo, hi) = band();
         self.each_tuner(|t| {
             use slint::Model;
