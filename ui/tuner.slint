@@ -54,8 +54,10 @@ export component MiniDial inherits Rectangle {
     callback step(int);
     property <float> low: 87.5;
     property <float> span: 20.5;
-    property <length> readout: 58px;
-    property <length> scale: max(1px, self.width - readout - 4px);
+    // The scale's line sits exactly where the seek bar's does, so one turns into the other
+    // in place; the readout is where the bar's times are.
+    in property <length> line-y: 7px;
+    property <length> scale: max(1px, self.width - 4px);
     property <length> wheel;
     // What is drawn: the needle itself while it is dragged, a glide to it otherwise.
     property <float> shown: root.needle;
@@ -73,70 +75,56 @@ export component MiniDial inherits Rectangle {
     height: 32px;
     opacity: root.enabled ? 1 : 0.5;
 
-    // A tick every MHz, taller every five.
+    rule := Rectangle {
+        x: 2px;
+        y: root.line-y - 0.5px;
+        width: root.scale;
+        height: 1px;
+        background: root.ink.with-alpha(0.45);
+    }
+
+    // A tick every MHz hanging from the line, longer every five.
     for i in 21: Rectangle {
         property <bool> tall: mod(i + 88, 5) == 0;
         x: root.at(88 + i) - 0.5px;
-        y: rule.y - self.height;
+        y: root.line-y;
         width: 1px;
-        height: tall ? 9px : 5px;
+        height: tall ? 8px : 4px;
         background: root.ink.with-alpha(tall ? 0.6 : 0.3);
     }
 
-    rule := Rectangle {
-        x: 2px;
-        y: 22px;
-        width: root.scale;
-        height: 1px;
-        background: root.ink.with-alpha(0.4);
-    }
-
-    // Stations: a lamp under the scale at each one.
+    // Stations: a lamp on the line at each one.
     for m in root.marks: Rectangle {
         x: root.at(m.mhz) - self.width / 2;
-        y: rule.y + 4px;
-        width: 5px;
-        height: 5px;
-        border-radius: 2.5px;
-        background: m.live ? root.accent : root.ink.with-alpha(0.75);
+        y: root.line-y - self.height / 2;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: m.live ? root.accent : root.ink.with-alpha(0.85);
     }
 
     Rectangle {
         x: root.at(root.shown) - 1px;
-        y: 4px;
+        y: root.line-y - 8px;
         width: 2px;
-        height: 26px;
+        height: 20px;
         border-radius: 1px;
         background: root.accent;
     }
 
     Text {
-        x: parent.width - root.readout;
-        width: root.readout;
-        y: 4px;
-        height: 18px;
-        text: Math.floor(root.tenths / 10) + "." + mod(root.tenths, 10);
-        color: root.ink;
-        font-size: 15px;
+        x: 0;
+        width: parent.width;
+        y: parent.height - self.height;
+        text: Math.floor(root.tenths / 10) + "." + mod(root.tenths, 10) + " MHz";
+        color: root.ink.with-alpha(0.75);
+        font-size: 11px;
         font-weight: 700;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-    }
-
-    Text {
-        x: parent.width - root.readout;
-        width: root.readout;
-        y: 21px;
-        text: "FM · MHz";
-        color: root.ink.with-alpha(0.55);
-        font-size: 9px;
         horizontal-alignment: right;
     }
 
     ta := TouchArea {
         enabled: root.enabled;
-        width: root.scale + 4px;
-        x: 0;
         mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
         pointer-event(e) => {
             if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {

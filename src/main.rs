@@ -1306,6 +1306,12 @@ fn run_script(app: &Rc<App>, script: String) {
                 }
                 "eq" => app.ui.global::<Prefs>().invoke_eq_preset(arg.parse().unwrap_or(1)),
                 "mini" => app.ui.global::<Player>().invoke_show_mini(),
+                // minisize:WxH resizes the mini player.
+                "minisize" => {
+                    if let Some((w, h)) = arg.split_once('x') {
+                        app.mini.window().set_size(slint::LogicalSize::new(w.parse().unwrap_or(380.0), h.parse().unwrap_or(600.0)));
+                    }
+                }
                 // Play on this computer: stop following another device, without moving its music.
                 "here" => {
                     app.party_hold.set(Some(std::time::Instant::now() + Duration::from_secs(30)));

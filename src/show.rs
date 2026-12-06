@@ -28,7 +28,7 @@ pub fn wire(app: &Rc<App>) {
 }
 
 /// The window's size as the mini player and as the show: each always opens at its own.
-const MINI_SIZE: (f32, f32) = (380.0, 660.0);
+const MINI_SIZE: (f32, f32) = (380.0, 600.0);
 const SHOW_SIZE: (f32, f32) = (620.0, 740.0);
 
 /// A saved style that this version does not have (an older build, an edited file) is the first one.

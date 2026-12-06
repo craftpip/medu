@@ -2283,9 +2283,17 @@ component MiniView inherits Rectangle {
                 hover-fill: #ffffff18;
             }
 
-            art-area := Rectangle {
+            // The cover, the names and the controls keep together as one group at any window
+            // shape: the cover takes what height there is, up to a square of its own width
+            // (and no more than 280px), and whatever is left over is split above and below.
+            Rectangle {
                 vertical-stretch: 1;
-                min-height: 120px;
+            }
+
+            art-area := Rectangle {
+                vertical-stretch: 1000;
+                min-height: 96px;
+                max-height: max(96px, min(root.width - 48px, 280px));
                 property <length> side: min(self.width, self.height);
                 Rectangle {
                     x: (parent.width - self.width) / 2;
@@ -2317,7 +2325,7 @@ component MiniView inherits Rectangle {
             }
 
             Rectangle {
-                height: 22px;
+                height: 20px;
             }
 
             VerticalLayout {
@@ -2417,6 +2425,7 @@ component MiniView inherits Rectangle {
                 if Tuner.on: MiniDial {
                     y: 0;
                     height: parent.height;
+                    line-y: seek.y + seek.height / 2;
                     needle: Tuner.needle;
                     marks: Tuner.marks;
                     enabled: Tuner.ready;
@@ -2433,10 +2442,14 @@ component MiniView inherits Rectangle {
                 }
             }
 
+            Rectangle {
+                height: 12px;
+            }
+
             HorizontalLayout {
-                padding-top: 6px;
                 alignment: space-between;
-                ShowcaseButton {
+                // A very narrow window keeps only what it has room for.
+                if root.width >= 300px: ShowcaseButton {
                     opacity: Player.live ? 0.35 : 1;
                     icon: Icons.shuffle;
                     size: 17px;
@@ -2490,7 +2503,8 @@ component MiniView inherits Rectangle {
                     }
                 }
 
-                ShowcaseButton {
+                // A very narrow window keeps only what it has room for.
+                if root.width >= 300px: ShowcaseButton {
                     opacity: Player.live ? 0.35 : 1;
                     icon: Player.repeat == 2 ? Icons.repeat-one : Icons.repeat;
                     size: 17px;
@@ -2543,6 +2557,10 @@ component MiniView inherits Rectangle {
                         vertical-alignment: center;
                     }
                 }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
             }
         }
         }
@@ -2866,7 +2884,7 @@ export component MiniWindow inherits Window {
     icon: @image-url("icons/app-icon.svg");
     always-on-top: true;
     preferred-width: 380px;
-    preferred-height: 660px;
+    preferred-height: 600px;
     min-width: 300px;
     min-height: 470px;
     background: WindowChrome.enabled ? transparent : Theme.panel;
@@ -2918,7 +2936,11 @@ export component MiniWindow inherits Window {
     MiniView {
     }
 
-    if Show.active: ShowView { }
+    if Show.active: ShowView {
+        drag => {
+            WindowChrome.action("drag");
+        }
+    }
 
     MenuOverlay {
         main-window: false;

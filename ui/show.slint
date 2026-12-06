@@ -21,110 +21,102 @@ export global Show {
     callback track-changed();
 }
 
-// Style 0: the cover, large, over its own colours, with the song's name under it.
+// Style 0: the cover fills the whole view, with the song's name in the bottom left corner.
 component ArtworkStyle inherits Rectangle {
     in property <color> accent;
-    // Everything is sized from the screen's height (a narrow window: from its width).
-    property <length> u: min(self.height * 0.85, self.width);
-    property <length> side: self.u * 0.52;
+    in property <color> deep: #000000;
+    // Type is sized from the view's shorter side.
+    property <length> u: min(self.height, self.width);
+    property <length> pad: self.u * 0.055;
     // Long names take smaller type, and wrap onto a second line (the longest, a third).
     property <int> letters: Player.title.character-count;
     property <length> title-size: self.u * (self.letters <= 22 ? 0.062 : self.letters <= 44 ? 0.05 : self.letters <= 100 ? 0.04 : 0.032);
+    clip: true;
 
-    // A soft glow of the cover's colour behind it.
-    Rectangle {
-        x: (parent.width - self.width) / 2;
-        y: column.y + art-box.y - root.side * 0.25;
-        width: root.side * 2.6;
-        height: root.side * 1.5;
-        background: @radial-gradient(circle, root.accent.with-alpha(0.22) 0%, root.accent.with-alpha(0.0) 60%);
+    if !Player.has-art: Image {
+        source: @image-url("icons/logo-mark.svg");
+        colorize: #ffffff40;
+        width: root.u * 0.3;
+        height: self.width;
+    }
+    if Player.has-art: Image {
+        source: Show.has-art ? Show.art : Player.art;
+        width: 100%;
+        height: 100%;
+        image-fit: cover;
     }
 
-    column := VerticalLayout {
-        alignment: center;
-        padding: root.u * 0.04;
-        art-box := Rectangle {
-            height: root.side;
-            Rectangle {
-                width: root.side;
-                height: root.side;
-                border-radius: root.side * 0.03;
-                background: #00000040;
-                drop-shadow-blur: root.u * 0.04;
-                drop-shadow-offset-y: root.u * 0.015;
-                drop-shadow-color: #000000a0;
-            }
+    // The cover darkens towards the bottom, so the name reads over any picture.
+    Rectangle {
+        background: @linear-gradient(180deg, root.deep.with-alpha(0) 0%, root.deep.with-alpha(0) 40%, root.deep.with-alpha(0.25) 58%, root.deep.with-alpha(0.6) 78%, root.deep.with-alpha(0.92) 100%);
+    }
 
-            Rectangle {
-                width: root.side;
-                height: root.side;
-                border-radius: root.side * 0.03;
-                clip: true;
-                background: #ffffff10;
-                if !Player.has-art: Image {
-                    source: @image-url("icons/logo-mark.svg");
-                    colorize: #ffffff50;
-                    width: parent.width * 0.3;
-                    height: self.width;
-                }
-                if Player.has-art: Image {
-                    source: Show.has-art ? Show.art : Player.art;
-                    width: 100%;
-                    height: 100%;
-                    image-fit: cover;
-                }
+    // Playing or paused, at a glance; a click changes it.
+    if Player.has-track: Rectangle {
+        property <length> size: max(44px, root.u * 0.085);
+        x: parent.width - self.width - root.pad;
+        y: parent.height - self.height - root.pad;
+        width: self.size;
+        height: self.size;
+        border-radius: self.size / 2;
+        background: play-ta.pressed ? #ffffff : play-ta.has-hover ? #fffffff0 : #ffffffd8;
+        play-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                Player.toggle();
             }
         }
 
-        Rectangle {
-            height: root.u * 0.05;
+        Image {
+            source: Player.playing ? Icons.pause : Icons.play;
+            colorize: #111111;
+            width: parent.size * 0.42;
+            height: self.width;
         }
+    }
 
-        HorizontalLayout {
-            alignment: center;
-            Text {
-                width: min(root.width * 0.86, root.u * 1.5);
-                text: Player.has-track ? Player.title : "Not Playing";
-                color: #ffffff;
-                font-size: root.title-size;
-                font-weight: 700;
-                horizontal-alignment: center;
-                wrap: word-wrap;
-            }
-        }
-
-        Rectangle {
-            height: root.u * 0.014;
+    VerticalLayout {
+        alignment: end;
+        padding: root.pad;
+        // The button has the corner on the right.
+        padding-right: root.pad * 2 + max(44px, root.u * 0.085);
+        spacing: root.u * 0.008;
+        Text {
+            text: Player.has-track ? Player.title : "Not Playing";
+            color: #ffffff;
+            font-size: root.title-size;
+            font-weight: 700;
+            horizontal-alignment: left;
+            wrap: word-wrap;
         }
 
         Text {
             text: Player.live ? Player.live-name : Player.artist;
-            color: #ffffffd0;
+            color: #ffffffd8;
             font-size: root.u * 0.03;
             font-weight: 500;
-            horizontal-alignment: center;
+            horizontal-alignment: left;
             overflow: elide;
         }
 
-        if Player.album != "": Text {
+        if Player.album != "" && !Player.live: Text {
             text: Player.album;
-            color: #ffffff80;
+            color: #ffffff90;
             font-size: root.u * 0.023;
-            horizontal-alignment: center;
+            horizontal-alignment: left;
             overflow: elide;
-        }
-
-        Rectangle {
-            height: root.u * 0.04;
         }
 
         // How far the song is: a thin line, no numbers.
-        Rectangle {
-            height: max(3px, root.u * 0.004);
-            if Player.has-track && !Player.live && Player.duration > 0: Rectangle {
-                width: root.side;
+        if Player.has-track && !Player.live && Player.duration > 0: Rectangle {
+            height: max(3px, root.u * 0.004) + root.u * 0.02;
+            Rectangle {
+                x: 0;
+                y: parent.height - self.height;
+                width: min(parent.width, root.u * 0.5);
+                height: max(3px, root.u * 0.004);
                 border-radius: self.height / 2;
-                background: #ffffff26;
+                background: #ffffff30;
                 Rectangle {
                     x: 0;
                     width: parent.width * clamp(Player.position / Player.duration, 0, 1);
@@ -169,6 +161,8 @@ export component ShowView inherits Rectangle {
     }
     background: root.deep;
     property <bool> controls: Show.awake || Show.menu-open;
+    // A press on the backdrop: the window is dragged about, as the mini player is.
+    callback drag();
     property <string> track: Player.track-id;
     changed track => {
         Show.track-changed();
@@ -193,6 +187,8 @@ export component ShowView inherits Rectangle {
                 if (e.kind == PointerEventKind.move) {
                     Show.awake = true;
                     idle.restart();
+                } else if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left && !Show.menu-open) {
+                    root.drag();
                 }
             }
             clicked => {
@@ -203,6 +199,7 @@ export component ShowView inherits Rectangle {
         // The styles: one component each, in the order of Show.styles.
         if Show.style == 0: ArtworkStyle {
             accent: root.accent;
+            deep: root.deep;
         }
 
         HorizontalLayout {
