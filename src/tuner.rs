@@ -493,15 +493,19 @@ impl App {
             self.each_player(|p| p.set_live_loading(loading));
         }
         let (music, fade) = mix(live_off.map(signal).unwrap_or(1.0));
-        let hiss = if loading {
+        let hiss = if tuning.is_some() {
             // Static covers the wait, as on a radio, wherever the station was asked for and
-            // however long it takes: tuning in, or the station's song still buffering.
+            // however long it takes to tune in.
             1.0
         } else if !active || (loaded && playing && live.is_none()) || (live.is_some() && !playing) {
             // Off screen, other music playing, or the station paused: no static.
             0.0
         } else if heard {
             fade
+        } else if live.is_some() {
+            // The station's next item (an ad, the hosts over a song) on its way: the station
+            // isn't being tuned, so no static.
+            0.0
         } else {
             // Nothing tuned, or a station still on its way: static covers the wait.
             1.0

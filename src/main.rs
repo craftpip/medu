@@ -762,7 +762,11 @@ fn wire_player(p: Player) {
     // Right-click on the now-playing cover or title: the same menu as a track row.
     p.on_track_menu(|x, y| {
         with_app(|app| {
-            // The menu is for what the player shows, which may be another device's track.
+            // The menu is for what the player shows, which may be another device's track. A
+            // station's item is not a library song: no song menu for it.
+            if app.shown_station().is_some() {
+                return;
+            }
             let Some(track) = app.shown_track() else { return };
             app.set_list(app::L_NOW, vec![track], false);
             if let Some(row) = app.list_models[app::L_NOW as usize].row_data(0) {
@@ -777,7 +781,7 @@ fn wire_player(p: Player) {
             } else {
                 app.q.borrow().current().map(|t| t.artist_id.clone())
             };
-            let Some(id) = id.filter(|id| !id.is_empty()) else { return };
+            let Some(id) = id.filter(|id| !id.is_empty() && app.shown_station().is_none()) else { return };
             // Also reachable from the separate player window and mini mode.
             app.hide_player_window();
             set_mini_mode(app, false);
@@ -825,7 +829,12 @@ fn wire_party(p: Party) {
 }
 
 fn toggle_current_favorite(app: &Rc<App>) {
-    // The heart acts on what the player shows, which may be another device's track.
+    // The heart acts on what the player shows, which may be another device's track. On a
+    // station it would like a song, not the station: nothing to like.
+    if app.shown_station().is_some() {
+        app.toast("A station's songs can't be liked");
+        return;
+    }
     let current = app.shown_track();
     if let Some(t) = current {
         toggle_track_favorite(app, t);

@@ -30,6 +30,10 @@ const LATE_OK: f64 = 8.0;
 const LEAD: f64 = 6.0;
 /// Tuning in to a spoken item this few seconds after it began: from its start.
 const REWIND: f64 = 4.0;
+/// The station can't be reached while the listener wants it on: tried again this often (ms).
+const RETRY_MS: i64 = 5_000;
+/// A retry under way: no other is started until it answers.
+const RETRY_ASKED: i64 = i64::MAX;
 
 /// The station this device is tuned to.
 pub struct Live {
@@ -45,6 +49,12 @@ pub struct Live {
     /// let play, so that it was heard from its start (see `lag_at_start`).
     lag: Option<(usize, f64)>,
     fetching: bool,
+    /// The listener wants the station on but it can't be heard (the server can't be reached,
+    /// or what was on air couldn't be played): when to tune in again (this device's clock, ms).
+    /// Meanwhile it stays on the station, and nothing it had planned is played.
+    retry: Option<i64>,
+    /// The listener has been told it can't be reached (once each time).
+    told: bool,
 }
 
 fn local_ms() -> i64 {
@@ -92,6 +102,23 @@ pub fn cut_due(length: f64, duration: f64, position: f64) -> bool {
     length < duration - DRIFT && position >= length
 }
 
+/// Whether an item on air from `start` for `length` seconds is still on, with time to spare
+/// (more than a few seconds left), at `server_now`: resuming then plays on in it.
+pub fn still_on(start: i64, length: f64, server_now: i64) -> bool {
+    let at = position_in(start, server_now);
+    at >= 0.0 && at < length - 5.0
+}
+
+/// A fresh look at the station while item `id` (on air from `start`) plays: where it is in
+/// `on_air`, if it is still on; None when something else is on air now (the studio changed the
+/// plan while this device was out of touch, or the item has had its time), and the station is
+/// tuned in to afresh.
+pub fn playing_in(on_air: &[OnAir], server_now: i64, id: &str, start: i64) -> Option<usize> {
+    let i = on_air.iter().position(|o| o.track.id == id && o.start == start)?;
+    // Heard a little behind the clock (a spoken item that came on late), it is let finish.
+    (position_in(start, server_now) < on_air[i].seconds + LATE_OK).then_some(i)
+}
+
 /// Empty the player of a station's songs. The song that was loaded, and where it had got to,
 /// if one was: it has gone silent.
 pub fn leave_station(q: &mut crate::playback::Queue) -> Option<(String, f64)> {
@@ -105,6 +132,15 @@ pub fn leave_station(q: &mut crate::playback::Queue) -> Option<(String, f64)> {
     q.loaded = false;
     q.next = None;
     silenced
+}
+
+/// An item as a station shows it: what is on air, not a library song (no album, no like).
+pub fn as_on_air(mut t: crate::jellyfin::Track) -> crate::jellyfin::Track {
+    t.album.clear();
+    t.album_id.clear();
+    t.artist_id.clear();
+    t.favorite = false;
+    t
 }
 
 /// What a station's dial shows: "98.3 Midnight FM", or the name alone.
@@ -123,7 +159,13 @@ impl App {
 
     /// Tune in to station `id`: play what is on air now, from where it has got to.
     pub fn tune_fm(self: &Rc<Self>, id: String) {
-        if let Some(target) = self.remote_target() {
+        self.fm_tune(id, false);
+    }
+
+    /// `again`: this device is on the station already and wants it heard (a retry, or after
+    /// what was on air couldn't be played). It tunes in here, quietly.
+    fn fm_tune(self: &Rc<Self>, id: String, again: bool) {
+        if let Some(target) = self.remote_target().filter(|_| !again) {
             // Playing on another device: that device changes station, not this one.
             self.toast(format!("Tuning {} in…", target.name));
             self.tuner_overtaken(&id);
@@ -131,12 +173,16 @@ impl App {
             return;
         }
         let Some(c) = self.online() else {
-            self.toast("FM needs a connection to your MĒDU Server");
-            self.tuner_failed(&id);
+            if !self.fm_unreachable(&id) {
+                self.toast("FM needs a connection to your MĒDU Server");
+                self.tuner_failed(&id);
+            }
             return;
         };
-        self.toast_busy("Tuning in…", "");
-        self.tuner_tuning();
+        if !again {
+            self.toast_busy("Tuning in…", "");
+            self.tuner_tuning();
+        }
         let ask = self.tuner.asked_for.get() + 1;
         self.tuner.asked_for.set(ask);
         self.task(move |app| async move {
@@ -147,6 +193,10 @@ impl App {
             if app.tuner.asked_for.get() != ask {
                 // Another station was asked for meanwhile: that one is played, not this.
                 app.tuner_overtaken(&id);
+                // A retry overtaken: the next one is due as usual.
+                if let Some(l) = app.fm.borrow_mut().as_mut().filter(|l| l.id == id && l.retry == Some(RETRY_ASKED)) {
+                    l.retry = Some(local_ms() + RETRY_MS);
+                }
                 return;
             }
             let station = match result {
@@ -155,27 +205,38 @@ impl App {
                     if let Some(Err(e)) = other {
                         eprintln!("MĒDU FM: tuning in failed: {e:#}");
                     }
-                    app.toast("That station can't be tuned in right now");
-                    app.tuner_failed(&id);
+                    if !app.fm_unreachable(&id) {
+                        app.toast("That station can't be tuned in right now");
+                        app.tuner_failed(&id);
+                    }
                     return;
                 }
             };
             // The server answered half way through the round trip, as near as we can tell.
             let offset = station.server_time - (asked + answered) / 2;
-            app.fm_play(station, offset);
+            // Back after the listener was told it couldn't be reached: say so.
+            let told = app.fm.borrow().as_ref().is_some_and(|l| l.told);
+            app.fm_play(station, offset, again && !told);
         });
     }
 
-    fn fm_play(self: &Rc<Self>, station: FmStation, offset: i64) {
+    /// `quiet`: the station this device is on, read again: no word of it.
+    fn fm_play(self: &Rc<Self>, station: FmStation, offset: i64, quiet: bool) {
         let Some((first, at)) = tune_plan(&station.on_air, local_ms() + offset) else {
-            self.toast("That station has nothing on air right now");
-            self.tuner_failed(&station.id);
+            if !self.fm_unreachable(&station.id) {
+                self.toast("That station has nothing on air right now");
+                self.tuner_failed(&station.id);
+            }
             return;
         };
         let on_air = &station.on_air[first..];
         // Leave any radio or station that was playing, then be live before the first song is
         // asked for: what follows it is the station's next song, whatever repeat is set to.
         self.keep_place();
+        if self.fm.borrow().as_ref().is_some_and(|l| l.id == station.id) {
+            // The same station: it is not left (nor reported stopped) on the way.
+            self.fm.borrow_mut().take();
+        }
         self.stop_radio();
         {
             let mut q = self.q.borrow_mut();
@@ -192,9 +253,13 @@ impl App {
             lengths: on_air.iter().map(|o| o.seconds).collect(),
             lag: None,
             fetching: false,
+            retry: None,
+            told: false,
         });
         self.play_index(0, at, false);
-        self.toast(format!("Live: {}", label(&station)));
+        if !quiet {
+            self.toast(format!("Live: {}", label(&station)));
+        }
         self.fm_changed();
     }
 
@@ -227,19 +292,93 @@ impl App {
         if self.q.borrow().tracks.is_empty() {
             return;
         }
+        self.fm_park(id, name);
+    }
+
+    /// On station `id`, paused, with nothing known yet of its clock: Play tunes in afresh. The
+    /// queue holds what was last on air there, for the player to show.
+    pub fn fm_park(&self, id: String, name: String) {
         self.q.borrow_mut().live = true;
-        *self.fm.borrow_mut() = Some(Live { id, name, offset: 0, starts: Vec::new(), lengths: Vec::new(), lag: None, fetching: false });
+        self.cfg.borrow_mut().fm_live = Some((id.clone(), name.clone()));
+        *self.fm.borrow_mut() = Some(Live { id, name, offset: 0, starts: Vec::new(), lengths: Vec::new(), lag: None, fetching: false, retry: None, told: false });
         self.fm_changed();
+    }
+
+    /// Tuning in again to station `id`, this device's own, failed: it stays on the station and
+    /// tries again shortly, for as long as the listener wants it on (false: not on it, or it
+    /// plays on here regardless).
+    fn fm_unreachable(&self, id: &str) -> bool {
+        let first = {
+            let heard = {
+                let q = self.q.borrow();
+                q.loaded && q.playing
+            };
+            let mut fm = self.fm.borrow_mut();
+            let Some(live) = fm.as_mut().filter(|l| l.id == id && (l.retry.is_some() || !heard)) else { return false };
+            live.retry = Some(local_ms() + RETRY_MS);
+            !std::mem::replace(&mut live.told, true)
+        };
+        if first {
+            self.toast("Can't reach the station right now: trying again…");
+        } else {
+            self.toast_clear_busy();
+        }
+        self.tuner_failed(id);
+        self.playing_changed();
+        true
+    }
+
+    /// Whether the listener wants the station on while it can't be heard (see `Live::retry`).
+    pub fn fm_waiting(&self) -> bool {
+        self.fm.borrow().as_ref().is_some_and(|l| l.retry.is_some())
+    }
+
+    /// The listener paused while the station was being tried again: stop trying. Whether it was.
+    pub fn fm_stop_waiting(&self) -> bool {
+        let was = match self.fm.borrow_mut().as_mut() {
+            Some(live) => {
+                live.told = false;
+                live.retry.take().is_some()
+            }
+            None => false,
+        };
+        if was {
+            // A try under way is not to start the station after all.
+            self.tuner.asked_for.set(self.tuner.asked_for.get() + 1);
+            self.toast_clear_busy();
+        }
+        was
+    }
+
+    /// What was on air couldn't be heard (it failed to play, or the station's plan ran out):
+    /// tune in again to what is on air now, rather than play on in the station's old plan.
+    /// `now`: at once; otherwise after a short wait, silent meanwhile.
+    pub fn fm_rejoin(self: &Rc<Self>, now: bool) {
+        let id = {
+            let mut fm = self.fm.borrow_mut();
+            let Some(live) = fm.as_mut() else { return };
+            live.retry = Some(if now { RETRY_ASKED } else { local_ms() + RETRY_MS });
+            live.id.clone()
+        };
+        // Silent until it is heard again (the player shows it wanted on: see `playing_changed`).
+        {
+            let mut q = self.q.borrow_mut();
+            q.playing = false;
+            q.loaded = false;
+            q.next = None;
+        }
+        self.engine.stop();
+        self.playing_changed();
+        if now {
+            self.fm_tune(id, true);
+        }
     }
 
     /// The player shows the station, and that it's live, instead of the queue's time left.
     pub fn fm_changed(&self) {
         // Showing another device: whether it is on a station, as it says.
         let remote = self.remote_fm();
-        let live = match &remote {
-            Some(r) => r.as_ref().map(|s| s.label()),
-            None => self.fm.borrow().as_ref().map(|l| l.name.clone()),
-        };
+        let live = self.shown_station();
         // The queue header is narrow: the station's name is on its tile and in the toast.
         let label = match &live {
             Some(_) => "Live",
@@ -258,6 +397,14 @@ impl App {
         }
         self.refresh_fm_live();
         self.tuner_sync(false);
+    }
+
+    /// The station the player shows (this device's, or the device shown), as "98.3 Midnight FM".
+    pub fn shown_station(&self) -> Option<String> {
+        match self.remote_fm() {
+            Some(r) => r.map(|s| s.label()),
+            None => self.fm.borrow().as_ref().map(|l| l.name.clone()),
+        }
     }
 
     /// While another device is shown in the player: the station it is on (Some(None): none).
@@ -287,30 +434,154 @@ impl App {
             let fm = self.fm.borrow();
             let q = self.q.borrow();
             match (fm.as_ref(), q.index) {
-                (Some(live), Some(i)) if q.loaded => {
-                    let at = live.starts.get(i).map(|s| position_in(*s, local_ms() + live.offset));
-                    let length = q.current().map(|t| t.duration).unwrap_or(0.0);
-                    at.is_some_and(|at| at >= 0.0 && at < length - 5.0)
+                (Some(live), Some(i)) if q.loaded && live.retry.is_none() => {
+                    // Its time on air: less than the song when the studio cut it short.
+                    let duration = q.current().map(|t| t.duration).unwrap_or(0.0);
+                    let length = live.lengths.get(i).copied().unwrap_or(duration).min(duration);
+                    live.starts.get(i).is_some_and(|s| still_on(*s, length, local_ms() + live.offset))
                 }
                 _ => false,
             }
         };
         if still_on {
+            // The plan may have changed meanwhile (in the studio, while this device was out of
+            // touch): a fresh look, once it plays on.
+            self.fm_recheck();
             return false;
         }
         let id = self.fm.borrow().as_ref().map(|l| l.id.clone());
         match id {
             Some(id) => {
-                self.tune_fm(id);
+                // Wanted on from now: should it fail, it is tried again. The station isn't
+                // being tuned (it is this one still): no static.
+                if let Some(l) = self.fm.borrow_mut().as_mut() {
+                    l.retry = Some(RETRY_ASKED);
+                }
+                self.toast_busy("Tuning in…", "");
+                self.fm_tune(id, true);
                 true
             }
             None => false,
         }
     }
 
+    /// The server asks this device to tune in to `id` (the studio changed the station's plan,
+    /// or the station moved here). The station already playing here is only read again,
+    /// gently: what plays carries on if it is still on air, else what is on air now follows,
+    /// with no static and no word of it. False: not playing that station here; tune in.
+    pub fn fm_reread(self: &Rc<Self>, id: &str) -> bool {
+        let here = {
+            let q = self.q.borrow();
+            q.loaded && q.playing
+        };
+        let on_it = self.fm.borrow().as_ref().is_some_and(|l| l.id == id && (l.retry.is_some() || (here && !l.starts.is_empty())));
+        if !on_it {
+            return false;
+        }
+        if self.fm_waiting() {
+            // Being tried again: now, the server being there to ask.
+            if let Some(l) = self.fm.borrow_mut().as_mut() {
+                l.retry = Some(RETRY_ASKED);
+            }
+            self.fm_tune(id.to_string(), true);
+        } else {
+            self.fm_recheck();
+        }
+        true
+    }
+
+    /// Back in touch with the server (or resuming): read the station again, and if what is on
+    /// air now isn't what plays here, go to what is on air. Otherwise what follows is brought up
+    /// to date with the studio's plan.
+    pub fn fm_recheck(self: &Rc<Self>) {
+        let id = self.fm.borrow().as_ref().filter(|l| !l.starts.is_empty() && l.retry.is_none()).map(|l| l.id.clone());
+        let Some(id) = id else { return };
+        let Some(c) = self.online() else { return };
+        let ask = self.tuner.asked_for.get();
+        self.task(move |app| async move {
+            let asked = local_ms();
+            let want = id.clone();
+            let result = app.bg(async move { c.fm_station(&want).await }).await;
+            let answered = local_ms();
+            // Tuned elsewhere, or tuning in again, meanwhile: that answer counts, not this one.
+            if app.tuner.asked_for.get() != ask {
+                return;
+            }
+            let Some(Ok(station)) = result else { return };
+            let offset = station.server_time - (asked + answered) / 2;
+            let followed = {
+                let mut fm = app.fm.borrow_mut();
+                let Some(live) = fm.as_mut().filter(|l| l.id == id && !l.starts.is_empty() && l.retry.is_none()) else { return };
+                let mut q = app.q.borrow_mut();
+                // Paused: Play looks again.
+                if !(q.loaded && q.playing) {
+                    return;
+                }
+                let Some(i) = q.index else { return };
+                let (Some(track), Some(start)) = (q.current().map(|t| t.id.clone()), live.starts.get(i).copied()) else { return };
+                match playing_in(&station.on_air, local_ms() + offset, &track, start) {
+                    Some(k) => {
+                        let fresh = &station.on_air[k + 1..];
+                        let same = live.starts.len() == i + 1 + fresh.len()
+                            && fresh.iter().enumerate().all(|(j, o)| {
+                                let at = i + 1 + j;
+                                live.starts[at] == o.start && q.tracks.get(at).is_some_and(|t| t.id == o.track.id) && live.lengths.get(at) == Some(&o.seconds)
+                            });
+                        if let Some(l) = live.lengths.get_mut(i) {
+                            *l = station.on_air[k].seconds;
+                        }
+                        let next_same = match (fresh.first(), live.starts.get(i + 1)) {
+                            (Some(o), Some(s)) => *s == o.start && q.tracks.get(i + 1).is_some_and(|t| t.id == o.track.id),
+                            (None, None) => true,
+                            _ => false,
+                        };
+                        if !same {
+                            live.starts.truncate(i + 1);
+                            live.lengths.truncate(i + 1);
+                            q.tracks.truncate(i + 1);
+                            live.starts.extend(fresh.iter().map(|o| o.start));
+                            live.lengths.extend(fresh.iter().map(|o| o.seconds));
+                            q.tracks.extend(fresh.iter().map(|o| o.track.clone()));
+                        }
+                        Some((same, next_same))
+                    }
+                    None => None,
+                }
+            };
+            match followed {
+                // Still on air, and the plan after it as it was.
+                Some((true, _)) => {}
+                Some((false, next_same)) => {
+                    if !next_same {
+                        app.send_next();
+                    }
+                    app.refresh_queue();
+                    app.update_remaining();
+                }
+                // Something else is on air: go to it.
+                None => app.fm_play(station, offset, true),
+            }
+        });
+    }
+
     /// Keep to the station's clock, and top the queue up. Called on every song change and
     /// every second or so.
     pub fn fm_keep_up(self: &Rc<Self>) {
+        // Waiting to tune in again: when it is time (not while another device is played to).
+        let due = {
+            let here = self.target.borrow().is_none();
+            let mut fm = self.fm.borrow_mut();
+            fm.as_mut().filter(|l| here && l.retry.is_some_and(|r| r != RETRY_ASKED && local_ms() >= r)).map(|l| {
+                l.retry = Some(RETRY_ASKED);
+                l.id.clone()
+            })
+        };
+        if let Some(id) = due {
+            return self.fm_tune(id, true);
+        }
+        if self.fm_waiting() {
+            return;
+        }
         // Not while the song is still on its way: a seek then would cut the loading short,
         // and it would never arrive.
         let arrived = self.tuner_heard();
@@ -588,6 +859,43 @@ mod tests {
         assert!(!q.loaded && !q.playing && !q.live && q.tracks.is_empty() && q.index.is_none());
         // Nothing was loaded: nothing to report.
         assert_eq!(leave_station(&mut q), None);
+    }
+
+    #[test]
+    fn resuming_plays_on_only_while_the_item_paused_is_still_on_air() {
+        // On air from 10 s for 200 s.
+        assert!(still_on(10_000, 200.0, 60_000));
+        // Its last few seconds, or over: the station is tuned in to again.
+        assert!(!still_on(10_000, 200.0, 206_000));
+        assert!(!still_on(10_000, 200.0, 400_000));
+        // Not begun yet (the clock went back): tuned in to again.
+        assert!(!still_on(10_000, 200.0, 5_000));
+        // Cut short in the studio to 30 s: over at 40 s, though the song runs on.
+        assert!(!still_on(10_000, 30.0, 60_000));
+    }
+
+    #[test]
+    fn back_in_touch_the_station_is_followed_where_it_has_got_to() {
+        let on_air = [song("a", 0, 200.0), song("b", 200_000, 180.0)];
+        // Still on air: found, and what follows it comes from the fresh plan.
+        assert_eq!(playing_in(&on_air, 50_000, "a", 0), Some(0));
+        assert_eq!(playing_in(&on_air, 250_000, "b", 200_000), Some(1));
+        // Its time is up: tune in again.
+        assert_eq!(playing_in(&on_air, 205_000, "a", 0), Some(0));
+        assert_eq!(playing_in(&on_air, 210_000, "a", 0), None);
+        // The studio changed what is on: the item playing here is no longer in the plan.
+        let changed = [song("ad", 0, 30.0), song("c", 30_000, 200.0)];
+        assert_eq!(playing_in(&changed, 50_000, "a", 0), None);
+        // The same song, put on again at another time, is another item.
+        assert_eq!(playing_in(&[song("a", 5_000, 200.0)], 50_000, "a", 0), None);
+    }
+
+    #[test]
+    fn a_stations_item_is_shown_as_what_is_on_air_not_as_a_song() {
+        let t = Track { id: "x".into(), title: "Song".into(), artist: "Singer".into(), album: "Album".into(), album_id: "al".into(), artist_id: "ar".into(), favorite: true, ..Default::default() };
+        let o = as_on_air(t);
+        assert_eq!((o.title.as_str(), o.artist.as_str()), ("Song", "Singer"));
+        assert!(o.album.is_empty() && o.album_id.is_empty() && o.artist_id.is_empty() && !o.favorite);
     }
 
     #[test]

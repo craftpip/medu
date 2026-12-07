@@ -293,6 +293,11 @@ impl App {
         if self.remote_toggle() {
             return;
         }
+        // A station wanted on but not heard yet (it is being tried again): this is Pause.
+        if self.fm_stop_waiting() {
+            self.playing_changed();
+            return;
+        }
         let (loaded, playing, index, position) = {
             let q = self.q.borrow();
             (q.loaded, q.playing, q.index, q.position)
@@ -317,6 +322,9 @@ impl App {
         }
         if !playing {
             self.tuner_quiet();
+            if self.fm_stop_waiting() {
+                self.playing_changed();
+            }
         }
         let resumed_live = playing && self.fm_active();
         {
@@ -648,6 +656,13 @@ impl App {
 
         // Slide the list one row when the current track moved one forwards or backwards
         // (this computer's queue or the followed device's alike).
+        // A station is one thing, not a list of songs: what is on air now, and nothing played
+        // before or to come (and that not as a library song: no album or like).
+        let (current, upcoming, history) = if self.shown_station().is_some() {
+            (current.map(crate::fm::as_on_air), Vec::new(), Vec::new())
+        } else {
+            (current, upcoming, history)
+        };
         let shown = (current.as_ref().map(|t| t.id.clone()), upcoming.iter().map(|t| t.id.clone()).collect::<Vec<_>>());
         let old = self.shown_queue.replace(shown.clone());
         let shift = queue_shift(&old, &shown);
@@ -812,6 +827,12 @@ impl App {
                     self.play_index(i, 0.0, false);
                     return;
                 }
+                // Nor when its plan runs out (the server out of reach while it was topped up):
+                // it tunes in again, to what is on air now.
+                if self.q.borrow().live && self.fm_active() {
+                    self.fm_rejoin(true);
+                    return;
+                }
                 let finished = {
                     let mut q = self.q.borrow_mut();
                     let f = q.current().map(|t| (t.id.clone(), t.duration));
@@ -835,7 +856,18 @@ impl App {
                     q.errors_in_a_row += 1;
                     (token == q.token, q.next.map(|(t, _)| t == token).unwrap_or(false), q.errors_in_a_row >= 4)
                 };
-                if is_next {
+                let live = self.q.borrow().live && self.fm_active();
+                if live && is_next {
+                    // A station's next item: not skipped (what follows would come on early, off
+                    // the station's clock). Its turn comes, and is tried again then.
+                    self.q.borrow_mut().next = None;
+                    self.engine.set_next(None);
+                } else if live && is_current {
+                    // A station's item that can't be played (the network gone, a failed
+                    // download): back to what is on air now, never on through the old plan as
+                    // songs. Failing again and again, it waits a moment between tries.
+                    self.fm_rejoin(!too_many);
+                } else if is_next {
                     // Skip the unplayable track: carry on with the one after it.
                     let after = {
                         let mut q = self.q.borrow_mut();
@@ -875,7 +907,8 @@ impl App {
     // ------------------------------------------------------------ UI sync
 
     pub(crate) fn playing_changed(&self) {
-        let playing = self.q.borrow().playing;
+        // A station wanted on while it can't be reached shows as playing: Pause stops the tries.
+        let playing = self.q.borrow().playing || self.fm_waiting();
         if self.target.borrow().is_none() {
             self.each_player(|p| p.set_playing(playing));
             if let Some(t) = self.tray.borrow().as_ref() {
@@ -927,7 +960,9 @@ impl App {
         });
         self.set_art_colors(track.as_ref().map(|t| t.image_id.as_str()).unwrap_or(""), img.as_ref());
         if let Some(tray) = self.tray.borrow().as_ref() {
-            tray.set_now_playing(track.as_ref().map(|t| format!("{} — {}", t.title, t.artist)).unwrap_or_default().into());
+            // On a station: what is on air, and the station (not the song's artist).
+            let by = |t: &Track| self.fm.borrow().as_ref().map(|l| l.name.clone()).unwrap_or_else(|| t.artist.clone());
+            tray.set_now_playing(track.as_ref().map(|t| format!("{} — {}", t.title, by(t))).unwrap_or_default().into());
         }
         if let Some(t) = &track {
             if img.is_none() {
@@ -1284,6 +1319,8 @@ impl App {
     pub fn publish_metadata(&self) {
         // While following another device, the OS shows that device's track.
         let shown = self.shown_track();
+        // On a station: the name of what is on air, and the station, never the song's album.
+        let station = self.shown_station();
         let mut media = self.media.borrow_mut();
         let Some(m) = media.as_mut() else { return };
         match shown.as_ref() {
@@ -1291,10 +1328,11 @@ impl App {
                 let cover = self.image_file_url(&t.image_id);
                 let _ = m.set_metadata(souvlaki::MediaMetadata {
                     title: Some(&t.title),
-                    artist: Some(&t.artist),
-                    album: Some(&t.album),
+                    artist: Some(station.as_deref().unwrap_or(&t.artist)),
+                    album: Some(station.as_deref().unwrap_or(&t.album)),
                     cover_url: cover.as_deref(),
-                    duration: (t.duration > 0.0).then(|| Duration::from_secs_f64(t.duration)),
+                    // Live: no length, nothing to seek in.
+                    duration: (t.duration > 0.0 && station.is_none()).then(|| Duration::from_secs_f64(t.duration)),
                 });
             }
             None => {
@@ -1333,7 +1371,8 @@ impl App {
                 self.remote_set_playing(true);
             }
             E::Play => {
-                if !self.q.borrow().playing {
+                // A station being tried again is already wanted on: toggling would stop that.
+                if !self.q.borrow().playing && !self.fm_waiting() {
                     self.toggle()
                 }
             }

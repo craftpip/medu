@@ -277,7 +277,8 @@ fn run(app: &Rc<App>, cmd: RemoteCommand) {
         RemoteCommand::PlayPause => app.toggle(),
         RemoteCommand::Pause => app.set_playing(false),
         RemoteCommand::Unpause => {
-            if !app.q.borrow().playing {
+            // A station being tried again is already wanted on: toggling would stop that.
+            if !app.q.borrow().playing && !app.fm_waiting() {
                 app.toggle();
             }
         }

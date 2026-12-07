@@ -548,7 +548,9 @@ impl App {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
             if new && (now - at).abs() < 20.0 {
                 self.set_target(None);
-                self.tune_fm(station);
+                if !self.fm_reread(&station) {
+                    self.tune_fm(station);
+                }
                 self.party_hold.set(Some(Instant::now() + Duration::from_secs(5)));
             }
         }
@@ -562,7 +564,8 @@ impl App {
                 let q = self.q.borrow();
                 // Tuning in to a station is playing here too: the gap before it sounds must not
                 // hand the music to whichever device the server calls active in that moment.
-                (q.loaded && q.playing) || self.tuner_tuning_in()
+                // Nor while a station wanted on here is being tried again.
+                (q.loaded && q.playing) || self.tuner_tuning_in() || self.fm_waiting()
             };
             follow_target(&devices, &self.own_device_id(), local_playing, current.as_ref().map(|t| t.id.as_str()))
         };
@@ -978,13 +981,34 @@ impl App {
         }
         {
             let q = self.q.borrow();
-            if q.loaded || q.playing {
+            if q.loaded || q.playing || self.fm_waiting() {
                 return;
             }
             // Already showing that song from that point: nothing to do.
             if q.current().map(|t| t.id == n.track.id).unwrap_or(false) {
                 return;
             }
+        }
+        if let Some(station) = n.fm.clone() {
+            // Last on a station: it is still a station here, not its song. Play tunes in to
+            // what is on air now.
+            *self.adopted_key.borrow_mut() = key;
+            if self.fm.borrow().as_ref().is_some_and(|l| l.id == station.id) {
+                return;
+            }
+            self.stop_radio();
+            {
+                let mut q = self.q.borrow_mut();
+                q.tracks = vec![n.track.clone()];
+                q.index = Some(0);
+                q.position = 0.0;
+                q.original = None;
+            }
+            self.fm_park(station.id.clone(), station.label());
+            self.now_playing_changed();
+            self.refresh_queue();
+            self.persist_queue();
+            return;
         }
         *self.adopted_key.borrow_mut() = key.clone();
         let Some(c) = self.online() else { return };
@@ -1005,17 +1029,18 @@ impl App {
             if *app.adopted_key.borrow() != key {
                 return;
             }
+            if app.q.borrow().loaded || app.q.borrow().playing || app.fm_waiting() {
+                return;
+            }
+            // Leaving a station first: it would take these songs with it.
+            app.stop_radio();
             {
                 let mut q = app.q.borrow_mut();
-                if q.loaded || q.playing {
-                    return;
-                }
                 q.tracks = tracks;
                 q.index = Some(index);
                 q.position = n.position;
                 q.original = None;
             }
-            app.stop_radio();
             app.now_playing_changed();
             app.refresh_queue();
             app.persist_queue();
@@ -1281,7 +1306,7 @@ impl App {
         // Show the music that is moving, not the device's old state, until the next poll.
         let moving = if playing_here {
             let q = self.q.borrow();
-            q.current().map(|t| NowPlaying { track: t.clone(), paused: false, position: q.position, fm: None })
+            q.current().map(|t| NowPlaying { track: t.clone(), paused: false, position: q.position, fm: if q.live { self.fm_reported() } else { None } })
         } else if from.is_some() {
             self.remote_view.borrow().now.clone().map(|n| NowPlaying { paused: false, ..n })
         } else {
@@ -1361,6 +1386,10 @@ async fn devices_socket(c: Client, up: std::sync::Arc<std::sync::atomic::AtomicB
             let (ws, _) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(req)).await??;
             let (mut tx, mut rx) = ws.split();
             up.store(true, Ordering::Relaxed);
+            if failures > 0 {
+                // Back in touch: a station playing here may have been changed in the studio.
+                let _ = slint::invoke_from_event_loop(|| with_app(|app| app.fm_recheck()));
+            }
             failures = 0;
             // The server answers each ping with a pong: without any message for DEAD_AFTER the
             // connection is dead (network gone), though TCP may not notice for minutes. Meanwhile

@@ -505,16 +505,17 @@ component Sidebar inherits Rectangle {
                 }
                 artist-link := TouchArea {
                     height: 18px;
-                    mouse-cursor: Player.artist-id != "" ? pointer : default;
+                    // On a station the line is the station's: nothing to open.
+                    mouse-cursor: Player.artist-id != "" && !Player.live ? pointer : default;
                     clicked => {
-                        if (Player.artist-id != "") {
+                        if (Player.artist-id != "" && !Player.live) {
                             Player.open-artist();
                         }
                     }
                     SidebarMarquee {
                         text: Player.live ? Player.live-name : Player.artist;
                         restart-key: Player.track-id;
-                        text-color: artist-link.has-hover && Player.artist-id != "" ? Theme.text : Theme.text-dim;
+                        text-color: artist-link.has-hover && Player.artist-id != "" && !Player.live ? Theme.text : Theme.text-dim;
                     }
                 }
             }
@@ -1098,14 +1099,15 @@ component QueueList inherits Rectangle {
             padding-right: 14px;
             Text {
                 horizontal-stretch: 1;
-                text: Player.show-history ? "History" : Player.live ? "On Air" : "Next Up";
+                text: Player.live ? "On Air" : Player.show-history ? "History" : "Next Up";
                 color: Theme.text;
                 font-size: 13px;
                 font-weight: 700;
                 vertical-alignment: center;
             }
 
-            VerticalLayout {
+            // A station has no songs played or to come, only what is on air.
+            if !Player.live: VerticalLayout {
                 alignment: center;
                 Chip {
                     icon: Icons.history;
@@ -1116,12 +1118,13 @@ component QueueList inherits Rectangle {
                 }
             }
         }
-        if Player.live && !Player.show-history: LiveCard { }
+        // On a station: the station, and nothing else (what is on air is in the player above).
+        if Player.live: LiveCard { }
         if root.rows.length == 0: Rectangle {
             vertical-stretch: 1;
             Text {
                 width: parent.width - 40px;
-                text: Player.live && !Player.show-history ? "This song is all the station has lined up for now" : Party.target-name != "" ? "Nothing queued on " + Party.target-name : Player.show-history ? "Nothing played yet in this queue" : Player.has-track ? "Nothing queued after this track" : "The queue is empty";
+                text: Player.live ? "" : Party.target-name != "" ? "Nothing queued on " + Party.target-name : Player.show-history ? "Nothing played yet in this queue" : Player.has-track ? "Nothing queued after this track" : "The queue is empty";
                 color: Theme.text-dim;
                 font-size: 13px;
                 horizontal-alignment: center;
@@ -1281,8 +1284,9 @@ component Inspector inherits Rectangle {
                         }
                     }
 
+                    // Liking a station's item would like a song, not the station.
                     fh := TouchArea {
-                        visible: Player.has-track;
+                        visible: Player.has-track && !Player.live;
                         width: 12px;
                         mouse-cursor: pointer;
                         clicked => {
@@ -1299,9 +1303,12 @@ component Inspector inherits Rectangle {
 
                 at := TouchArea {
                     height: 14px;
-                    mouse-cursor: pointer;
+                    // On a station the line is the station's, not the song's album.
+                    mouse-cursor: Player.live ? default : pointer;
                     clicked => {
-                        Nav.open-id(0, Player.album-id);
+                        if (!Player.live) {
+                            Nav.open-id(0, Player.album-id);
+                        }
                     }
                     pointer-event(e) => {
                         if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up && Player.has-track) {
@@ -1312,7 +1319,7 @@ component Inspector inherits Rectangle {
                         x: 0;
                         width: parent.width;
                         text: Player.buffering ? "Buffering…" : Player.live ? Player.live-name : Player.album != "" ? Player.artist + " · " + Player.album : Player.artist;
-                        color: at.has-hover ? Theme.text : Theme.text-dim;
+                        color: at.has-hover && !Player.live ? Theme.text : Theme.text-dim;
                         font-size: 11px;
                         overflow: elide;
                     }
@@ -1338,7 +1345,7 @@ component Inspector inherits Rectangle {
             padding-right: 14px;
             spacing: 8px;
             Text {
-                text: Player.show-history ? "History" : Player.live ? "On Air" : "Next Up";
+                text: Player.live ? "On Air" : Player.show-history ? "History" : "Next Up";
                 color: Theme.text;
                 font-size: 13px;
                 font-weight: 700;
@@ -1378,7 +1385,8 @@ component Inspector inherits Rectangle {
                 vertical-alignment: center;
             }
 
-            VerticalLayout {
+            // A station has no songs played or to come, only what is on air.
+            if !Player.live: VerticalLayout {
                 alignment: center;
                 Chip {
                     icon: Icons.history;
@@ -2343,16 +2351,16 @@ component MiniView inherits Rectangle {
 
                 artist := TouchArea {
                     height: line.preferred-height;
-                    mouse-cursor: Player.artist-id != "" ? pointer : default;
+                    mouse-cursor: Player.artist-id != "" && !Player.live ? pointer : default;
                     clicked => {
-                        if (Player.artist-id != "") {
+                        if (Player.artist-id != "" && !Player.live) {
                             Player.open-artist();
                         }
                     }
                     line := Text {
                         width: parent.width;
                         text: Tuner.on ? root.dial-reading + " MHz" + (Tuner.station != "" ? "  ·  " + Tuner.station : "") : Player.buffering ? "Buffering…" : Player.live ? Player.live-name : Player.album != "" ? Player.artist + "  ·  " + Player.album : Player.artist;
-                        color: artist.has-hover && Player.artist-id != "" ? #ffffff : #ffffffa8;
+                        color: artist.has-hover && Player.artist-id != "" && !Player.live ? #ffffff : #ffffffa8;
                         font-size: 13px;
                         horizontal-alignment: center;
                         overflow: elide;
@@ -2622,7 +2630,7 @@ export component AppWindow inherits Window {
     no-frame: WindowChrome.enabled;
     default-font-family: app-font-family;
     default-font-weight: app-font-weight;
-    title: Player.has-track ? Player.title + " — " + Player.artist : "MĒDU";
+    title: Player.has-track ? Player.title + " — " + (Player.live ? Player.live-name : Player.artist) : "MĒDU";
     icon: @image-url("icons/app-icon.svg");
     preferred-width: 1180px;
     preferred-height: 760px;
