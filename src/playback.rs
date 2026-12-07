@@ -920,11 +920,11 @@ impl App {
 
     /// The current track changed: refresh everything that displays it.
     pub fn now_playing_changed(self: &Rc<Self>) {
-        let (track, index, position, loaded) = {
+        let (track, index, position, loaded, playing) = {
             let mut q = self.q.borrow_mut();
             q.play_session = uuid::Uuid::new_v4().simple().to_string();
             q.last_report = Instant::now();
-            (q.current().cloned(), q.index, q.position, q.loaded)
+            (q.current().cloned(), q.index, q.position, q.loaded, q.playing)
         };
         let img = track.as_ref().and_then(|t| self.images.borrow().get(&t.image_id).cloned());
         self.each_player(|p| {
@@ -969,7 +969,10 @@ impl App {
                 self.need_image(t.image_id.clone());
             }
             if loaded {
-                self.report("", &t.id, position, false);
+                // Only what really plays is reported as started: a paused player shown again
+                // (this computer stopped following another device) must not claim to play,
+                // or the server pauses the device that does.
+                self.report(if playing { "" } else { "/Progress" }, &t.id, position, !playing);
             }
         }
         self.playing_changed();
