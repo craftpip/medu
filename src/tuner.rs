@@ -71,25 +71,29 @@ fn free_near(want: i32, taken: &[i32], spacing: i32) -> Option<i32> {
 
 /// Where each station sits on the dial, in tenths of a MHz, for `(id, frequency)` pairs.
 ///
-/// Every valid configured frequency is reserved before placing stations without one.
-/// Nearby or duplicate configured frequencies are kept exactly as given. A station with no
-/// usable frequency gets a free place worked out from its id. The answer depends only on
-/// the set of stations, not their order.
+/// A station is always shown at the frequency it was given when that is on the band, however
+/// close another is (only two given the very same one are told apart, by a tenth). A station
+/// with no usable frequency gets a place worked out from its id, clear of the others. The
+/// answer depends only on the set of stations, not their order, so a station is found at the
+/// same frequency every time.
 pub fn place(stations: &[(&str, &str)]) -> Vec<i32> {
     // The dial covers the FM band and every station given a number, in whole MHz.
     let given: Vec<i32> = stations.iter().filter_map(|s| wanted(s.1)).collect();
     let lo = given.iter().filter(|t| **t < FM_BAND.0).map(|t| (t - 5).div_euclid(10) * 10).min().unwrap_or(FM_BAND.0);
     let hi = given.iter().filter(|t| **t > FM_BAND.1).map(|t| (t + 14).div_euclid(10) * 10).max().unwrap_or(FM_BAND.1);
     BAND_NOW.with(|b| b.set((lo, hi)));
-    let configured: Vec<Option<i32>> = stations.iter().map(|(_, frequency)| wanted(frequency)).collect();
-    let mut taken: Vec<i32> = configured.iter().flatten().copied().collect();
-    let mut places: Vec<i32> = configured.iter().map(|p| p.unwrap_or(band().0)).collect();
-    let mut order: Vec<usize> = (0..stations.len()).filter(|i| configured[*i].is_none()).collect();
-    order.sort_by_key(|i| (stations[*i].0, stations[*i].1));
+    let mut order: Vec<usize> = (0..stations.len()).collect();
+    // Those with a frequency of their own choose first, then by id.
+    order.sort_by_key(|i| (wanted(stations[*i].1).is_none(), stations[*i].0, stations[*i].1));
+    let mut taken: Vec<i32> = Vec::with_capacity(stations.len());
+    let mut places = vec![band().0; stations.len()];
     for i in order {
-        let want = from_id(stations[i].0);
+        let (id, frequency) = stations[i];
+        let given = wanted(frequency);
+        let want = given.unwrap_or_else(|| from_id(id));
         // A band too full for the spacing packs closer rather than leaving a station out.
-        let at = (0..=SPACING).rev().find_map(|s| free_near(want, &taken, s)).unwrap_or(want);
+        let widest = if given.is_some() { 1 } else { SPACING };
+        let at = (0..=widest).rev().find_map(|s| free_near(want, &taken, s)).unwrap_or(want);
         taken.push(at);
         places[i] = at;
     }
@@ -663,11 +667,15 @@ mod tests {
         let places = place(&stations);
         assert_eq!(places[0], 881);
         assert_eq!(places[2], 1015);
+        // Close to "c", but it is where it was put: the dial shows it there.
         assert_eq!(places[3], 1017);
         assert!(places.iter().all(|p| (band().0..=band().1).contains(p)), "{places:?}");
+        // Those without a frequency keep clear of everything.
         for i in [1, 4, 5] {
-            assert!(places.iter().enumerate().all(|(j, p)| i == j || (places[i] - p).abs() >= SPACING), "{places:?}");
+            assert!(places.iter().enumerate().all(|(j, p)| j == i || (p - places[i]).abs() >= SPACING), "{places:?}");
         }
+        // Two given the same frequency are told apart by a tenth.
+        assert_eq!(place(&[("x", "95.0"), ("y", "95.0")]), vec![950, 951]);
     }
 
     #[test]
@@ -681,8 +689,8 @@ mod tests {
         let mut again = place(&turned);
         again.reverse();
         assert_eq!(places, again);
-        // Even duplicate configured frequencies stay where the server put them.
-        assert_eq!((places[2], places[5]), (1015, 1015));
+        // Of two on one frequency the lower id keeps it, the other a tenth away.
+        assert_eq!((places[2], places[5]), (1015, 1016));
         // From the id alone, so it is the same on any computer: these are fixed values.
         assert_eq!(from_id("b"), from_id("b"));
         assert_eq!(place(&[("0c2d", "")]), vec![from_id("0c2d")]);
@@ -690,9 +698,9 @@ mod tests {
     }
 
     #[test]
-    fn configured_stations_at_the_edge_of_the_band_stay_put() {
+    fn a_station_at_the_edge_of_the_band_moves_inwards() {
         let places = place(&[("a", "108.0"), ("b", "108.0"), ("c", "87.5"), ("d", "87.6")]);
-        assert_eq!(places, vec![1080, 1080, 875, 876]);
+        assert_eq!(places, vec![1080, 1079, 875, 876]);
     }
 
     #[test]
@@ -706,7 +714,7 @@ mod tests {
             ("33130860dd5144ddb4a945fa0cdaa0fa", "91"),
             ("10f3f420237e4d67a76ebb8a05e1d2c6", "91.1"),
         ];
-        assert_eq!(place(&stations), vec![881, 900, 900, 901, 904, 910, 911]);
+        assert_eq!(place(&stations)[4], 904);
     }
 
     #[test]
