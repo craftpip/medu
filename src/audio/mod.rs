@@ -319,7 +319,7 @@ struct Output {
 }
 
 fn build_output(out: &Arc<Out>) -> Result<Output> {
-    if std::env::var_os("MEDU_NULL_AUDIO").is_some() {
+    if cfg!(test) || std::env::var_os("MEDU_NULL_AUDIO").is_some() {
         // Test mode: a thread stands in for the sound card.
         let rate = 48_000u32;
         let (prod, cons) = rtrb::RingBuffer::<f32>::new(rate as usize * 4);
@@ -438,6 +438,7 @@ fn open_stream(
 
 struct Deck {
     token: u64,
+    source: Source,
     /// Always there, but for the moment a seek by size takes it apart to read from elsewhere.
     format: Option<Box<dyn FormatReader>>,
     decoder: Box<dyn Decoder>,
@@ -501,6 +502,7 @@ fn open_deck(req: &TrackReq, opened: Opened, out_rate: u32) -> Result<Deck> {
     let mp3 = track.codec_params.codec == CODEC_TYPE_MP3;
     Ok(Deck {
         token,
+        source: req.source.clone(),
         format: Some(format),
         decoder,
         mp3,
@@ -674,6 +676,8 @@ struct Ctx {
     token: u64,
     base: f64,
     start_frame: u64,
+    /// The following track, which the engine went on to by itself (not one it was told to play).
+    handed: bool,
 }
 
 struct Worker {
@@ -692,11 +696,14 @@ impl Worker {
         let mut next: Option<(TrackReq, Option<Opened>)> = None;
         let mut buffering = false;
         let mut audible: Option<Ctx> = None;
-        let mut upcoming: Option<Ctx> = None;
+        // Tracks decoded ahead and not yet heard, in order: more than one when they are short.
+        let mut upcoming: std::collections::VecDeque<Ctx> = std::collections::VecDeque::new();
         let mut pending: Vec<f32> = Vec::with_capacity(16384);
         let mut pending_off = 0usize;
         let mut pushed: u64 = 0;
         let mut draining = false;
+        // The track before was read to its end (not given up on): the following one may start.
+        let mut read_out = false;
         let mut eq = Equalizer::default();
         let mut eq_seen = 0u64;
         let mut last_pos = Instant::now();
@@ -759,20 +766,38 @@ impl Worker {
                         }
                     }
                     Cmd::SetNext(req) => {
-                        // Its download starts once the current track is fully fetched (see below),
-                        // so the two never compete for a slow connection. The same track again
-                        // (the queue was only topped up) keeps what has been fetched of it, so
-                        // it is still ready the moment it is due.
-                        let kept = next.take().filter(|(old, _)| req.as_ref().is_some_and(|r| r.source.same(&old.source))).and_then(|(_, m)| m);
-                        next = req.map(|r| (r, kept));
+                        // Already gone on to (the track before it has been read to its end, and
+                        // is still being heard): asked for again under a new token, as when the
+                        // queue was only topped up. It keeps its place, and is announced under
+                        // the new token, so the player knows it when it starts; it is not
+                        // queued to play a second time after itself.
+                        let again = match (req.as_ref(), upcoming.back_mut(), deck.as_mut()) {
+                            (Some(r), Some(u), Some(d)) if u.handed && u.token == d.token && d.source.same(&r.source) => {
+                                u.token = r.token;
+                                d.token = r.token;
+                                true
+                            }
+                            _ => false,
+                        };
+                        if again {
+                            next = None;
+                        } else {
+                            // Its download starts once the current track is fully fetched (see
+                            // below), so the two never compete for a slow connection. The same
+                            // track again keeps what has been fetched of it, so it is still
+                            // ready the moment it is due.
+                            let kept = next.take().filter(|(old, _)| req.as_ref().is_some_and(|r| r.source.same(&old.source))).and_then(|(_, m)| m);
+                            next = req.map(|r| (r, kept));
+                        }
                     }
                     Cmd::Stop => {
+                        read_out = false;
                         buffering = false;
                         self.out.hold.store(false, Ordering::SeqCst);
                         deck = None;
                         next = None;
                         audible = None;
-                        upcoming = None;
+                        upcoming.clear();
                         draining = false;
                         pending.clear();
                         pending_off = 0;
@@ -781,12 +806,13 @@ impl Worker {
                         }
                     }
                     Cmd::Play { req, start, paused } => {
+                        read_out = false;
                         buffering = false;
                         self.out.hold.store(false, Ordering::SeqCst);
                         deck = None;
                         next = None;
                         audible = None;
-                        upcoming = None;
+                        upcoming.clear();
                         draining = false;
                         pending.clear();
                         pending_off = 0;
@@ -813,10 +839,11 @@ impl Worker {
                                 if start > 0.5 {
                                     let _ = d.seek(start, rate);
                                 }
-                                upcoming = Some(Ctx {
+                                upcoming.push_back(Ctx {
                                     token: req.token,
                                     base: if start > 0.5 { start } else { 0.0 },
                                     start_frame: pushed,
+                                    handed: false,
                                 });
                                 deck = Some(d);
                             }
@@ -832,7 +859,7 @@ impl Worker {
                             pending.clear();
                             pending_off = 0;
                             self.flush(&mut pushed);
-                            if let Some(u) = upcoming.take() {
+                            for u in upcoming.drain(..) {
                                 emit(Event::Started { token: u.token });
                             }
                             // Seeking past what has been downloaded waits for the network.
@@ -843,14 +870,14 @@ impl Worker {
                             }
                             match d.seek(secs, o.rate) {
                                 Ok(()) => {
-                                    audible = Some(Ctx { token: d.token, base: secs, start_frame: pushed });
+                                    audible = Some(Ctx { token: d.token, base: secs, start_frame: pushed, handed: false });
                                     emit(Event::Position { token: d.token, secs });
                                 }
                                 Err(e) => {
                                     if !self.interrupt.load(Ordering::SeqCst) {
                                         eprintln!("seek failed: {e}");
                                     }
-                                    audible = Some(Ctx { token: d.token, base: secs, start_frame: pushed });
+                                    audible = Some(Ctx { token: d.token, base: secs, start_frame: pushed, handed: false });
                                 }
                             }
                         }
@@ -901,8 +928,8 @@ impl Worker {
             let consumed = self.out.consumed.load(Ordering::Acquire);
 
             // ---- a gaplessly queued track has reached the speakers
-            if upcoming.as_ref().map(|u| consumed >= u.start_frame).unwrap_or(false) {
-                let u = upcoming.take().unwrap();
+            while upcoming.front().is_some_and(|u| consumed >= u.start_frame) {
+                let u = upcoming.pop_front().unwrap();
                 emit(Event::Started { token: u.token });
                 audible = Some(u);
                 last_pos = Instant::now() - Duration::from_secs(1);
@@ -967,31 +994,11 @@ impl Worker {
                         Step::More => {}
                         Step::Interrupted => {}
                         Step::Eof => {
+                            // On to the following track, below.
                             d.finish(&mut pending, &mut eq);
                             deck = None;
                             draining = true;
-                            if let Some((req, media)) = next.take() {
-                                let media = match media {
-                                    Some(m) => Ok(m),
-                                    None => open_source(&req.source, &self.interrupt),
-                                };
-                                match media.and_then(|m| open_deck(&req, m, o.rate)) {
-                                    Ok(nd) => {
-                                        upcoming = Some(Ctx {
-                                            token: req.token,
-                                            base: 0.0,
-                                            start_frame: pushed + (pending.len() / 2) as u64,
-                                        });
-                                        deck = Some(nd);
-                                        draining = false;
-                                    }
-                                    Err(e) => {
-                                        if !self.interrupt.load(Ordering::SeqCst) {
-                                            emit(Event::Error { token: req.token, message: e.to_string() });
-                                        }
-                                    }
-                                }
-                            }
+                            read_out = true;
                         }
                         Step::Failed(message) => {
                             let token = d.token;
@@ -1003,9 +1010,40 @@ impl Worker {
                 }
             }
 
+            // ---- the track before has been read to its end: the following one starts right
+            // after its last sample. A short one (an ad, a host's few words) is read to its end
+            // within a second or two of starting, sometimes before the player has said what
+            // follows it: that is still in time while its last sound is being heard.
+            if draining && read_out && deck.is_none() {
+                if let Some((req, media)) = next.take() {
+                    let media = match media {
+                        Some(m) => Ok(m),
+                        None => open_source(&req.source, &self.interrupt),
+                    };
+                    match media.and_then(|m| open_deck(&req, m, o.rate)) {
+                        Ok(nd) => {
+                            upcoming.push_back(Ctx {
+                                token: req.token,
+                                base: 0.0,
+                                start_frame: pushed + (pending.len() / 2) as u64,
+                                handed: true,
+                            });
+                            deck = Some(nd);
+                            draining = false;
+                            read_out = false;
+                        }
+                        // Cut short by a command (a seek, say): tried again once it is done,
+                        // instead of the music just stopping.
+                        Err(_) if self.interrupt.load(Ordering::SeqCst) => next = Some((req, None)),
+                        Err(e) => emit(Event::Error { token: req.token, message: e.to_string() }),
+                    }
+                }
+            }
+
             // ---- the last track has fully played out
             if draining && deck.is_none() && pending.is_empty() && consumed >= pushed {
                 draining = false;
+                read_out = false;
                 audible = None;
                 emit(Event::Ended);
             }
@@ -1141,5 +1179,107 @@ mod tests {
         out.flush.store(true, Ordering::Release);
         callback.fill(&mut resumed, 2);
         assert_eq!(resumed, [0.0, 0.0]);
+    }
+
+    /// A WAV file of `secs` seconds of a quiet tone, for the engine to play.
+    fn tone(name: &str, secs: f64) -> PathBuf {
+        let rate = 44_100u32;
+        let frames = (secs * rate as f64) as u32;
+        let mut bytes = Vec::with_capacity(44 + frames as usize * 4);
+        let data = frames * 4;
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * 4).to_le_bytes());
+        bytes.extend_from_slice(&4u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data.to_le_bytes());
+        for n in 0..frames {
+            let v = ((n as f32 * 0.05).sin() * 2000.0) as i16;
+            bytes.extend_from_slice(&v.to_le_bytes());
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        let dir = std::env::temp_dir().join(format!("medu-engine-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn file(token: u64, path: &PathBuf, duration: f64) -> TrackReq {
+        TrackReq { token, source: Source::File(path.clone()), gain: 1.0, duration }
+    }
+
+    /// An engine (on a stand-in sound card) and what it says, but where tracks are.
+    fn engine() -> (Engine, std::sync::mpsc::Receiver<Event>) {
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let engine = Engine::new(move |e| {
+            if !matches!(e, Event::Position { .. }) {
+                let _ = tx.lock().unwrap().send(e);
+            }
+        });
+        (engine, rx)
+    }
+
+    /// What the engine says within `secs` seconds.
+    fn heard(rx: &std::sync::mpsc::Receiver<Event>, secs: f64) -> Vec<String> {
+        let until = Instant::now() + Duration::from_secs_f64(secs);
+        let mut said = Vec::new();
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            match rx.recv_timeout(left) {
+                Ok(Event::Buffering { .. }) => {}
+                Ok(e) => said.push(format!("{e:?}")),
+                Err(_) => break,
+            }
+        }
+        said
+    }
+
+    #[test]
+    fn a_short_item_goes_on_to_what_follows_though_that_was_named_late() {
+        // A studio cut: a host's 3.2 s over the song, then the rest of the song. Being short,
+        // the words are read to their end in about a second, before what follows is known.
+        let (words, rest) = (tone("words.wav", 3.21), tone("rest.wav", 2.0));
+        let (engine, rx) = engine();
+        engine.play(file(1, &words, 3.3), 0.0, false);
+        std::thread::sleep(Duration::from_millis(1800));
+        engine.set_next(Some(file(2, &rest, 2.0)));
+        let said = heard(&rx, 4.0);
+        assert_eq!(said, ["Started { token: 1 }", "Started { token: 2 }", "Ended"], "the station went silent after the words");
+    }
+
+    #[test]
+    fn two_short_items_in_a_row_are_each_announced() {
+        // A jingle and a host's few words after a song: both are read to their end before
+        // the first of them is heard, and each must still say when it starts.
+        let (song, jingle, words) = (tone("song3.wav", 1.0), tone("jingle3.wav", 0.8), tone("words3.wav", 1.0));
+        let (engine, rx) = engine();
+        engine.play(file(1, &song, 1.0), 0.0, false);
+        engine.set_next(Some(file(2, &jingle, 0.8)));
+        let said = heard(&rx, 0.3);
+        assert_eq!(said, ["Started { token: 1 }"]);
+        engine.set_next(Some(file(3, &words, 1.0)));
+        let said = heard(&rx, 3.5);
+        assert_eq!(said, ["Started { token: 2 }", "Started { token: 3 }", "Ended"]);
+    }
+
+    #[test]
+    fn what_follows_asked_for_again_starts_under_its_new_token_and_plays_once() {
+        // The queue is topped up while the words play: what follows them is asked for again,
+        // under a new token, after the engine has already gone on to it.
+        let (words, rest) = (tone("words2.wav", 3.21), tone("rest2.wav", 4.0));
+        let (engine, rx) = engine();
+        engine.play(file(1, &words, 3.3), 0.0, false);
+        engine.set_next(Some(file(2, &rest, 4.0)));
+        std::thread::sleep(Duration::from_millis(1800));
+        engine.set_next(Some(file(3, &rest, 4.0)));
+        let said = heard(&rx, 6.5);
+        assert_eq!(said, ["Started { token: 1 }", "Started { token: 3 }", "Ended"]);
     }
 }

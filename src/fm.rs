@@ -85,6 +85,13 @@ pub fn lag_at_start(late: f64, seconds: f64) -> Option<f64> {
     (-LATE_OK..=most).contains(&late).then_some(late)
 }
 
+/// Whether an item the studio cut short (on air `length` seconds of its `duration`) has had
+/// its time on air, `position` seconds in: then the next one starts. An item whose file is
+/// only a little shorter or longer than its time on air was not cut, and plays to its end.
+pub fn cut_due(length: f64, duration: f64, position: f64) -> bool {
+    length < duration - DRIFT && position >= length
+}
+
 /// Empty the player of a station's songs. The song that was loaded, and where it had got to,
 /// if one was: it has gone silent.
 pub fn leave_station(q: &mut crate::playback::Queue) -> Option<(String, f64)> {
@@ -333,7 +340,7 @@ impl App {
             let catch_up = expected.map(|e| e - lag).filter(|e| heard && *e >= 0.0 && *e < duration - 2.0 && (e - q.position).abs() > DRIFT);
             // Cut short in the studio: on to the next when its time on air is up.
             let length = live.lengths.get(i).copied().unwrap_or(duration);
-            let cut = heard && left > 0 && length < duration - DRIFT && q.position >= length;
+            let cut = heard && left > 0 && cut_due(length, duration, q.position);
             (catch_up, cut.then_some(i + 1), left)
         };
         if let Some(next) = cut {
@@ -517,6 +524,30 @@ mod tests {
         assert_eq!(tune_plan(&on_air, 66_500), Some((1, 0.0)));
         // Well into it: where the clock says.
         assert_eq!(tune_plan(&on_air, 74_000), Some((1, 10.0)));
+    }
+
+    #[test]
+    fn the_hosts_over_a_song_cut_18_seconds_in() {
+        // The studio put words over the song 9 s in: the song is cut to end 9 s later, then
+        // 3.3 s of words (a 3.21 s file), then the rest of the song.
+        let on_air = [cut("song", 0, 18.0, 240.0), cut("words", 18_000, 3.3, 3.21), cut("rest", 21_300, 150.0, 150.0)];
+        // Told of it at once: the song plays on to its cut.
+        assert_eq!(tune_plan(&on_air, 9_500), Some((0, 9.5)));
+        // Told of it with less than LEAD left: the words, from their start, a moment early.
+        assert_eq!(tune_plan(&on_air, 13_000), Some((1, 0.0)));
+        assert_eq!(tune_plan(&on_air, 17_500), Some((1, 0.0)));
+        // Once they have begun: still from their start.
+        assert_eq!(tune_plan(&on_air, 19_500), Some((1, 0.0)));
+        // All but over: the rest of the song, from its start.
+        assert_eq!(tune_plan(&on_air, 20_800), Some((2, 0.0)));
+        // The song gives way to the words at its time on air, not before.
+        assert!(!cut_due(18.0, 240.0, 17.9));
+        assert!(cut_due(18.0, 240.0, 18.0));
+        // The words are not themselves cut short: their file is a little shorter than their
+        // time on air, and plays to its end; nor is the rest of the song.
+        assert!(!cut_due(3.3, 3.21, 3.21));
+        assert!(!cut_due(3.21, 3.3, 3.25));
+        assert!(!cut_due(150.0, 150.0, 150.0));
     }
 
     #[test]

@@ -802,6 +802,16 @@ impl App {
                 }
             }
             Event::Ended => {
+                // A station never just stops while it has more planned: what follows is
+                // played, and keeps to the station's clock from there.
+                let follows = {
+                    let q = self.q.borrow();
+                    q.live.then(|| q.following(false)).flatten()
+                };
+                if let Some(i) = follows {
+                    self.play_index(i, 0.0, false);
+                    return;
+                }
                 let finished = {
                     let mut q = self.q.borrow_mut();
                     let f = q.current().map(|t| (t.id.clone(), t.duration));
