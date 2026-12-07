@@ -760,7 +760,10 @@ impl App {
             };
             // Only within the song: a song this listener can't play leaves a gap before the
             // next, which is waited out by playing the next one early.
-            let catch_up = expected.map(|e| e - lag).filter(|e| heard && *e >= 0.0 && *e < duration - 2.0 && (e - q.position).abs() > DRIFT);
+            // A song that came on too late to be let be is put right at once, in its first
+            // moments, where it is hardly heard: not ten seconds in, as a skip.
+            let most = if q.position < 2.0 && duration > SPOKEN { LATE_SONG } else { DRIFT };
+            let catch_up = expected.map(|e| e - lag).filter(|e| heard && *e >= 0.0 && *e < duration - 2.0 && (e - q.position).abs() > most);
             // Cut short in the studio: on to the next when its time on air is up.
             let length = live.lengths.get(i).copied().unwrap_or(duration);
             let cut = heard && left > 0 && cut_due(length, duration, q.position);
