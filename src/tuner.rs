@@ -78,7 +78,7 @@ fn free_near(want: i32, taken: &[i32], spacing: i32) -> Option<i32> {
 pub fn place(stations: &[(&str, &str)]) -> Vec<i32> {
     // The dial covers the FM band and every station given a number, in whole MHz.
     let given: Vec<i32> = stations.iter().filter_map(|s| wanted(s.1)).collect();
-    let lo = given.iter().filter(|t| **t < FM_band().0).map(|t| (t - 5).div_euclid(10) * 10).min().unwrap_or(FM_band().0);
+    let lo = given.iter().filter(|t| **t < FM_BAND.0).map(|t| (t - 5).div_euclid(10) * 10).min().unwrap_or(FM_BAND.0);
     let hi = given.iter().filter(|t| **t > FM_BAND.1).map(|t| (t + 14).div_euclid(10) * 10).max().unwrap_or(FM_BAND.1);
     BAND_NOW.with(|b| b.set((lo, hi)));
     let configured: Vec<Option<i32>> = stations.iter().map(|(_, frequency)| wanted(frequency)).collect();
