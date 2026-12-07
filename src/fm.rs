@@ -17,6 +17,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const LOW_WATER: usize = 2;
 /// Off the station's clock by more than this (seconds): catch up.
 const DRIFT: f64 = 3.0;
+/// An item no longer than this (seconds) is spoken, or as good as: an ad, the news, a host's
+/// link, a jingle. Its first words are the point of it, so it is always heard from its start.
+const SPOKEN: f64 = 90.0;
+/// A spoken item that comes on up to this late (seconds) plays from its start all the same,
+/// this much behind the station's clock; the next song makes up for it. Later than this, or
+/// an item coming on this early, it just follows the clock.
+const LATE_OK: f64 = 8.0;
+/// Tuning in with this little (seconds) left of the item on air: the next one instead, from
+/// its start, a moment early. It is fetched at once and heard whole. (The server gives a
+/// studio change a few seconds' notice, then asks everyone tuned in to tune in again.)
+const LEAD: f64 = 6.0;
+/// Tuning in to a spoken item this few seconds after it began: from its start.
+const REWIND: f64 = 4.0;
 
 /// The station this device is tuned to.
 pub struct Live {
@@ -26,6 +39,11 @@ pub struct Live {
     offset: i64,
     /// When each queued song starts on the station's clock (ms), by queue position.
     starts: Vec<i64>,
+    /// How long each is on air (seconds): less than the song when the studio cut it short.
+    lengths: Vec<f64>,
+    /// How far behind the clock (seconds; below 0, ahead) the song at this queue position is
+    /// let play, so that it was heard from its start (see `lag_at_start`).
+    lag: Option<(usize, f64)>,
     fetching: bool,
 }
 
@@ -39,12 +57,32 @@ pub fn position_in(start: i64, server_now: i64) -> f64 {
 }
 
 /// What to play on tuning in: the songs from the one on air now, and where to start it. A song
-/// that has all but ended gives way to the next.
+/// that has all but ended gives way to the next, which then starts from its beginning, a
+/// moment early; a spoken item only just begun is heard from its start.
 pub fn tune_plan(on_air: &[OnAir], server_now: i64) -> Option<(usize, f64)> {
+    let last = on_air.len().checked_sub(1)?;
     on_air.iter().enumerate().find_map(|(i, o)| {
         let at = position_in(o.start, server_now);
-        (at < o.seconds - 1.0).then_some((i, at.max(0.0)))
+        let left = o.seconds - at;
+        // Cut short in the studio: it ends when the clock says, not when the song does.
+        let cut = o.seconds < o.track.duration - DRIFT;
+        let ending = left < 1.0 || (i < last && left < LEAD && (cut || at > REWIND));
+        if ending {
+            return None;
+        }
+        let at = if o.seconds <= SPOKEN && at <= REWIND { 0.0 } else { at.max(0.0) };
+        Some((i, at))
     })
+}
+
+/// A song heard from its start `late` seconds after the clock has it start (below 0: early):
+/// the lag it plays on with, or None to catch up with the clock instead. A spoken item a few
+/// seconds late still starts at its beginning; a song more than `DRIFT` late starts that far
+/// in, which is how the lag left by a spoken item is made up. Starting early is let be: going
+/// back would play the opening twice.
+pub fn lag_at_start(late: f64, seconds: f64) -> Option<f64> {
+    let most = if seconds <= SPOKEN { LATE_OK } else { DRIFT };
+    (-LATE_OK..=most).contains(&late).then_some(late)
 }
 
 /// What a station's dial shows: "98.3 Midnight FM", or the name alone.
@@ -63,9 +101,11 @@ impl App {
 
     /// Tune in to station `id`: play what is on air now, from where it has got to.
     pub fn tune_fm(self: &Rc<Self>, id: String) {
-        if self.target.borrow().is_some() {
-            self.toast("FM plays on this device: switch playback here first");
-            self.tuner_failed(&id);
+        if let Some(target) = self.remote_target() {
+            // Playing on another device: that device changes station, not this one.
+            self.toast(format!("Tuning {} in…", target.name));
+            self.tuner_overtaken(&id);
+            self.remote_command("tune", serde_json::json!({ "station_id": id }));
             return;
         }
         let Some(c) = self.online() else {
@@ -127,6 +167,8 @@ impl App {
             name: label(&station),
             offset,
             starts: on_air.iter().map(|o| o.start).collect(),
+            lengths: on_air.iter().map(|o| o.seconds).collect(),
+            lag: None,
             fetching: false,
         });
         self.play_index(0, at, false);
@@ -173,7 +215,7 @@ impl App {
             return;
         }
         self.q.borrow_mut().live = true;
-        *self.fm.borrow_mut() = Some(Live { id, name, offset: 0, starts: Vec::new(), fetching: false });
+        *self.fm.borrow_mut() = Some(Live { id, name, offset: 0, starts: Vec::new(), lengths: Vec::new(), lag: None, fetching: false });
         self.fm_changed();
     }
 
@@ -259,21 +301,38 @@ impl App {
         // Not while the song is still on its way: a seek then would cut the loading short,
         // and it would never arrive.
         let arrived = self.tuner_heard();
-        let (expected, left) = {
-            let fm = self.fm.borrow();
+        let (catch_up, cut, left) = {
+            let mut fm = self.fm.borrow_mut();
             // Restored after a restart and not tuned in yet: no clock to keep to.
-            let Some(live) = fm.as_ref().filter(|l| !l.starts.is_empty()) else { return };
+            let Some(live) = fm.as_mut().filter(|l| !l.starts.is_empty()) else { return };
             let q = self.q.borrow();
             let Some(i) = q.index else { return };
             let left = q.tracks.len().saturating_sub(i + 1);
             let expected = live.starts.get(i).map(|s| position_in(*s, local_ms() + live.offset));
             let duration = q.current().map(|t| t.duration).unwrap_or(0.0);
+            let heard = arrived && q.loaded && q.playing;
+            // How far behind the clock this song plays: settled once, as it is first heard.
+            let lag = match (live.lag, expected) {
+                (Some((at, lag)), _) if at == i => lag,
+                (_, Some(e)) if heard => {
+                    // From its start (a song begun part way in, on tuning in, keeps to the clock).
+                    let lag = if q.position < 2.0 { lag_at_start(e - q.position, duration).unwrap_or(0.0) } else { 0.0 };
+                    live.lag = Some((i, lag));
+                    lag
+                }
+                _ => 0.0,
+            };
             // Only within the song: a song this listener can't play leaves a gap before the
             // next, which is waited out by playing the next one early.
-            let expected = expected.filter(|e| arrived && q.loaded && q.playing && *e >= 0.0 && *e < duration - 2.0 && (e - q.position).abs() > DRIFT);
-            (expected, left)
+            let catch_up = expected.map(|e| e - lag).filter(|e| heard && *e >= 0.0 && *e < duration - 2.0 && (e - q.position).abs() > DRIFT);
+            // Cut short in the studio: on to the next when its time on air is up.
+            let length = live.lengths.get(i).copied().unwrap_or(duration);
+            let cut = heard && left > 0 && length < duration - DRIFT && q.position >= length;
+            (catch_up, cut.then_some(i + 1), left)
         };
-        if let Some(at) = expected {
+        if let Some(next) = cut {
+            self.play_index(next, 0.0, false);
+        } else if let Some(at) = catch_up {
             self.q.borrow_mut().position = at;
             self.engine.seek(at);
             self.send_next();
@@ -309,6 +368,7 @@ impl App {
                 let last = live.starts.last().copied().unwrap_or(i64::MIN);
                 let fresh: Vec<OnAir> = station.on_air.into_iter().filter(|o| o.start > last).collect();
                 live.starts.extend(fresh.iter().map(|o| o.start));
+                live.lengths.extend(fresh.iter().map(|o| o.seconds));
                 fresh
             };
             if fresh.is_empty() {
@@ -425,13 +485,56 @@ mod tests {
         OnAir { track: Track { id: id.into(), ..Default::default() }, start, seconds }
     }
 
+    fn cut(id: &str, start: i64, seconds: f64, length: f64) -> OnAir {
+        OnAir { track: Track { id: id.into(), duration: length, ..Default::default() }, start, seconds }
+    }
+
     #[test]
     fn tuning_in_starts_part_way_through_the_song_on_air() {
         let on_air = [song("a", 10_000, 200.0), song("b", 210_000, 180.0)];
         assert_eq!(tune_plan(&on_air, 70_000), Some((0, 60.0)));
-        // Its last second: the next song instead, from its start.
+        // Its last seconds: the next song instead, from its start, so it is heard whole.
+        assert_eq!(tune_plan(&on_air, 205_000), Some((1, 0.0)));
         assert_eq!(tune_plan(&on_air, 209_500), Some((1, 0.0)));
+        // The last song known plays out what it has left.
+        assert_eq!(tune_plan(&on_air, 385_000), Some((1, 175.0)));
         assert_eq!(tune_plan(&on_air, 400_000), None);
+    }
+
+    #[test]
+    fn tuning_in_to_a_studio_change_plays_the_new_item_from_its_start() {
+        // The song on air was cut short to end 4 s from the change (the server's notice), and
+        // an ad put after it: the tune request arrives a second later.
+        let on_air = [cut("song", 0, 64.0, 240.0), song("ad", 64_000, 20.0), song("next", 84_000, 200.0)];
+        assert_eq!(tune_plan(&on_air, 61_000), Some((1, 0.0)));
+        // Arriving late, once the ad has begun: still from its start.
+        assert_eq!(tune_plan(&on_air, 66_500), Some((1, 0.0)));
+        // Well into it: where the clock says.
+        assert_eq!(tune_plan(&on_air, 74_000), Some((1, 10.0)));
+    }
+
+    #[test]
+    fn a_short_item_just_begun_is_not_passed_over() {
+        // A 6 s jingle one second in: from its start, though it has less than LEAD left.
+        let on_air = [song("jingle", 0, 6.0), song("song", 6_000, 200.0)];
+        assert_eq!(tune_plan(&on_air, 1_000), Some((0, 0.0)));
+        // Nearly over: the song instead.
+        assert_eq!(tune_plan(&on_air, 5_000), Some((1, 0.0)));
+    }
+
+    #[test]
+    fn a_spoken_item_that_comes_on_late_is_heard_from_its_start() {
+        // An ad 3.5 s late (it was the old 3 s tolerance that cut its first words).
+        assert_eq!(lag_at_start(3.5, 20.0), Some(3.5));
+        assert_eq!(lag_at_start(LATE_OK, 45.0), Some(LATE_OK));
+        // Far too late: it keeps to the clock.
+        assert_eq!(lag_at_start(LATE_OK + 1.0, 20.0), None);
+        // A song makes up a lag of more than DRIFT by starting that far in.
+        assert_eq!(lag_at_start(2.0, 200.0), Some(2.0));
+        assert_eq!(lag_at_start(3.5, 200.0), None);
+        // Early (the previous song was shorter than listed): never back to replay the opening.
+        assert_eq!(lag_at_start(-5.0, 200.0), Some(-5.0));
+        assert_eq!(lag_at_start(-LATE_OK - 1.0, 20.0), None);
     }
 
     #[test]
