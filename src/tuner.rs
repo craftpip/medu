@@ -339,6 +339,11 @@ impl App {
         self.tuner_move(tenths as f32 / 10.0);
     }
 
+    /// A station asked for here is still on its way (playing here, though nothing sounds yet).
+    pub fn tuner_tuning_in(&self) -> bool {
+        self.tuner.tuning.get().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(90))
+    }
+
     /// The track now playing has begun to sound and is not waiting for the network.
     pub fn tuner_heard(&self) -> bool {
         let d = &self.tuner;

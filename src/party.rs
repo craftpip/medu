@@ -560,7 +560,9 @@ impl App {
         } else {
             let local_playing = {
                 let q = self.q.borrow();
-                q.loaded && q.playing
+                // Tuning in to a station is playing here too: the gap before it sounds must not
+                // hand the music to whichever device the server calls active in that moment.
+                (q.loaded && q.playing) || self.tuner_tuning_in()
             };
             follow_target(&devices, &self.own_device_id(), local_playing, current.as_ref().map(|t| t.id.as_str()))
         };
