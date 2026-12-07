@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 /// The FM band, in tenths of a MHz: 87.5 to 108.0.
 const BAND: (i32, i32) = (875, 1080);
-/// Stations are kept at least this far apart (tenths of a MHz), so each has clear static
-/// on both sides.
+/// Automatically placed stations prefer this much room (tenths of a MHz). Configured
+/// frequencies stay where the server puts them, even when stations are closer together.
 const SPACING: i32 = 8;
 /// Within this of a station (MHz) it comes in at full strength.
 pub const FULL: f32 = 0.05;
@@ -58,20 +58,18 @@ fn free_near(want: i32, taken: &[i32], spacing: i32) -> Option<i32> {
 
 /// Where each station sits on the dial, in tenths of a MHz, for `(id, frequency)` pairs.
 ///
-/// A station keeps the frequency it was given when that is on the band and no other station
-/// is within `SPACING` of it. Of two that clash, the one with the lower id stays and the
-/// other moves to the nearest free place. A station with no usable frequency gets a place
-/// worked out from its id. The answer depends only on the set of stations, not their order,
-/// so a station is found at the same frequency every time.
+/// Every valid configured frequency is reserved before placing stations without one.
+/// Nearby or duplicate configured frequencies are kept exactly as given. A station with no
+/// usable frequency gets a free place worked out from its id. The answer depends only on
+/// the set of stations, not their order.
 pub fn place(stations: &[(&str, &str)]) -> Vec<i32> {
-    let mut order: Vec<usize> = (0..stations.len()).collect();
-    // Those with a frequency of their own choose first, then by id.
-    order.sort_by_key(|i| (wanted(stations[*i].1).is_none(), stations[*i].0, stations[*i].1));
-    let mut taken: Vec<i32> = Vec::with_capacity(stations.len());
-    let mut places = vec![BAND.0; stations.len()];
+    let configured: Vec<Option<i32>> = stations.iter().map(|(_, frequency)| wanted(frequency)).collect();
+    let mut taken: Vec<i32> = configured.iter().flatten().copied().collect();
+    let mut places: Vec<i32> = configured.iter().map(|p| p.unwrap_or(BAND.0)).collect();
+    let mut order: Vec<usize> = (0..stations.len()).filter(|i| configured[*i].is_none()).collect();
+    order.sort_by_key(|i| (stations[*i].0, stations[*i].1));
     for i in order {
-        let (id, frequency) = stations[i];
-        let want = wanted(frequency).unwrap_or_else(|| from_id(id));
+        let want = from_id(stations[i].0);
         // A band too full for the spacing packs closer rather than leaving a station out.
         let at = (0..=SPACING).rev().find_map(|s| free_near(want, &taken, s)).unwrap_or(want);
         taken.push(at);
@@ -603,10 +601,11 @@ mod tests {
         let places = place(&stations);
         assert_eq!(places[0], 881);
         assert_eq!(places[2], 1015);
-        // "d" is too close to "c" to tell apart: it moves just clear of it, upwards first.
-        assert_eq!(places[3], 1015 + SPACING);
+        assert_eq!(places[3], 1017);
         assert!(places.iter().all(|p| (BAND.0..=BAND.1).contains(p)), "{places:?}");
-        assert!(apart(&places) >= SPACING, "{places:?}");
+        for i in [1, 4, 5] {
+            assert!(places.iter().enumerate().all(|(j, p)| i == j || (places[i] - p).abs() >= SPACING), "{places:?}");
+        }
     }
 
     #[test]
@@ -620,8 +619,8 @@ mod tests {
         let mut again = place(&turned);
         again.reverse();
         assert_eq!(places, again);
-        // Of two on one frequency the lower id keeps it.
-        assert_eq!((places[2], places[5]), (1015, 1015 - SPACING));
+        // Even duplicate configured frequencies stay where the server put them.
+        assert_eq!((places[2], places[5]), (1015, 1015));
         // From the id alone, so it is the same on any computer: these are fixed values.
         assert_eq!(from_id("b"), from_id("b"));
         assert_eq!(place(&[("0c2d", "")]), vec![from_id("0c2d")]);
@@ -629,9 +628,23 @@ mod tests {
     }
 
     #[test]
-    fn a_station_at_the_edge_of_the_band_moves_inwards() {
+    fn configured_stations_at_the_edge_of_the_band_stay_put() {
         let places = place(&[("a", "108.0"), ("b", "108.0"), ("c", "87.5"), ("d", "87.6")]);
-        assert_eq!(places, vec![1080, 1080 - SPACING, 875, 875 + SPACING]);
+        assert_eq!(places, vec![1080, 1080, 875, 876]);
+    }
+
+    #[test]
+    fn moonlight_keeps_its_frequency_among_nearby_stations() {
+        let stations = [
+            ("00353928241042dcadc27a46fc705a41", "88.1"),
+            ("664a73cff9984b30aeeb604d7e265c0d", "90.0"),
+            ("5f739999c3d74528b0698318669fbbeb", "90.0"),
+            ("23cfcfd66aa94a29a779fe5bc1719695", "90.1"),
+            ("bf935d951cfa4dc2b693816fcca7b76e", "90.4"),
+            ("33130860dd5144ddb4a945fa0cdaa0fa", "91"),
+            ("10f3f420237e4d67a76ebb8a05e1d2c6", "91.1"),
+        ];
+        assert_eq!(place(&stations), vec![881, 900, 900, 901, 904, 910, 911]);
     }
 
     #[test]

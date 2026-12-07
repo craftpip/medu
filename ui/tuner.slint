@@ -1,6 +1,7 @@
 // The FM tuner: an old radio's frequency scale with a needle to move. The mini player shows
 // it in its seek bar's place, fed from the Tuner global, which the app keeps in step
 // (src/tuner.rs).
+import { ScrollInput } from "common.slint";
 
 // A station's place on the dial.
 export struct TunerMark {
@@ -62,18 +63,20 @@ export component MiniDial inherits Rectangle {
     in property <length> line-y: 7px;
     // The station is being looked for: the needle hunts about its place until it comes in.
     in property <bool> hunting;
-    property <float> sway: root.hunting && !root.dragging ? 1 : 0;
+    property <float> sway: root.hunting && !root.dragging && !root.scrolling ? 1 : 0;
     animate sway {
         duration: 500ms;
         easing: ease-in-out;
     }
-    property <float> drawn: clamp(root.shown + root.sway * (0.45 * sin(mod(animation-tick(), 1.3s) / 1.3s * 360deg) + 0.2 * sin(mod(animation-tick(), 0.47s) / 0.47s * 360deg)), root.low, root.low + root.span);
+    property <float> drawn: clamp(root.shown + (root.scrolling ? 0 : root.sway) * (0.45 * sin(mod(animation-tick(), 1.3s) / 1.3s * 360deg) + 0.2 * sin(mod(animation-tick(), 0.47s) / 0.47s * 360deg)), root.low, root.low + root.span);
     property <length> scale: max(1px, self.width - 4px);
     property <length> wheel;
+    property <bool> scrolling;
+    property <float> scroll-position;
     // What is drawn: the needle itself while it is dragged, a glide to it otherwise.
     property <float> shown: root.needle;
     animate shown {
-        duration: root.dragging ? 0ms : 800ms;
+        duration: root.dragging || root.scrolling ? 0ms : 800ms;
         easing: ease-in-out;
     }
     property <int> tenths: Math.round(drawn * 10);
@@ -85,6 +88,15 @@ export component MiniDial inherits Rectangle {
     }
     height: 32px;
     opacity: root.enabled ? 1 : 0.5;
+
+    scroll-end := Timer {
+        running: false;
+        interval: 160ms;
+        triggered => {
+            root.scrolling = false;
+            self.running = false;
+        }
+    }
 
     // The scale: a line (where the seek bar's is), a tick every half MHz hanging from it,
     // longer at each whole one and longest at the numbered ones, and the numbers beneath.
@@ -160,6 +172,23 @@ export component MiniDial inherits Rectangle {
             }
         }
         scroll-event(e) => {
+            if (ScrollInput.native) {
+                // macOS sends momentum after finger-up. A tuning control should stop
+                // with the fingers, and follow small deltas without the scan animation.
+                if (ScrollInput.released) {
+                    return accept;
+                }
+                if (!root.scrolling) {
+                    root.scroll-position = root.needle;
+                }
+                root.scrolling = true;
+                scroll-end.restart();
+                // Keep fractional movement across events, and limit a large accelerated
+                // event to 0.2 MHz so a quick swipe cannot race across the band.
+                root.scroll-position = clamp(root.scroll-position + clamp((abs(e.delta-x) > abs(e.delta-y) ? e.delta-x : e.delta-y) / 300px, -0.2, 0.2), root.low, root.low + root.span);
+                root.moved(root.scroll-position);
+                return accept;
+            }
             // One wheel notch (60px) is a tenth of a MHz; touchpads add up to one.
             root.wheel += e.delta-y != 0 ? e.delta-y : e.delta-x;
             if (abs(root.wheel) >= 30px) {
