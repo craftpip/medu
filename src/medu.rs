@@ -75,6 +75,27 @@ pub struct FmStation {
     pub on_air: Vec<OnAir>,
     /// The server's clock when it answered (ms).
     pub server_time: i64,
+    /// Audio the studio plays over what is on air, not yet finished.
+    pub over: Vec<Over>,
+}
+
+/// Something the studio plays over the station (an announcement, an ad, a jingle) without
+/// changing what is on air: from `start` (ms of server time) for `seconds`, with the station
+/// turned down to `duck` times its level meanwhile.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Over {
+    /// Its audio is fetched as any item's is, by this id.
+    pub id: String,
+    pub start: i64,
+    pub seconds: f64,
+    #[serde(default = "full")]
+    pub duck: f32,
+    #[serde(default)]
+    pub name: String,
+}
+
+fn full() -> f32 {
+    1.0
 }
 
 #[derive(Deserialize)]
@@ -96,6 +117,9 @@ struct FmBody {
     #[serde(default)]
     next: Vec<OnAirBody>,
     server_time: i64,
+    /// Each read on its own: one the app can't make sense of is passed over, not the station.
+    #[serde(default)]
+    over: Option<Vec<serde_json::Value>>,
 }
 
 impl From<FmBody> for FmStation {
@@ -104,7 +128,15 @@ impl From<FmBody> for FmStation {
             .chain(b.next)
             .map(|o| OnAir { track: Track::from(&o.item), start: o.start, seconds: o.seconds })
             .collect();
-        FmStation { id: b.id, name: b.name, frequency: b.frequency, description: b.description, on_air, server_time: b.server_time }
+        let over = b
+            .over
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|v| serde_json::from_value::<Over>(v).ok())
+            .filter(|o| !o.id.is_empty() && o.seconds.is_finite() && o.seconds > 0.0)
+            .map(|o| Over { duck: if o.duck.is_finite() { o.duck.clamp(0.0, 1.0) } else { 1.0 }, ..o })
+            .collect();
+        FmStation { id: b.id, name: b.name, frequency: b.frequency, description: b.description, on_air, server_time: b.server_time, over }
     }
 }
 
@@ -370,6 +402,44 @@ impl Client {
         Ok(serde_json::from_str::<FmBody>(&text)?.into())
     }
 
+    /// Samples of the server's clock for MĒDU FM, taken one after another within `budget`:
+    /// for each, this device's clock when it asked, the server's time, and this device's
+    /// clock when the answer came (all ms). Empty when the server has no clock to ask (an
+    /// older server) or doesn't answer in time.
+    pub async fn clock_samples(&self, count: usize, budget: Duration) -> Vec<(i64, i64, i64)> {
+        fn local_ms() -> i64 {
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+        }
+        #[derive(Deserialize)]
+        struct Body {
+            time: i64,
+        }
+        let until = tokio::time::Instant::now() + budget;
+        let mut samples = Vec::with_capacity(count);
+        for _ in 0..count {
+            let left = until.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let asked = local_ms();
+            let answer = tokio::time::timeout(left, async {
+                let r = self.http().get(self.backend_url("/time")).timeout(left).send().await.ok()?;
+                if !r.status().is_success() {
+                    return None;
+                }
+                r.json::<Body>().await.ok()
+            })
+            .await;
+            let answered = local_ms();
+            match answer {
+                Ok(Some(b)) => samples.push((asked, b.time, answered)),
+                // Not there (404 from an older server), or out of time: no point asking again.
+                _ => break,
+            }
+        }
+        samples
+    }
+
     /// The library each of this user's playlists belongs to (playlist id → library id, "" =
     /// All Libraries), as the server placed them.
     pub async fn playlist_libraries(&self) -> Result<HashMap<String, String>> {
@@ -460,6 +530,28 @@ mod tests {
         assert!(t.favorite);
         assert!((t.duration - 212.0).abs() < 1e-9);
         assert_eq!(t.image_id, "a1");
+    }
+
+    #[test]
+    fn parses_what_the_studio_plays_over_a_station() {
+        let station = |over: &str| {
+            let json = format!(r#"{{"id":"s","name":"Midnight","now":{{"item":{{"Name":"Song","Id":"a1","Type":"Audio"}},"start":1000,"seconds":200.0}},"server_time":5000{over}}}"#);
+            FmStation::from(serde_json::from_str::<FmBody>(&json).unwrap())
+        };
+        // An older server says nothing of it, or nothing is on.
+        assert!(station("").over.is_empty());
+        assert!(station(r#","over":[]"#).over.is_empty());
+        assert!(station(r#","over":null"#).over.is_empty());
+        let s = station(
+            r#","over":[{"id":"0123456789abcdef0123456789abcdef","start":6000,"seconds":12.5,"duck":0.25,"name":"Station ident"},
+                {"id":"x","start":"soon"},
+                {"id":"loud","start":7000,"seconds":3.0,"duck":7.0}]"#,
+        );
+        // One the app can't read is passed over, not the station; the duck is kept within 0 to 1.
+        assert_eq!(s.over.len(), 2);
+        assert_eq!(s.over[0], Over { id: "0123456789abcdef0123456789abcdef".into(), start: 6000, seconds: 12.5, duck: 0.25, name: "Station ident".into() });
+        assert_eq!((s.over[1].duck, s.over[1].name.as_str()), (1.0, ""));
+        assert_eq!(s.on_air.len(), 1);
     }
 
     #[test]

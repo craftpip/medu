@@ -5,6 +5,7 @@
 
 pub mod dsp;
 pub mod noise;
+pub mod over;
 pub mod stream;
 #[cfg(target_os = "linux")]
 pub(crate) mod realtime;
@@ -89,6 +90,10 @@ struct Out {
     consumed: AtomicU64,
     /// The tuner's static, and how far the music is turned up under it.
     tuner: noise::Levels,
+    /// The sound card's sample rate (0 until one is open).
+    rate: AtomicU32,
+    /// What is played over the music (`over.rs`). The callback only ever tries the lock.
+    over: Mutex<Option<over::Voice>>,
 }
 
 pub struct Engine {
@@ -97,6 +102,9 @@ pub struct Engine {
     out: Arc<Out>,
     eq: Arc<Mutex<EqSettings>>,
     eq_gen: Arc<AtomicU64>,
+    /// The thread feeding what is played over the music, told to stop through this.
+    over_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    over_gen: AtomicU64,
 }
 
 impl Engine {
@@ -111,6 +119,8 @@ impl Engine {
             broken: AtomicBool::new(false),
             consumed: AtomicU64::new(0),
             tuner: Default::default(),
+            rate: AtomicU32::new(0),
+            over: Mutex::new(None),
         });
         let eq = Arc::new(Mutex::new(EqSettings::default()));
         let eq_gen = Arc::new(AtomicU64::new(1));
@@ -131,7 +141,7 @@ impl Engine {
                 worker.run()
             })
             .expect("audio thread");
-        Engine { tx, interrupt, out, eq, eq_gen }
+        Engine { tx, interrupt, out, eq, eq_gen, over_cancel: Mutex::new(None), over_gen: AtomicU64::new(0) }
     }
 
     fn urgent(&self, cmd: Cmd) {
@@ -141,6 +151,9 @@ impl Engine {
     }
 
     pub fn play(&self, req: TrackReq, start: f64, paused: bool) {
+        if paused {
+            self.over_stop();
+        }
         self.urgent(Cmd::Play { req, start, paused });
     }
     pub fn set_next(&self, req: Option<TrackReq>) {
@@ -150,9 +163,14 @@ impl Engine {
         self.urgent(Cmd::Seek(secs));
     }
     pub fn stop(&self) {
+        // Nothing is played over silence.
+        self.over_stop();
         self.urgent(Cmd::Stop);
     }
     pub fn set_paused(&self, paused: bool) {
+        if paused {
+            self.over_stop();
+        }
         self.out.paused.store(paused, Ordering::SeqCst);
         let _ = self.tx.send(Cmd::Wake);
     }
@@ -184,6 +202,25 @@ impl Engine {
     pub fn tuner_levels(&self) -> (f32, f32) {
         self.out.tuner.now()
     }
+    /// Play `req` over the music, as a second voice, in step with it (`over.rs`). Whatever
+    /// was played over it before gives way. The music, the queue and the engine's events are
+    /// not touched.
+    pub fn over_play(&self, req: over::OverReq) {
+        self.over_stop();
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.over_cancel.lock().unwrap() = Some(cancel.clone());
+        let gen = self.over_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        over::spawn(req, self.out.clone(), self.eq.clone(), self.eq_gen.clone(), cancel, gen);
+        // The sound card may be asleep.
+        let _ = self.tx.send(Cmd::Wake);
+    }
+    /// Stop what is played over the music (a short fade); the music comes back to its level.
+    pub fn over_stop(&self) {
+        if let Some(c) = self.over_cancel.lock().unwrap().take() {
+            c.store(true, Ordering::SeqCst);
+        }
+        over::stop(&self.out);
+    }
 }
 
 // ---------------------------------------------------------------- output
@@ -201,6 +238,9 @@ struct Callback {
     underrun_fade: f32,
     music: noise::Ramp,
     hiss: noise::Static,
+    rate: u32,
+    /// The music's level under what is played over it, and that voice itself.
+    over: over::Mixer,
 }
 
 impl Callback {
@@ -226,9 +266,13 @@ impl Callback {
             self.hiss.tune(place, moved);
         }
         let mut taken = 0u64;
+        // Never waits: held for a moment by the thread that feeds it, it is let be this once.
+        let mut voice = self.out.over.try_lock().ok();
         for frame in data.chunks_mut(ch) {
             let (mut l, mut r) = (0.0f32, 0.0f32);
             let turned = self.music.next(music);
+            // Multiplied in with everything else that sets the music's level: never instead of it.
+            let (ducked, ol, or) = self.over.next(voice.as_deref_mut(), self.rate);
             let before = taken;
             // Keep draining while fading out so pausing does not click.
             let fading = paused && self.gain > 0.0005;
@@ -246,8 +290,8 @@ impl Callback {
                 } else if self.volume_gain > volume {
                     self.volume_gain = (self.volume_gain - self.volume_step).max(volume);
                 }
-                l *= self.gain * self.volume_gain * turned;
-                r *= self.gain * self.volume_gain * turned;
+                l *= self.gain * self.volume_gain * turned * ducked;
+                r *= self.gain * self.volume_gain * turned * ducked;
                 self.last_l = l;
                 self.last_r = r;
                 self.underrun_fade = 1.0;
@@ -265,16 +309,23 @@ impl Callback {
                 self.underrun_fade = 0.0;
                 self.gain = 0.0;
             }
-            // The tuner's static goes on top; one test when there is none.
-            if !self.hiss.silent(hiss) {
-                if taken == before {
-                    // No music moved the volume along this frame.
-                    if self.volume_gain < volume {
-                        self.volume_gain = (self.volume_gain + self.volume_step).min(volume);
-                    } else if self.volume_gain > volume {
-                        self.volume_gain = (self.volume_gain - self.volume_step).max(volume);
-                    }
+            let quiet = self.hiss.silent(hiss);
+            let over = ol != 0.0 || or != 0.0;
+            if (!quiet || over) && taken == before {
+                // No music moved the volume along this frame.
+                if self.volume_gain < volume {
+                    self.volume_gain = (self.volume_gain + self.volume_step).min(volume);
+                } else if self.volume_gain > volume {
+                    self.volume_gain = (self.volume_gain - self.volume_step).max(volume);
                 }
+            }
+            // What the studio plays over the station: at the listener's volume, not ducked.
+            if over {
+                l = (l + ol * self.volume_gain * turned).clamp(-1.0, 1.0);
+                r = (r + or * self.volume_gain * turned).clamp(-1.0, 1.0);
+            }
+            // The tuner's static goes on top; one test when there is none.
+            if !quiet {
                 let (nl, nr) = self.hiss.next(hiss);
                 // The static has one loudness of its own: it does not rise with the volume,
                 // so it never gets loud. Only a volume at (or all but at) nothing silences it.
@@ -292,6 +343,8 @@ impl Callback {
                 }
             }
         }
+        self.over.after(voice.as_deref_mut(), data.len() / ch.max(1));
+        drop(voice);
         if taken > 0 {
             self.out.consumed.fetch_add(taken, Ordering::AcqRel);
         }
@@ -306,6 +359,7 @@ impl Callback {
             volume_gain: 1.0, volume_step: 1.0 / (0.02 * rate as f32),
             last_l: 0.0, last_r: 0.0, underrun_fade: 0.0,
             music: noise::Ramp::new(1.0, rate), hiss: noise::Static::new(rate),
+            rate, over: over::Mixer::new(rate),
         }
     }
 }
@@ -322,6 +376,7 @@ fn build_output(out: &Arc<Out>) -> Result<Output> {
     if cfg!(test) || std::env::var_os("MEDU_NULL_AUDIO").is_some() {
         // Test mode: a thread stands in for the sound card.
         let rate = 48_000u32;
+        out.rate.store(rate, Ordering::Release);
         let (prod, cons) = rtrb::RingBuffer::<f32>::new(rate as usize * 4);
         let mut cb = Callback::new(cons, out.clone(), rate);
         std::thread::spawn(move || {
@@ -358,6 +413,7 @@ fn build_output(out: &Arc<Out>) -> Result<Output> {
         Err((error, _)) => return Err(error),
     };
     stream.play()?;
+    out.rate.store(rate, Ordering::Release);
     Ok(Output { stream: Some(stream), suspended: false, prod, rate })
 }
 
@@ -724,7 +780,7 @@ impl Worker {
                         Ok(c) => Some(c),
                         Err(RecvTimeoutError::Timeout) => {
                             // The tuner's static plays with no track: the sound card stays up for it.
-                            if let Some(o) = output.as_mut().filter(|_| self.out.tuner.hiss() <= 0.0) {
+                            if let Some(o) = output.as_mut().filter(|_| self.out.tuner.hiss() <= 0.0 && !over::sounding(&self.out)) {
                                 o.set_suspended(true);
                             }
                             None
@@ -1097,6 +1153,8 @@ mod tests {
                 broken: AtomicBool::new(false),
                 consumed: AtomicU64::new(0),
                 tuner: Default::default(),
+                rate: AtomicU32::new(0),
+                over: Mutex::new(None),
             });
             let (mut producer, cons) = rtrb::RingBuffer::new(1024);
             for _ in 0..800 { producer.push(1.0).unwrap(); }
@@ -1133,6 +1191,8 @@ mod tests {
             broken: AtomicBool::new(false),
             consumed: AtomicU64::new(0),
             tuner: Default::default(),
+            rate: AtomicU32::new(0),
+            over: Mutex::new(None),
         });
         let device = cpal::default_host().default_output_device().expect("an output device");
         let supported = device.default_output_config().unwrap();
@@ -1161,11 +1221,13 @@ mod tests {
             broken: AtomicBool::new(false),
             consumed: AtomicU64::new(0),
             tuner: Default::default(),
+            rate: AtomicU32::new(0),
+            over: Mutex::new(None),
         });
         let (mut producer, cons) = rtrb::RingBuffer::new(16);
         producer.push(1.0).unwrap();
         producer.push(-1.0).unwrap();
-        let mut callback = Callback { cons, out: out.clone(), gain: 1.0, step: 0.25, volume_gain: 1.0, volume_step: 0.25, last_l: 0.0, last_r: 0.0, underrun_fade: 0.0, music: noise::Ramp::new(1.0, 1000), hiss: noise::Static::new(1000) };
+        let mut callback = Callback { cons, out: out.clone(), gain: 1.0, step: 0.25, volume_gain: 1.0, volume_step: 0.25, last_l: 0.0, last_r: 0.0, underrun_fade: 0.0, music: noise::Ramp::new(1.0, 1000), hiss: noise::Static::new(1000), rate: 1000, over: over::Mixer::new(1000) };
         let mut samples = [0.0f32; 12];
         callback.fill(&mut samples, 2);
         assert_eq!(samples, [1.0, -1.0, 1.0, -1.0, 0.75, -0.75, 0.5, -0.5, 0.25, -0.25, 0.0, 0.0]);

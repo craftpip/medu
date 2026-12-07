@@ -160,25 +160,29 @@ impl App {
     // ------------------------------------------------------------ engine requests
 
     fn request(&self, track: &Track, token: u64) -> Option<TrackReq> {
-        let cfg = self.cfg.borrow();
-        let gain = match (cfg.normalize, track.gain_db) {
+        let gain = match (self.cfg.borrow().normalize, track.gain_db) {
             (true, Some(db)) => 10f32.powf(db / 20.0).clamp(0.1, 4.0),
             _ => 1.0,
         };
-        let source = if let Some(path) = self.downloads.borrow().path(&track.id) {
-            Source::File(path)
-        } else {
-            if cfg.offline {
-                return None;
-            }
-            let client = self.client.borrow().clone()?;
-            Source::Http {
-                url: client.stream_url(&track.id, cfg.quality),
-                auth: client.auth(),
-                cache: self.paths.streams.join(format!("{}-{}.bin", track.id, cfg.quality.tag())),
-            }
-        };
+        let source = self.source_of(&track.id)?;
         Some(TrackReq { token, source, gain, duration: track.duration })
+    }
+
+    /// Where the audio of item `id` comes from: a download, or the server.
+    pub fn source_of(&self, id: &str) -> Option<Source> {
+        let cfg = self.cfg.borrow();
+        if let Some(path) = self.downloads.borrow().path(id) {
+            return Some(Source::File(path));
+        }
+        if cfg.offline {
+            return None;
+        }
+        let client = self.client.borrow().clone()?;
+        Some(Source::Http {
+            url: client.stream_url(id, cfg.quality),
+            auth: client.auth(),
+            cache: self.paths.streams.join(format!("{}-{}.bin", id, cfg.quality.tag())),
+        })
     }
 
     /// Tell the engine which track follows, so it can continue without a gap.
@@ -803,6 +807,8 @@ impl App {
                 if self.target.borrow().is_none() {
                     self.each_player(|p| p.set_position(secs as f32));
                 }
+                // On a station: kept to its clock.
+                self.fm_heard(secs);
                 self.update_remaining();
                 if let Some(id) = report {
                     self.report("/Progress", &id, secs, false);
@@ -916,6 +922,8 @@ impl App {
             }
         }
         self.publish_playback();
+        // What a station's studio plays over it is heard only while the station is.
+        self.fm_over_sync();
     }
 
     /// The current track changed: refresh everything that displays it.

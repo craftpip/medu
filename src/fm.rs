@@ -9,9 +9,10 @@
 
 use crate::app::App;
 use slint::ComponentHandle;
-use crate::medu::{FmStation, OnAir};
+use crate::medu::{FmStation, OnAir, Over};
+use std::collections::HashSet;
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Ask the station for more songs once this few are left after the current one.
 const LOW_WATER: usize = 2;
@@ -34,6 +35,24 @@ const REWIND: f64 = 4.0;
 const RETRY_MS: i64 = 5_000;
 /// A retry under way: no other is started until it answers.
 const RETRY_ASKED: i64 = i64::MAX;
+/// The server's clock is sampled this many times in a row; the quickest answer counts.
+const CLOCK_SAMPLES: usize = 5;
+/// Tuning in waits no longer than this for the server's clock (then goes by the station's
+/// own answer, as before).
+const CLOCK_BUDGET: Duration = Duration::from_millis(1500);
+/// While a station is on, its clock is sampled again this often (ms).
+const CLOCK_EVERY: i64 = 5 * 60_000;
+/// The player is judged against the station's clock this often, and never sooner after it
+/// was moved (ms): a seek has to settle before it can be judged.
+const JUDGE_EVERY: i64 = 10_000;
+/// Further than this (seconds) from the station's clock: put right.
+const DRIFT_FINE: f64 = 0.35;
+/// Nor is it put right this close to the item's end (seconds): the next one is due.
+const NEAR_END: f64 = 3.0;
+/// The player's place must have been heard this many times since it was last judged.
+const JUDGE_SAMPLES: usize = 5;
+/// An item over the station is fetched and made ready this long before it starts (ms).
+const OVER_AHEAD: i64 = 15_000;
 
 /// The station this device is tuned to.
 pub struct Live {
@@ -55,6 +74,51 @@ pub struct Live {
     retry: Option<i64>,
     /// The listener has been told it can't be reached (once each time).
     told: bool,
+    /// When `offset` was last taken from the server's own clock (this device's clock, ms);
+    /// None: only as near as a station's answer gives it.
+    synced: Option<i64>,
+    /// When the server's clock was last asked (ms), and whether that answer is awaited.
+    clock_asked: i64,
+    syncing: bool,
+    /// How far the player was from the station's clock (seconds) each time it said where it
+    /// was, for the song at this queue position, since it was last judged.
+    heard: (usize, Vec<f64>),
+    /// When the player was last judged against the clock, or moved (ms).
+    judged: i64,
+    over: Overs,
+}
+
+/// What the studio plays over the station, and what of it this device has played.
+#[derive(Default)]
+struct Overs {
+    items: Vec<Over>,
+    /// Started here: each is played once (one interrupted while it was on is forgotten, so
+    /// it picks up again where it has got to).
+    started: HashSet<String>,
+    /// Being played over the station now.
+    on: Option<Over>,
+}
+
+impl Live {
+    fn new(id: String, name: String, offset: i64) -> Self {
+        Live {
+            id,
+            name,
+            offset,
+            starts: Vec::new(),
+            lengths: Vec::new(),
+            lag: None,
+            fetching: false,
+            retry: None,
+            told: false,
+            synced: None,
+            clock_asked: 0,
+            syncing: false,
+            heard: (0, Vec::new()),
+            judged: local_ms(),
+            over: Overs::default(),
+        }
+    }
 }
 
 fn local_ms() -> i64 {
@@ -152,6 +216,53 @@ pub fn label(s: &FmStation) -> String {
     }
 }
 
+/// Server clock minus this device's (ms), from samples of (asked, server time, answered),
+/// all in ms: the answer that came back quickest is the one least skewed by the trip, and the
+/// server is taken to have answered half way through it.
+pub fn best_offset(samples: &[(i64, i64, i64)]) -> Option<i64> {
+    samples.iter().filter(|(asked, _, answered)| answered >= asked).min_by_key(|(asked, _, answered)| answered - asked).map(|(asked, server, answered)| server - (asked + answered) / 2)
+}
+
+/// Whether the player is to be moved, and to where: `off` holds how far (seconds) it was from
+/// where it should be each time it said where it was; `target` is where it should be now in
+/// an item on air for `length` seconds. Only when it is clearly off (the middle of what was
+/// heard, so a stray report doesn't count), and not before the item has begun on the clock
+/// or in its last few seconds.
+pub fn drift_fix(off: &[f64], target: f64, length: f64) -> Option<f64> {
+    if off.len() < JUDGE_SAMPLES {
+        return None;
+    }
+    let mut sorted = off.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let n = sorted.len();
+    let middle = if n % 2 == 1 { sorted[n / 2] } else { (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0 };
+    let at = target + middle;
+    let inside = |p: f64| p >= 0.0 && p < length - NEAR_END;
+    (middle.abs() > DRIFT_FINE && inside(target) && inside(at)).then_some(target)
+}
+
+/// Which of the items over the station to play now (by index), at `server_now`: the first
+/// not yet started, not over, and soon to start. While another is on (`on`) a new one waits
+/// for its own turn (the music going down for it).
+pub fn over_next(items: &[Over], server_now: i64, started: &HashSet<String>, on: Option<&Over>) -> Option<usize> {
+    let ends = |o: &Over| o.start + (o.seconds * 1000.0) as i64;
+    let (k, o) = items.iter().enumerate().filter(|(_, o)| !started.contains(&o.id) && server_now < ends(o) && o.start - server_now <= OVER_AHEAD).min_by_key(|(_, o)| o.start)?;
+    let busy = on.is_some_and(|c| c.id != o.id && server_now < ends(c));
+    let turn = o.start - (crate::audio::over::FADE_DOWN * 1000.0) as i64 <= server_now;
+    (!busy || turn).then_some(k)
+}
+
+/// Where in an item over the station that starts at `start` the clock is at `server_now`
+/// (seconds; below 0, before it starts).
+pub fn over_from(start: i64, server_now: i64) -> f64 {
+    position_in(start, server_now)
+}
+
+/// Whether the item over the station has played out, the music back up after it.
+fn over_done(o: &Over, server_now: i64) -> bool {
+    server_now >= o.start + ((o.seconds + crate::audio::over::FADE_UP) * 1000.0) as i64
+}
+
 impl App {
     pub fn fm_active(&self) -> bool {
         self.fm.borrow().is_some()
@@ -186,10 +297,23 @@ impl App {
         let ask = self.tuner.asked_for.get() + 1;
         self.tuner.asked_for.set(ask);
         self.task(move |app| async move {
-            let asked = local_ms();
             let want = id.clone();
-            let result = app.bg(async move { c.fm_station(&want).await }).await;
-            let answered = local_ms();
+            // The server's own clock is asked meanwhile, before the place to start is worked out.
+            let both = app
+                .bg(async move {
+                    let clock = c.clone();
+                    let station = async move {
+                        let asked = local_ms();
+                        let result = c.fm_station(&want).await;
+                        (asked, result, local_ms())
+                    };
+                    tokio::join!(station, clock.clock_samples(CLOCK_SAMPLES, CLOCK_BUDGET))
+                })
+                .await;
+            let (result, asked, answered, clock) = match both {
+                Some(((asked, result, answered), samples)) => (Some(result), asked, answered, best_offset(&samples)),
+                None => (None, 0, 0, None),
+            };
             if app.tuner.asked_for.get() != ask {
                 // Another station was asked for meanwhile: that one is played, not this.
                 app.tuner_overtaken(&id);
@@ -212,16 +336,18 @@ impl App {
                     return;
                 }
             };
-            // The server answered half way through the round trip, as near as we can tell.
-            let offset = station.server_time - (asked + answered) / 2;
+            // The server's clock, or else (an older server) its answer, given half way through
+            // the round trip as near as we can tell (late by however long it took to make).
+            let offset = clock.unwrap_or(station.server_time - (asked + answered) / 2);
             // Back after the listener was told it couldn't be reached: say so.
             let told = app.fm.borrow().as_ref().is_some_and(|l| l.told);
-            app.fm_play(station, offset, again && !told);
+            app.fm_play(station, offset, clock.map(|_| local_ms()), again && !told);
         });
     }
 
-    /// `quiet`: the station this device is on, read again: no word of it.
-    fn fm_play(self: &Rc<Self>, station: FmStation, offset: i64, quiet: bool) {
+    /// `quiet`: the station this device is on, read again: no word of it. `synced`: when
+    /// `offset` was taken from the server's own clock.
+    fn fm_play(self: &Rc<Self>, station: FmStation, offset: i64, synced: Option<i64>, quiet: bool) {
         let Some((first, at)) = tune_plan(&station.on_air, local_ms() + offset) else {
             if !self.fm_unreachable(&station.id) {
                 self.toast("That station has nothing on air right now");
@@ -233,9 +359,11 @@ impl App {
         // Leave any radio or station that was playing, then be live before the first song is
         // asked for: what follows it is the station's next song, whatever repeat is set to.
         self.keep_place();
+        let mut was = None;
         if self.fm.borrow().as_ref().is_some_and(|l| l.id == station.id) {
-            // The same station: it is not left (nor reported stopped) on the way.
-            self.fm.borrow_mut().take();
+            // The same station: it is not left (nor reported stopped) on the way, and what
+            // the studio plays over it carries on.
+            was = self.fm.borrow_mut().take();
         }
         self.stop_radio();
         {
@@ -245,17 +373,18 @@ impl App {
             q.live = true;
         }
         self.cfg.borrow_mut().fm_live = Some((station.id.clone(), label(&station)));
-        *self.fm.borrow_mut() = Some(Live {
-            id: station.id.clone(),
-            name: label(&station),
-            offset,
-            starts: on_air.iter().map(|o| o.start).collect(),
-            lengths: on_air.iter().map(|o| o.seconds).collect(),
-            lag: None,
-            fetching: false,
-            retry: None,
-            told: false,
-        });
+        let mut live = Live::new(station.id.clone(), label(&station), offset);
+        live.starts = on_air.iter().map(|o| o.start).collect();
+        live.lengths = on_air.iter().map(|o| o.seconds).collect();
+        live.synced = synced;
+        live.clock_asked = synced.unwrap_or(0);
+        if let Some(was) = was {
+            live.clock_asked = live.clock_asked.max(was.clock_asked);
+            live.syncing = was.syncing;
+            live.over = was.over;
+        }
+        live.over.items = station.over.clone();
+        *self.fm.borrow_mut() = Some(live);
         self.play_index(0, at, false);
         if !quiet {
             self.toast(format!("Live: {}", label(&station)));
@@ -267,6 +396,7 @@ impl App {
     /// songs to be played or sought in, so whatever comes next starts from an empty player.
     pub fn stop_fm(&self) {
         if self.fm.borrow_mut().take().is_some() {
+            self.engine.over_stop();
             let silenced = leave_station(&mut self.q.borrow_mut());
             if let Some((id, position)) = silenced {
                 self.engine.stop();
@@ -300,7 +430,7 @@ impl App {
     pub fn fm_park(&self, id: String, name: String) {
         self.q.borrow_mut().live = true;
         self.cfg.borrow_mut().fm_live = Some((id.clone(), name.clone()));
-        *self.fm.borrow_mut() = Some(Live { id, name, offset: 0, starts: Vec::new(), lengths: Vec::new(), lag: None, fetching: false, retry: None, told: false });
+        *self.fm.borrow_mut() = Some(Live::new(id, name, 0));
         self.fm_changed();
     }
 
@@ -508,10 +638,16 @@ impl App {
                 return;
             }
             let Some(Ok(station)) = result else { return };
-            let offset = station.server_time - (asked + answered) / 2;
+            let mut offset = station.server_time - (asked + answered) / 2;
+            let mut synced = None;
             let followed = {
                 let mut fm = app.fm.borrow_mut();
                 let Some(live) = fm.as_mut().filter(|l| l.id == id && !l.starts.is_empty() && l.retry.is_none()) else { return };
+                // Set by the server's own clock: that is nearer than this answer's.
+                if live.synced.is_some() {
+                    (offset, synced) = (live.offset, live.synced);
+                }
+                live.over.items = station.over.clone();
                 let mut q = app.q.borrow_mut();
                 // Paused: Play looks again.
                 if !(q.loaded && q.playing) {
@@ -548,6 +684,7 @@ impl App {
                     None => None,
                 }
             };
+            app.fm_over_sync();
             match followed {
                 // Still on air, and the plan after it as it was.
                 Some((true, _)) => {}
@@ -559,7 +696,7 @@ impl App {
                     app.update_remaining();
                 }
                 // Something else is on air: go to it.
-                None => app.fm_play(station, offset, true),
+                None => app.fm_play(station, offset, synced, true),
             }
         });
     }
@@ -582,6 +719,8 @@ impl App {
         if self.fm_waiting() {
             return;
         }
+        self.fm_clock();
+        self.fm_over_sync();
         // Not while the song is still on its way: a seek then would cut the loading short,
         // and it would never arrive.
         let arrived = self.tuner_heard();
@@ -617,6 +756,10 @@ impl App {
         if let Some(next) = cut {
             self.play_index(next, 0.0, false);
         } else if let Some(at) = catch_up {
+            if let Some(l) = self.fm.borrow_mut().as_mut() {
+                l.judged = local_ms();
+                l.heard.1.clear();
+            }
             self.q.borrow_mut().position = at;
             self.engine.seek(at);
             self.send_next();
@@ -625,6 +768,133 @@ impl App {
         if left <= LOW_WATER {
             self.fm_fetch();
         }
+    }
+
+    /// Every few minutes while a station is on: the server's clock again, so this device
+    /// keeps to it however its own clock wanders. (An older server has none to ask: the
+    /// station's answers go on giving it, as before.)
+    fn fm_clock(self: &Rc<Self>) {
+        let now = local_ms();
+        let id = {
+            let mut fm = self.fm.borrow_mut();
+            let Some(live) = fm.as_mut().filter(|l| !l.starts.is_empty() && l.retry.is_none() && !l.syncing && now - l.clock_asked >= CLOCK_EVERY) else { return };
+            live.clock_asked = now;
+            live.id.clone()
+        };
+        let Some(c) = self.online() else { return };
+        if let Some(l) = self.fm.borrow_mut().as_mut() {
+            l.syncing = true;
+        }
+        self.task(move |app| async move {
+            let samples = app.bg(async move { c.clock_samples(CLOCK_SAMPLES, CLOCK_BUDGET).await }).await.unwrap_or_default();
+            let mut fm = app.fm.borrow_mut();
+            let Some(live) = fm.as_mut().filter(|l| l.id == id) else { return };
+            live.syncing = false;
+            if let Some(offset) = best_offset(&samples) {
+                if (offset - live.offset).abs() > 20 {
+                    eprintln!("MĒDU FM: the server's clock is {} ms from where this device had it", offset - live.offset);
+                }
+                live.offset = offset;
+                live.synced = Some(local_ms());
+            }
+        });
+    }
+
+    /// The player said where it is in the song now playing (`secs`): every so often, if it has
+    /// drifted off the station's clock (the sound card's clock is not quite the server's, a
+    /// stall, the clock itself put right), it is moved back onto it.
+    pub fn fm_heard(&self, secs: f64) {
+        let now = local_ms();
+        let heard = self.tuner_heard();
+        let fix = {
+            let Ok(mut fm) = self.fm.try_borrow_mut() else { return };
+            let Some(live) = fm.as_mut().filter(|l| !l.starts.is_empty() && l.retry.is_none()) else { return };
+            let Ok(q) = self.q.try_borrow() else { return };
+            let Some(i) = q.index else { return };
+            if live.heard.0 != i {
+                // Another song: judged once it has played a while.
+                live.heard = (i, Vec::new());
+                live.judged = now;
+            }
+            if !(heard && q.loaded && q.playing) {
+                // Loading, buffering or paused: what it says now is no measure, and it is
+                // judged once it has played on a while again.
+                live.heard.1.clear();
+                live.judged = now;
+                return;
+            }
+            // How far behind the clock it is let play, as `fm_keep_up` settled it on starting.
+            let Some(lag) = live.lag.filter(|(at, _)| *at == i).map(|(_, lag)| lag) else { return };
+            let Some(start) = live.starts.get(i).copied() else { return };
+            let duration = q.current().map(|t| t.duration).unwrap_or(0.0);
+            let length = live.lengths.get(i).copied().unwrap_or(duration).min(duration);
+            // A spoken item keeps the lag it was heard from its start with (its words come
+            // first); a song keeps to the clock itself.
+            let spoken = duration <= SPOKEN;
+            let target = position_in(start, now + live.offset) - if spoken { lag } else { 0.0 };
+            live.heard.1.push(secs - target);
+            if now - live.judged < JUDGE_EVERY {
+                return;
+            }
+            let off = std::mem::take(&mut live.heard.1);
+            live.judged = now;
+            let fix = drift_fix(&off, target, length);
+            if fix.is_some() && !spoken {
+                // On the clock from here: `fm_keep_up` must not pull it back to the old lag.
+                live.lag = Some((i, 0.0));
+            }
+            fix
+        };
+        if let Some(at) = fix {
+            eprintln!("MĒDU FM: off the station's clock at {secs:.2} s; moved to {at:.2} s");
+            self.q.borrow_mut().position = at;
+            self.engine.seek(at);
+            self.send_next();
+            self.each_player(|p| p.set_position(at as f32));
+        }
+    }
+
+    /// Start or stop what the studio plays over the station, as the station's clock and this
+    /// player have it: only while the station plays here. It never touches what is on air.
+    pub fn fm_over_sync(&self) {
+        let now = local_ms();
+        let (stop, start) = {
+            let Ok(mut fm) = self.fm.try_borrow_mut() else { return };
+            let Some(live) = fm.as_mut() else { return };
+            let playing = match self.q.try_borrow() {
+                Ok(q) => q.live && q.loaded && q.playing,
+                Err(_) => return,
+            };
+            let server_now = now + live.offset;
+            let on_air = playing && !live.starts.is_empty() && live.retry.is_none();
+            let o = &mut live.over;
+            if o.on.as_ref().is_some_and(|c| over_done(c, server_now)) {
+                o.on = None;
+            }
+            // Ids the server no longer lists are over and done with.
+            let (items, on) = (&o.items, &o.on);
+            o.started.retain(|id| items.iter().any(|i| &i.id == id) || on.as_ref().is_some_and(|c| &c.id == id));
+            if !on_air {
+                // Paused, stopped, or played elsewhere: should it still be on when the station
+                // is heard here again, it picks up where it has got to.
+                let stop = o.on.take().map(|c| o.started.remove(&c.id));
+                (stop.is_some(), None)
+            } else {
+                let next = over_next(&o.items, server_now, &o.started, o.on.as_ref()).map(|k| o.items[k].clone());
+                if let Some(n) = &next {
+                    o.started.insert(n.id.clone());
+                    o.on = Some(n.clone());
+                }
+                (false, next.map(|n| (over_from(n.start, server_now), n)))
+            }
+        };
+        if stop {
+            self.engine.over_stop();
+        }
+        let Some((at, o)) = start else { return };
+        let Some(source) = self.source_of(&o.id) else { return };
+        eprintln!("MĒDU FM: over the station: \"{}\" ({:.1} s, music at {:.0}%) from {at:.1} s", o.name, o.seconds, o.duck * 100.0);
+        self.engine.over_play(crate::audio::over::OverReq { source, at, when: Instant::now(), seconds: o.seconds, duck: o.duck });
     }
 
     fn fm_fetch(self: &Rc<Self>) {
@@ -649,12 +919,14 @@ impl App {
                 let Some(live) = fm.as_mut().filter(|l| l.id == id) else { return };
                 live.fetching = false;
                 let Some(Ok(station)) = result else { return };
+                live.over.items = station.over.clone();
                 let last = live.starts.last().copied().unwrap_or(i64::MIN);
                 let fresh: Vec<OnAir> = station.on_air.into_iter().filter(|o| o.start > last).collect();
                 live.starts.extend(fresh.iter().map(|o| o.start));
                 live.lengths.extend(fresh.iter().map(|o| o.seconds));
                 fresh
             };
+            app.fm_over_sync();
             if fresh.is_empty() {
                 return;
             }
@@ -688,10 +960,18 @@ impl App {
             .min()
             .unwrap_or(i64::MAX);
         self.fm_page_due.set(due);
+        // What the studio plays over the station this device is on, as the list has it.
+        let over = {
+            let mut fm = self.fm.borrow_mut();
+            fm.as_mut().and_then(|l| list.iter().find(|s| s.id == l.id).map(|s| l.over.items = s.over.clone()))
+        };
         *self.fm_stations.borrow_mut() = list;
         self.ui.global::<crate::Lib>().set_fm_note(note.into());
         self.refresh_fm_live();
         self.tuner_stations();
+        if over.is_some() {
+            self.fm_over_sync();
+        }
     }
 
     /// Redraw the station cards (which one is live, covers that arrived).
@@ -896,6 +1176,80 @@ mod tests {
         let o = as_on_air(t);
         assert_eq!((o.title.as_str(), o.artist.as_str()), ("Song", "Singer"));
         assert!(o.album.is_empty() && o.album_id.is_empty() && o.artist_id.is_empty() && !o.favorite);
+    }
+
+    #[test]
+    fn the_quickest_answer_sets_the_clock() {
+        // Asked at 1000 (this device), the server said 5000, answered at 1100: 3950. The
+        // slow one (a 600 ms trip, the server's answer late in it) is passed over.
+        let samples = [(1000, 5000, 1100), (2000, 6400, 2600), (3000, 7020, 3040)];
+        assert_eq!(best_offset(&samples), Some(7020 - 3020));
+        assert_eq!(best_offset(&samples[..2]), Some(3950));
+        // Nothing to go by (an older server): the station's answer is used instead.
+        assert_eq!(best_offset(&[]), None);
+        // A sample this device's clock jumped back in is no sample.
+        assert_eq!(best_offset(&[(5000, 9000, 4000)]), None);
+    }
+
+    #[test]
+    fn the_player_is_put_back_on_the_clock_only_when_clearly_off() {
+        // 0.5 s behind, every time: back to where it should be.
+        assert_eq!(drift_fix(&[-0.5; 8], 60.0, 200.0), Some(60.0));
+        // Ahead as well.
+        assert_eq!(drift_fix(&[0.6, 0.5, 0.55, 0.52, 0.5], 60.0, 200.0), Some(60.0));
+        // Within 350 ms: let be.
+        assert_eq!(drift_fix(&[0.3, -0.2, 0.1, 0.25, 0.0], 60.0, 200.0), None);
+        // One stray report among good ones doesn't count.
+        assert_eq!(drift_fix(&[0.05, 0.1, 4.0, 0.0, 0.08], 60.0, 200.0), None);
+        // Too few reports to judge by.
+        assert_eq!(drift_fix(&[-0.5; 4], 60.0, 200.0), None);
+        // Not in an item's last seconds (the next is due), nor before it has begun on the clock.
+        assert_eq!(drift_fix(&[-0.5; 8], 197.5, 200.0), None);
+        assert_eq!(drift_fix(&[1.0; 8], 196.5, 200.0), None);
+        assert_eq!(drift_fix(&[-0.5; 8], -1.0, 200.0), None);
+        // A song the studio cut short ends at its time on air.
+        assert_eq!(drift_fix(&[-0.5; 8], 30.0, 32.0), None);
+    }
+
+    fn over(id: &str, start: i64, seconds: f64) -> Over {
+        Over { id: id.into(), start, seconds, duck: 0.3, name: String::new() }
+    }
+
+    #[test]
+    fn an_item_over_the_station_is_made_ready_ahead_and_played_once() {
+        let items = [over("ad", 100_000, 20.0)];
+        let none = HashSet::new();
+        // Told of it 5 s ahead: made ready now, to start 5 s in.
+        assert_eq!(over_next(&items, 95_000, &none, None), Some(0));
+        assert_eq!(over_from(100_000, 95_000), -5.0);
+        // Too far ahead yet.
+        assert_eq!(over_next(&items, 100_000 - OVER_AHEAD - 1, &none, None), None);
+        // Tuned in while it is on: from where it has got to.
+        assert_eq!(over_next(&items, 107_500, &none, None), Some(0));
+        assert_eq!(over_from(100_000, 107_500), 7.5);
+        // Over: ignored.
+        assert_eq!(over_next(&items, 120_000, &none, None), None);
+        // Started already: not again.
+        let started: HashSet<String> = ["ad".to_string()].into();
+        assert_eq!(over_next(&items, 101_000, &started, Some(&items[0])), None);
+    }
+
+    #[test]
+    fn a_second_item_over_the_station_waits_for_its_turn() {
+        let items = [over("news", 100_000, 30.0), over("jingle", 125_000, 5.0)];
+        let started: HashSet<String> = ["news".to_string()].into();
+        let on = Some(&items[0]);
+        // The first is on: the next waits until the music goes down for it.
+        assert_eq!(over_next(&items, 115_000, &started, on), None);
+        assert_eq!(over_next(&items, 124_400, &started, on), None);
+        assert_eq!(over_next(&items, 124_500, &started, on), Some(1));
+        // The first ended (or was never started): the next is made ready ahead.
+        assert_eq!(over_next(&items, 115_000, &started, None), Some(1));
+        // The earliest due comes first.
+        assert_eq!(over_next(&items, 99_000, &HashSet::new(), None), Some(0));
+        // Done, music back up, a second after it ends.
+        assert!(!over_done(&items[1], 130_900));
+        assert!(over_done(&items[1], 131_000));
     }
 
     #[test]
