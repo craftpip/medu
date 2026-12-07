@@ -1561,13 +1561,15 @@ fn run_script(app: &Rc<App>, script: String) {
                     let q = app.q.borrow();
                     let live = app.fm.borrow().as_ref().map(|l| l.name.clone());
                     println!(
-                        "FM-STATE live={live:?} playing={} index={:?} of {} position={:.1} title={:?} label={:?}",
+                        "FM-STATE live={live:?} playing={} index={:?} of {} position={:.1} title={:?} label={:?} needle={} reported={:?}",
                         q.playing,
                         q.index,
                         q.tracks.len(),
                         q.position,
                         q.current().map(|t| t.title.clone()),
-                        app.ui.global::<Player>().get_radio()
+                        app.ui.global::<Player>().get_radio(),
+                        app.ui.global::<Player>().get_live_mhz(),
+                        app.fm_reported().map(|s| (s.name, s.frequency))
                     );
                 }
                 "shot" => match app.ui.window().take_snapshot() {

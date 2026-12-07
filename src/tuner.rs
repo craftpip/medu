@@ -508,6 +508,12 @@ impl App {
             self.engine.set_music_level(music);
         }
 
+        // The player's meter shows the live station's place even while the dial is closed.
+        let live_mhz = live.as_ref().and_then(|id| d.place_of(id)).unwrap_or(0.0);
+        if self.remote_fm().is_none() {
+            self.each_player(|p| p.set_live_mhz(live_mhz));
+        }
+
         // ---- what the dial shows
         if !on_screen && !changed {
             return;
@@ -539,10 +545,6 @@ impl App {
             .iter()
             .map(|(id, p)| crate::TunerMark { mhz: *p, live: live.as_deref() == Some(id.as_str()) })
             .collect();
-        let live_mhz = live.as_ref().and_then(|id| d.place_of(id)).unwrap_or(0.0);
-        if self.remote_fm().is_none() {
-            self.each_player(|p| p.set_live_mhz(live_mhz));
-        }
         let (lo, hi) = band();
         self.each_tuner(|t| {
             use slint::Model;
