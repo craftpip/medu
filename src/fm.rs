@@ -26,6 +26,9 @@ const SPOKEN: f64 = 90.0;
 /// this much behind the station's clock; the next song makes up for it. Later than this, or
 /// an item coming on this early, it just follows the clock.
 const LATE_OK: f64 = 8.0;
+/// A song that starts up to this late (seconds) plays on that far behind the clock: moving
+/// it would be heard as a skip, and a file is rarely exactly as long as it is listed.
+const LATE_SONG: f64 = 1.0;
 /// Tuning in with this little (seconds) left of the item on air: the next one instead, from
 /// its start, a moment early. It is fetched at once and heard whole. (The server gives a
 /// studio change a few seconds' notice, then asks everyone tuned in to tune in again.)
@@ -159,7 +162,7 @@ pub fn tune_plan(on_air: &[OnAir], server_now: i64) -> Option<(usize, f64)> {
 /// in, which is how the lag left by a spoken item is made up. Starting early is let be: going
 /// back would play the opening twice.
 pub fn lag_at_start(late: f64, seconds: f64) -> Option<f64> {
-    let most = if seconds <= SPOKEN { LATE_OK } else { DRIFT };
+    let most = if seconds <= SPOKEN { LATE_OK } else { LATE_SONG };
     (-LATE_OK..=most).contains(&late).then_some(late)
 }
 
@@ -848,10 +851,9 @@ impl App {
             let Some(start) = live.starts.get(i).copied() else { return };
             let duration = q.current().map(|t| t.duration).unwrap_or(0.0);
             let length = live.lengths.get(i).copied().unwrap_or(duration).min(duration);
-            // A spoken item keeps the lag it was heard from its start with (its words come
-            // first); a song keeps to the clock itself.
-            let spoken = duration <= SPOKEN;
-            let target = position_in(start, now + live.offset) - if spoken { lag } else { 0.0 };
+            // The lag it started with is kept (a small one is not worth a skip that is heard):
+            // it is moved only when it has drifted from there.
+            let target = position_in(start, now + live.offset) - lag;
             live.heard.1.push(secs - target);
             if now - live.judged < JUDGE_EVERY {
                 return;
@@ -859,10 +861,6 @@ impl App {
             let off = std::mem::take(&mut live.heard.1);
             live.judged = now;
             let fix = drift_fix(&off, target, length);
-            if fix.is_some() && !spoken {
-                // On the clock from here: `fm_keep_up` must not pull it back to the old lag.
-                live.lag = Some((i, 0.0));
-            }
             fix
         };
         if let Some(at) = fix {
@@ -1139,7 +1137,8 @@ mod tests {
         // Far too late: it keeps to the clock.
         assert_eq!(lag_at_start(LATE_OK + 1.0, 20.0), None);
         // A song makes up a lag of more than DRIFT by starting that far in.
-        assert_eq!(lag_at_start(2.0, 200.0), Some(2.0));
+        assert_eq!(lag_at_start(0.8, 200.0), Some(0.8));
+        assert_eq!(lag_at_start(2.0, 200.0), None);
         assert_eq!(lag_at_start(3.5, 200.0), None);
         // Early (the previous song was shorter than listed): never back to replay the opening.
         assert_eq!(lag_at_start(-5.0, 200.0), Some(-5.0));
