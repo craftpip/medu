@@ -772,6 +772,7 @@ impl App {
         if let Some(next) = cut {
             self.play_index(next, 0.0, false);
         } else if let Some(at) = catch_up {
+            eprintln!("MĒDU FM: behind the station's clock at {:.2} s; caught up to {at:.2} s", self.q.borrow().position);
             if let Some(l) = self.fm.borrow_mut().as_mut() {
                 l.judged = local_ms();
                 l.heard.1.clear();
