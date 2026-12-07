@@ -85,6 +85,21 @@ pub fn lag_at_start(late: f64, seconds: f64) -> Option<f64> {
     (-LATE_OK..=most).contains(&late).then_some(late)
 }
 
+/// Empty the player of a station's songs. The song that was loaded, and where it had got to,
+/// if one was: it has gone silent.
+pub fn leave_station(q: &mut crate::playback::Queue) -> Option<(String, f64)> {
+    q.live = false;
+    let silenced = q.loaded.then(|| q.current().map(|t| (t.id.clone(), q.position))).flatten();
+    q.tracks.clear();
+    q.original = None;
+    q.index = None;
+    q.position = 0.0;
+    q.playing = false;
+    q.loaded = false;
+    q.next = None;
+    silenced
+}
+
 /// What a station's dial shows: "98.3 Midnight FM", or the name alone.
 pub fn label(s: &FmStation) -> String {
     if s.frequency.is_empty() {
@@ -176,26 +191,17 @@ impl App {
         self.fm_changed();
     }
 
-    /// Leave the station; the queue stays as it is.
     /// Leave the station. Its songs go with it: they are the station's plan, never ordinary
     /// songs to be played or sought in, so whatever comes next starts from an empty player.
     pub fn stop_fm(&self) {
         if self.fm.borrow_mut().take().is_some() {
-            let id = {
-                let mut q = self.q.borrow_mut();
-                q.live = false;
-                let id = q.loaded.then(|| q.current().map(|t| t.id.clone())).flatten();
-                q.tracks.clear();
-                q.original = None;
-                q.index = None;
-                q.position = 0.0;
-                q.playing = false;
-                q.loaded = false;
-                q.next = None;
-                id
-            };
-            if id.is_some() {
+            let silenced = leave_station(&mut self.q.borrow_mut());
+            if let Some((id, position)) = silenced {
                 self.engine.stop();
+                // Other devices, and the server, must hear that it stopped: nothing else will
+                // say so now that the queue is empty (stopped from elsewhere, by a move to
+                // another device, the server would otherwise show it playing on).
+                self.report("/Stopped", &id, position, true);
             }
             self.cfg.borrow_mut().fm_live = None;
             self.fm_changed();
@@ -535,6 +541,22 @@ mod tests {
         // Early (the previous song was shorter than listed): never back to replay the opening.
         assert_eq!(lag_at_start(-5.0, 200.0), Some(-5.0));
         assert_eq!(lag_at_start(-LATE_OK - 1.0, 20.0), None);
+    }
+
+    #[test]
+    fn leaving_a_station_says_which_song_went_silent() {
+        let mut q = crate::playback::Queue::default();
+        q.tracks = vec![Track { id: "on-air".into(), ..Default::default() }, Track { id: "next".into(), ..Default::default() }];
+        q.index = Some(0);
+        q.position = 42.0;
+        q.loaded = true;
+        q.playing = true;
+        q.live = true;
+        // Stopped from elsewhere: the song that was playing is reported stopped, here.
+        assert_eq!(leave_station(&mut q), Some(("on-air".to_string(), 42.0)));
+        assert!(!q.loaded && !q.playing && !q.live && q.tracks.is_empty() && q.index.is_none());
+        // Nothing was loaded: nothing to report.
+        assert_eq!(leave_station(&mut q), None);
     }
 
     #[test]

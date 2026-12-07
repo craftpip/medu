@@ -35,6 +35,17 @@ pub enum Source {
     Http { url: String, auth: String, cache: PathBuf },
 }
 
+impl Source {
+    /// The same file, wherever it is coming from.
+    fn same(&self, other: &Source) -> bool {
+        match (self, other) {
+            (Source::File(a), Source::File(b)) => a == b,
+            (Source::Http { url: a, cache: x, .. }, Source::Http { url: b, cache: y, .. }) => a == b && x == y,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TrackReq {
     pub token: u64,
@@ -749,8 +760,11 @@ impl Worker {
                     }
                     Cmd::SetNext(req) => {
                         // Its download starts once the current track is fully fetched (see below),
-                        // so the two never compete for a slow connection.
-                        next = req.map(|r| (r, None));
+                        // so the two never compete for a slow connection. The same track again
+                        // (the queue was only topped up) keeps what has been fetched of it, so
+                        // it is still ready the moment it is due.
+                        let kept = next.take().filter(|(old, _)| req.as_ref().is_some_and(|r| r.source.same(&old.source))).and_then(|(_, m)| m);
+                        next = req.map(|r| (r, kept));
                     }
                     Cmd::Stop => {
                         buffering = false;

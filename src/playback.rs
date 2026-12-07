@@ -1174,7 +1174,7 @@ impl App {
 
     /// Playback reporting keeps Jellyfin's play counts and history accurate, and
     /// lets the user's other devices see (and control) what plays here.
-    fn report(&self, event: &'static str, id: &str, position: f64, paused: bool) {
+    pub(crate) fn report(&self, event: &'static str, id: &str, position: f64, paused: bool) {
         let Some(c) = self.online() else { return };
         let mut state = self.play_state();
         state.track_id = id.to_string();
