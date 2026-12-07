@@ -61,6 +61,9 @@ pub struct OnAir {
     pub track: Track,
     pub start: i64,
     pub seconds: f64,
+    /// It comes in over the end of the item before it, which plays on this many seconds past
+    /// its slot, and how the two meet (the server decides).
+    pub fade: Option<(f64, crate::audio::crossfade::Shape)>,
 }
 
 /// A MĒDU FM station: always on air, the same song at the same moment for every listener.
@@ -103,6 +106,29 @@ struct OnAirBody {
     item: Item,
     start: i64,
     seconds: f64,
+    #[serde(default)]
+    fade: Option<f64>,
+    #[serde(default)]
+    cut_in: Option<bool>,
+    #[serde(default)]
+    under: Option<f64>,
+}
+
+impl OnAirBody {
+    /// The crossfade into this item, if the server gave it one. Should it say both, the
+    /// cut-in counts.
+    fn fade(&self) -> Option<(f64, crate::audio::crossfade::Shape)> {
+        use crate::audio::crossfade::Shape;
+        let secs = self.fade.filter(|f| f.is_finite() && *f > 0.0)?;
+        let shape = if self.cut_in == Some(true) {
+            Shape::CutIn
+        } else if let Some(u) = self.under.filter(|u| u.is_finite()) {
+            Shape::Under(u.clamp(0.0, 1.0) as f32)
+        } else {
+            Shape::Equal
+        };
+        Some((secs, shape))
+    }
 }
 
 #[derive(Deserialize)]
@@ -126,7 +152,7 @@ impl From<FmBody> for FmStation {
     fn from(b: FmBody) -> Self {
         let on_air = std::iter::once(b.now)
             .chain(b.next)
-            .map(|o| OnAir { track: Track::from(&o.item), start: o.start, seconds: o.seconds })
+            .map(|o| OnAir { track: Track::from(&o.item), start: o.start, seconds: o.seconds, fade: o.fade() })
             .collect();
         let over = b
             .over
@@ -552,6 +578,27 @@ mod tests {
         assert_eq!(s.over[0], Over { id: "0123456789abcdef0123456789abcdef".into(), start: 6000, seconds: 12.5, duck: 0.25, name: "Station ident".into() });
         assert_eq!((s.over[1].duck, s.over[1].name.as_str()), (1.0, ""));
         assert_eq!(s.on_air.len(), 1);
+    }
+
+    #[test]
+    fn parses_how_a_stations_items_meet() {
+        use crate::audio::crossfade::Shape;
+        let json = r#"{"id":"s","name":"Midnight","server_time":0,
+            "now":{"item":{"Name":"A","Id":"a","Type":"Audio"},"start":0,"seconds":200.0},
+            "next":[
+                {"item":{"Name":"B","Id":"b","Type":"Audio"},"start":200000,"seconds":180.0,"fade":6.5},
+                {"item":{"Name":"Ad","Id":"c","Type":"Audio"},"start":380000,"seconds":30.0,"fade":2.0,"cut_in":true},
+                {"item":{"Name":"C","Id":"d","Type":"Audio"},"start":410000,"seconds":200.0,"fade":4.0,"under":0.35},
+                {"item":{"Name":"D","Id":"e","Type":"Audio"},"start":610000,"seconds":200.0,"fade":0},
+                {"item":{"Name":"E","Id":"f","Type":"Audio"},"start":810000,"seconds":200.0,"fade":3.0,"under":4.0},
+                {"item":{"Name":"F","Id":"g","Type":"Audio"},"start":1010000,"seconds":200.0,"fade":null,"cut_in":true}
+            ]}"#;
+        let s = FmStation::from(serde_json::from_str::<FmBody>(json).unwrap());
+        let fades: Vec<_> = s.on_air.iter().map(|o| o.fade).collect();
+        assert_eq!(
+            fades,
+            [None, Some((6.5, Shape::Equal)), Some((2.0, Shape::CutIn)), Some((4.0, Shape::Under(0.35))), None, Some((3.0, Shape::Under(1.0))), None]
+        );
     }
 
     #[test]

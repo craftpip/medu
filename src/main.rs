@@ -152,6 +152,7 @@ fn apply_settings_to_ui(app: &Rc<App>) {
     prefs.set_theme(cfg.theme);
     prefs.set_quality(cfg.quality.index());
     prefs.set_normalize(cfg.normalize);
+    prefs.set_crossfade(cfg.crossfade.min(audio::crossfade::MOST) as i32);
     prefs.set_eq_enabled(cfg.eq.enabled);
     prefs.set_preamp(cfg.eq.preamp_db);
     prefs.set_eq_gains(ModelRc::from(Rc::new(VecModel::from(cfg.eq.gains_db.to_vec()))));
@@ -973,9 +974,9 @@ fn push_eq(app: &Rc<App>) {
 /// A switch or picker in Settings changed: copy the UI state into the config.
 fn settings_changed(app: &Rc<App>) {
     let prefs = app.ui.global::<Prefs>();
-    let (was_offline, old_quality, old_normalize, old_name, old_remote) = {
+    let (was_offline, old_quality, old_normalize, old_crossfade, old_name, old_remote) = {
         let c = app.cfg.borrow();
-        (c.offline, c.quality, c.normalize, c.device_name.clone(), c.remote_control)
+        (c.offline, c.quality, c.normalize, c.crossfade, c.device_name.clone(), c.remote_control)
     };
     {
         let mut cfg = app.cfg.borrow_mut();
@@ -983,6 +984,7 @@ fn settings_changed(app: &Rc<App>) {
         cfg.accent = app.ui.global::<Theme>().get_accent_index();
         cfg.quality = Quality::from_index(prefs.get_quality());
         cfg.normalize = prefs.get_normalize();
+        cfg.crossfade = prefs.get_crossfade().clamp(0, audio::crossfade::MOST as i32) as u32;
         cfg.eq.enabled = prefs.get_eq_enabled();
         cfg.eq.preamp_db = prefs.get_preamp().clamp(-12.0, 12.0);
         cfg.close_to_tray = prefs.get_close_to_tray();
@@ -999,7 +1001,7 @@ fn settings_changed(app: &Rc<App>) {
     app.mini.set_theme(cfg.theme);
     app.mini.invoke_apply_theme();
     app.engine.set_eq(cfg.eq.clone());
-    if cfg.quality != old_quality || cfg.normalize != old_normalize {
+    if cfg.quality != old_quality || cfg.normalize != old_normalize || cfg.crossfade != old_crossfade {
         // Takes effect from the next track.
         app.send_next();
     }

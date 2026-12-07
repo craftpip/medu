@@ -165,7 +165,7 @@ impl App {
             _ => 1.0,
         };
         let source = self.source_of(&track.id)?;
-        Some(TrackReq { token, source, gain, duration: track.duration })
+        Some(TrackReq { token, source, gain, duration: track.duration, crossfade: None })
     }
 
     /// Where the audio of item `id` comes from: a download, or the server.
@@ -195,7 +195,8 @@ impl App {
         let req = next.and_then(|i| {
             let token = q.new_token();
             let track = q.tracks[i].clone();
-            self.request(&track, token).map(|r| (r, i))
+            let crossfade = self.crossfade_into(&q, i);
+            self.request(&track, token).map(|r| (TrackReq { crossfade, ..r }, i))
         });
         match req {
             Some((r, i)) => {
@@ -207,6 +208,19 @@ impl App {
                 self.engine.set_next(None);
             }
         }
+    }
+
+    /// How the track at queue position `next` comes in over the end of the current one, as it
+    /// plays to its end: on a station, as the server has it; otherwise by the Crossfade setting.
+    fn crossfade_into(&self, q: &Queue, next: usize) -> Option<crate::audio::crossfade::Crossfade> {
+        if q.live {
+            return self.fm_crossfade(next);
+        }
+        let current = q.current()?.duration;
+        let setting = self.cfg.borrow().crossfade;
+        // The same track again (repeat-one, or a queue of one on repeat-all) runs on gaplessly.
+        let again = q.index == Some(next) || q.repeat == 2;
+        crate::audio::crossfade::ordinary(setting, again, self.target.borrow().is_some(), current, q.tracks.get(next).map(|t| t.duration))
     }
 
     pub fn play_index(self: &Rc<Self>, index: usize, start: f64, paused: bool) {

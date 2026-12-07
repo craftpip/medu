@@ -202,6 +202,8 @@ pub struct Config {
     pub volume: f32,
     pub quality: Quality,
     pub normalize: bool,
+    /// Seconds one track fades into the next as it ends (0 = off). Not on FM stations.
+    pub crossfade: u32,
     pub eq: EqSettings,
     pub close_to_tray: bool,
     /// Draw the interface with the GPU (OpenGL) instead of the CPU. Read at startup.
@@ -269,6 +271,7 @@ impl Default for Config {
 library: None,
                         quality: Quality::Original,
             normalize: true,
+            crossfade: 0,
             eq: EqSettings::default(),
             close_to_tray: true,
             // Linux's software path keeps the window's transparency; elsewhere it is untested.

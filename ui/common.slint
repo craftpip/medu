@@ -627,6 +627,8 @@ export global Prefs {
     in-out property <int> theme;
     in-out property <int> quality;
     in-out property <bool> normalize: true;
+    // Seconds one track fades into the next as it ends; 0 is off.
+    in-out property <int> crossfade;
     in-out property <bool> eq-enabled;
     in-out property <float> preamp;
     in property <[float]> eq-gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];

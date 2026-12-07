@@ -1664,6 +1664,35 @@ component SettingsPage inherits Rectangle {
                     }
 
                     SettingRow {
+                        title: "Crossfade";
+                        note: "As a track ends, the next fades in over it. Not on FM stations, whose studio decides.";
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Bar {
+                                width: 150px;
+                                height: 16px;
+                                value: Prefs.crossfade;
+                                maximum: 12;
+                                moved(v) => {
+                                    Prefs.crossfade = round(v);
+                                }
+                                released(v) => {
+                                    Prefs.crossfade = round(v);
+                                    Prefs.changed();
+                                }
+                            }
+
+                            Text {
+                                width: 34px;
+                                text: Prefs.crossfade <= 0 ? "Off" : Prefs.crossfade + " s";
+                                color: Theme.text-dim;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    SettingRow {
                         title: "Gapless Playback";
                         note: "Always on: the next track is decoded into the same stream.";
                         Ico {

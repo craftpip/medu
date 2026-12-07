@@ -9,6 +9,7 @@
 
 use crate::app::App;
 use slint::ComponentHandle;
+use crate::audio::crossfade::{Crossfade, Shape};
 use crate::medu::{FmStation, OnAir, Over};
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -64,6 +65,8 @@ pub struct Live {
     starts: Vec<i64>,
     /// How long each is on air (seconds): less than the song when the studio cut it short.
     lengths: Vec<f64>,
+    /// How each comes in over the end of the one before (the server's crossfade), if it does.
+    fades: Vec<Option<(f64, Shape)>>,
     /// How far behind the clock (seconds; below 0, ahead) the song at this queue position is
     /// let play, so that it was heard from its start (see `lag_at_start`).
     lag: Option<(usize, f64)>,
@@ -107,6 +110,7 @@ impl Live {
             offset,
             starts: Vec::new(),
             lengths: Vec::new(),
+            fades: Vec::new(),
             lag: None,
             fetching: false,
             retry: None,
@@ -376,6 +380,7 @@ impl App {
         let mut live = Live::new(station.id.clone(), label(&station), offset);
         live.starts = on_air.iter().map(|o| o.start).collect();
         live.lengths = on_air.iter().map(|o| o.seconds).collect();
+        live.fades = on_air.iter().map(|o| o.fade).collect();
         live.synced = synced;
         live.clock_asked = synced.unwrap_or(0);
         if let Some(was) = was {
@@ -661,22 +666,27 @@ impl App {
                         let same = live.starts.len() == i + 1 + fresh.len()
                             && fresh.iter().enumerate().all(|(j, o)| {
                                 let at = i + 1 + j;
-                                live.starts[at] == o.start && q.tracks.get(at).is_some_and(|t| t.id == o.track.id) && live.lengths.get(at) == Some(&o.seconds)
+                                live.starts[at] == o.start && q.tracks.get(at).is_some_and(|t| t.id == o.track.id) && live.lengths.get(at) == Some(&o.seconds) && live.fades.get(at) == Some(&o.fade)
                             });
+                        // Its time on air moved: so does where what follows comes in over it.
+                        let length_same = live.lengths.get(i) == Some(&station.on_air[k].seconds);
                         if let Some(l) = live.lengths.get_mut(i) {
                             *l = station.on_air[k].seconds;
                         }
-                        let next_same = match (fresh.first(), live.starts.get(i + 1)) {
-                            (Some(o), Some(s)) => *s == o.start && q.tracks.get(i + 1).is_some_and(|t| t.id == o.track.id),
-                            (None, None) => true,
-                            _ => false,
-                        };
+                        let next_same = length_same
+                            && match (fresh.first(), live.starts.get(i + 1)) {
+                                (Some(o), Some(s)) => *s == o.start && q.tracks.get(i + 1).is_some_and(|t| t.id == o.track.id) && live.fades.get(i + 1) == Some(&o.fade),
+                                (None, None) => true,
+                                _ => false,
+                            };
                         if !same {
                             live.starts.truncate(i + 1);
                             live.lengths.truncate(i + 1);
+                            live.fades.truncate(i + 1);
                             q.tracks.truncate(i + 1);
                             live.starts.extend(fresh.iter().map(|o| o.start));
                             live.lengths.extend(fresh.iter().map(|o| o.seconds));
+                            live.fades.extend(fresh.iter().map(|o| o.fade));
                             q.tracks.extend(fresh.iter().map(|o| o.track.clone()));
                         }
                         Some((same, next_same))
@@ -687,8 +697,8 @@ impl App {
             app.fm_over_sync();
             match followed {
                 // Still on air, and the plan after it as it was.
-                Some((true, _)) => {}
-                Some((false, next_same)) => {
+                Some((true, true)) => {}
+                Some((_, next_same)) => {
                     if !next_same {
                         app.send_next();
                     }
@@ -768,6 +778,16 @@ impl App {
         if left <= LOW_WATER {
             self.fm_fetch();
         }
+    }
+
+    /// How the station's item at queue position `next` comes in over the one before, as the
+    /// server has it: when that one's time on air is up, its tail going on under the new one.
+    pub fn fm_crossfade(&self, next: usize) -> Option<Crossfade> {
+        let fm = self.fm.try_borrow().ok()?;
+        let live = fm.as_ref()?;
+        let (secs, shape) = (*live.fades.get(next)?)?;
+        let begin = *live.lengths.get(next.checked_sub(1)?)?;
+        Some(Crossfade { secs, shape, begin: Some(begin) })
     }
 
     /// Every few minutes while a station is on: the server's clock again, so this device
@@ -924,6 +944,7 @@ impl App {
                 let fresh: Vec<OnAir> = station.on_air.into_iter().filter(|o| o.start > last).collect();
                 live.starts.extend(fresh.iter().map(|o| o.start));
                 live.lengths.extend(fresh.iter().map(|o| o.seconds));
+                live.fades.extend(fresh.iter().map(|o| o.fade));
                 fresh
             };
             app.fm_over_sync();
@@ -1046,11 +1067,11 @@ mod tests {
     use crate::jellyfin::Track;
 
     fn song(id: &str, start: i64, seconds: f64) -> OnAir {
-        OnAir { track: Track { id: id.into(), ..Default::default() }, start, seconds }
+        OnAir { track: Track { id: id.into(), ..Default::default() }, start, seconds, fade: None }
     }
 
     fn cut(id: &str, start: i64, seconds: f64, length: f64) -> OnAir {
-        OnAir { track: Track { id: id.into(), duration: length, ..Default::default() }, start, seconds }
+        OnAir { track: Track { id: id.into(), duration: length, ..Default::default() }, start, seconds, fade: None }
     }
 
     #[test]

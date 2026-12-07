@@ -233,7 +233,7 @@ fn feed(req: &OverReq, out: &Arc<Out>, eq: &Arc<Mutex<EqSettings>>, eq_gen: &Arc
         return Ok(());
     }
     let opened = open_source(&req.source, cancel)?;
-    let mut deck = open_deck(&TrackReq { token: 0, source: req.source.clone(), gain: 1.0, duration: req.seconds }, opened, rate)?;
+    let mut deck = open_deck(&TrackReq { token: 0, source: req.source.clone(), gain: 1.0, duration: req.seconds, crossfade: None }, opened, rate)?;
     // Joined while it is on: from where it has got to (the callback skips the little that
     // passes while this is fetched).
     let from = place(req);

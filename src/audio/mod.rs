@@ -3,6 +3,7 @@
 //! decoded into the same buffer the moment the current one ends, transitions
 //! are gapless.
 
+pub mod crossfade;
 pub mod dsp;
 pub mod noise;
 pub mod over;
@@ -55,6 +56,9 @@ pub struct TrackReq {
     pub gain: f32,
     /// Track length in seconds (0 if unknown); used to judge how much to buffer.
     pub duration: f64,
+    /// As the following track: how it comes in over the end of the one before (None: right
+    /// after it, gaplessly).
+    pub crossfade: Option<crossfade::Crossfade>,
 }
 
 enum Cmd {
@@ -517,6 +521,12 @@ struct Deck {
     duration: f64,
     /// False until enough has been buffered to start (a smaller amount than a re-buffer needs).
     started: bool,
+    /// The file's own length in frames, when it says (more exact than `duration`).
+    frames: Option<u64>,
+    /// Where decoding started (seconds), and the frames made since, at the output's rate.
+    base: f64,
+    made: u64,
+    out_rate: u32,
 }
 
 enum Step {
@@ -556,6 +566,7 @@ fn open_deck(req: &TrackReq, opened: Opened, out_rate: u32) -> Result<Deck> {
     let track_id = track.id;
     let in_rate = track.codec_params.sample_rate.unwrap_or(44_100);
     let mp3 = track.codec_params.codec == CODEC_TYPE_MP3;
+    let frames = track.codec_params.n_frames.filter(|n| *n > 0);
     Ok(Deck {
         token,
         source: req.source.clone(),
@@ -574,6 +585,10 @@ fn open_deck(req: &TrackReq, opened: Opened, out_rate: u32) -> Result<Deck> {
         progress,
         duration: req.duration,
         started: false,
+        frames,
+        base: 0.0,
+        made: 0,
+        out_rate,
     })
 }
 
@@ -671,6 +686,7 @@ impl Deck {
             }
         }
         eq.process(&mut out[start..], self.gain);
+        self.made += ((out.len() - start) / 2) as u64;
         Step::More
     }
 
@@ -679,7 +695,18 @@ impl Deck {
             let start = out.len();
             conv.finish(out);
             eq.process(&mut out[start..], self.gain);
+            self.made += ((out.len() - start) / 2) as u64;
         }
+    }
+
+    /// How far into the track decoding has got (seconds).
+    fn position(&self) -> f64 {
+        self.base + self.made as f64 / self.out_rate.max(1) as f64
+    }
+
+    /// The track's length (seconds): the file's own when it says, else what the server said.
+    fn length(&self) -> f64 {
+        self.frames.map(|n| n as f64 / self.in_rate.max(1) as f64).unwrap_or(self.duration)
     }
 
     /// Go to `secs` in an MP3 that says nothing of its own length (no index, no frame
@@ -722,8 +749,73 @@ impl Deck {
         }
         self.decoder.reset();
         self.conv = Converter::new(self.in_rate, out_rate);
+        self.base = secs.max(0.0);
+        self.made = 0;
+        self.out_rate = out_rate;
         Ok(())
     }
+}
+
+/// The track going out under the one coming in, for the length of a crossfade.
+struct Tail {
+    deck: Deck,
+    /// Its own equaliser, so its filters carry on from where they were.
+    eq: Equalizer,
+    /// Decoded and not yet mixed.
+    buf: Vec<f32>,
+    /// Frames of the overlap mixed so far, and in all.
+    frame: u64,
+    total: u64,
+    shape: crossfade::Shape,
+    secs: f64,
+    rate: u32,
+    ended: bool,
+}
+
+impl Tail {
+    fn new(deck: Deck, eq: Equalizer, c: crossfade::Crossfade, rate: u32) -> Self {
+        let total = (c.secs * rate as f64).round() as u64;
+        Tail { deck, eq, buf: Vec::new(), frame: 0, total, shape: c.shape, secs: c.secs, rate, ended: false }
+    }
+
+    /// Mix it into the incoming track's frames `out[from..]`, each at its level for its moment
+    /// in the overlap.
+    fn mix(&mut self, out: &mut [f32], from: usize, interrupt: &AtomicBool) {
+        let n = (out.len() - from) / 2;
+        while self.buf.len() < n * 2 && !self.ended {
+            match self.deck.step(&mut self.buf, &mut self.eq, interrupt) {
+                Step::More => {}
+                // A command is waiting; it ends the overlap anyway.
+                Step::Interrupted => break,
+                Step::Eof => {
+                    self.deck.finish(&mut self.buf, &mut self.eq);
+                    self.ended = true;
+                }
+                Step::Failed(_) => self.ended = true,
+            }
+        }
+        for k in 0..n {
+            let t = (self.frame + k as u64) as f64 / self.rate as f64;
+            let (gone, coming) = crossfade::levels(self.shape, t, self.secs);
+            let (l, r) = (self.buf.get(2 * k).copied().unwrap_or(0.0), self.buf.get(2 * k + 1).copied().unwrap_or(0.0));
+            let at = from + 2 * k;
+            out[at] = (out[at] * coming + l * gone).clamp(-1.0, 1.0);
+            out[at + 1] = (out[at + 1] * coming + r * gone).clamp(-1.0, 1.0);
+        }
+        self.buf.drain(..(n * 2).min(self.buf.len()));
+        self.frame += n as u64;
+    }
+
+    fn over(&self) -> bool {
+        self.frame >= self.total
+    }
+}
+
+/// Whether the following track's download has enough in hand to come in under a crossfade at
+/// once, with no wait for the network (a file, or a download that has finished or got well
+/// ahead).
+fn ready(progress: Option<&stream::Progress>) -> bool {
+    progress.map_or(true, |p| p.finished() || p.lead() >= 512 * 1024)
 }
 
 /// Which track the listener is hearing, and how to turn the callback's frame
@@ -750,6 +842,8 @@ impl Worker {
         let mut output: Option<Output> = None;
         let mut deck: Option<Deck> = None;
         let mut next: Option<(TrackReq, Option<Opened>)> = None;
+        // The track going out while `deck` crossfades in.
+        let mut tail: Option<Tail> = None;
         let mut buffering = false;
         let mut audible: Option<Ctx> = None;
         // Tracks decoded ahead and not yet heard, in order: more than one when they are short.
@@ -852,6 +946,7 @@ impl Worker {
                         self.out.hold.store(false, Ordering::SeqCst);
                         deck = None;
                         next = None;
+                        tail = None;
                         audible = None;
                         upcoming.clear();
                         draining = false;
@@ -867,6 +962,7 @@ impl Worker {
                         self.out.hold.store(false, Ordering::SeqCst);
                         deck = None;
                         next = None;
+                        tail = None;
                         audible = None;
                         upcoming.clear();
                         draining = false;
@@ -911,6 +1007,8 @@ impl Worker {
                         }
                     }
                     Cmd::Seek(secs) => {
+                        // A seek is a jump: whatever was going out under it is gone.
+                        tail = None;
                         if let (Some(d), Some(o)) = (deck.as_mut(), output.as_ref()) {
                             pending.clear();
                             pending_off = 0;
@@ -962,6 +1060,7 @@ impl Worker {
                     *o = new;
                     eq_seen = 0;
                 }
+                tail = None;
                 pending.clear();
                 pending_off = 0;
                 let consumed = self.out.consumed.load(Ordering::Acquire);
@@ -979,6 +1078,9 @@ impl Worker {
             if g != eq_seen {
                 eq_seen = g;
                 eq.configure(&self.eq.lock().unwrap(), o.rate);
+                if let Some(t) = tail.as_mut() {
+                    t.eq.configure(&self.eq.lock().unwrap(), o.rate);
+                }
             }
 
             let consumed = self.out.consumed.load(Ordering::Acquire);
@@ -1039,6 +1141,45 @@ impl Worker {
                 self.out.hold.store(false, Ordering::SeqCst);
             }
 
+            // ---- the following track crossfades in: from here it is the one decoded (and,
+            // once this moment is heard, the one playing), the one before going out under it
+            if pending.is_empty() && tail.is_none() {
+                let wanted = match (deck.as_ref(), next.as_ref()) {
+                    (Some(d), Some((req, media))) => req.crossfade.map(|c| {
+                        let begin = c.begin.unwrap_or(d.length() - c.secs);
+                        (crossfade::due(d.position(), begin), media.as_ref().is_some_and(|(_, p)| ready(p.as_ref())))
+                    }),
+                    _ => None,
+                };
+                match wanted {
+                    // Not ready in time: it follows the usual way, right after the end.
+                    Some((crossfade::Due::Missed, _)) => {
+                        if let Some((req, _)) = next.as_mut() {
+                            req.crossfade = None;
+                        }
+                    }
+                    Some((crossfade::Due::Now, true)) => {
+                        let (req, media) = next.take().expect("checked above");
+                        let c = req.crossfade.expect("checked above");
+                        match open_deck(&req, media.expect("checked above"), o.rate) {
+                            Ok(mut nd) => {
+                                // What it needs is in hand (see `ready`): no wait before it sounds.
+                                nd.started = true;
+                                let mut fresh = Equalizer::default();
+                                fresh.configure(&self.eq.lock().unwrap(), o.rate);
+                                let going = std::mem::replace(&mut eq, fresh);
+                                let old = deck.replace(nd).expect("checked above");
+                                upcoming.push_back(Ctx { token: req.token, base: 0.0, start_frame: pushed, handed: true });
+                                tail = Some(Tail::new(old, going, c, o.rate));
+                                read_out = false;
+                            }
+                            Err(e) => emit(Event::Error { token: req.token, message: e.to_string() }),
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
             // ---- decode more when there is room
             // `blocked`: the ring buffer is full, so there is genuinely nothing to do for a while.
             let blocked = !pending.is_empty();
@@ -1061,6 +1202,13 @@ impl Worker {
                             deck = None;
                             draining = true;
                             emit(Event::Error { token, message });
+                        }
+                    }
+                    // Through a crossfade: the track going out is mixed in under it.
+                    if let Some(t) = tail.as_mut() {
+                        t.mix(&mut pending, 0, &self.interrupt);
+                        if t.over() || deck.is_none() {
+                            tail = None;
                         }
                     }
                 }
@@ -1274,7 +1422,7 @@ mod tests {
     }
 
     fn file(token: u64, path: &PathBuf, duration: f64) -> TrackReq {
-        TrackReq { token, source: Source::File(path.clone()), gain: 1.0, duration }
+        TrackReq { token, source: Source::File(path.clone()), gain: 1.0, duration, crossfade: None }
     }
 
     /// An engine (on a stand-in sound card) and what it says, but where tracks are.
@@ -1314,6 +1462,65 @@ mod tests {
         engine.set_next(Some(file(2, &rest, 2.0)));
         let said = heard(&rx, 4.0);
         assert_eq!(said, ["Started { token: 1 }", "Started { token: 2 }", "Ended"], "the station went silent after the words");
+    }
+
+    /// When each track was said to start (seconds after `from`), within `secs`.
+    fn starts(rx: &std::sync::mpsc::Receiver<Event>, from: Instant, secs: f64) -> Vec<(u64, f64)> {
+        let until = from + Duration::from_secs_f64(secs);
+        let mut said = Vec::new();
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            match rx.recv_timeout(left) {
+                Ok(Event::Started { token }) => said.push((token, from.elapsed().as_secs_f64())),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        said
+    }
+
+    fn fading(token: u64, path: &PathBuf, duration: f64, secs: f64, begin: Option<f64>) -> TrackReq {
+        TrackReq { crossfade: Some(crossfade::Crossfade { secs, shape: crossfade::Shape::Equal, begin }), ..file(token, path, duration) }
+    }
+
+    #[test]
+    fn the_next_track_starts_a_crossfade_before_the_end() {
+        let (a, b) = (tone("xa.wav", 3.0), tone("xb.wav", 2.0));
+        let (engine, rx) = engine();
+        let t = Instant::now();
+        engine.play(file(1, &a, 3.0), 0.0, false);
+        engine.set_next(Some(fading(2, &b, 2.0, 1.0, None)));
+        let said = starts(&rx, t, 3.0);
+        assert_eq!(said.iter().map(|s| s.0).collect::<Vec<_>>(), [1, 2], "{said:?}");
+        // The file says it is 3 s long: the next one starts a second before that.
+        assert!((said[1].1 - said[0].1 - 2.0).abs() < 0.3, "{said:?}");
+    }
+
+    #[test]
+    fn a_stations_next_item_starts_when_the_slot_ends_with_the_tail_under_it() {
+        // The item's file runs 1.5 s past its 2 s slot.
+        let (a, b) = (tone("fa.wav", 3.5), tone("fb.wav", 2.0));
+        let (engine, rx) = engine();
+        let t = Instant::now();
+        engine.play(file(1, &a, 3.5), 0.0, false);
+        engine.set_next(Some(fading(2, &b, 2.0, 1.5, Some(2.0))));
+        let said = starts(&rx, t, 3.0);
+        assert_eq!(said.iter().map(|s| s.0).collect::<Vec<_>>(), [1, 2], "{said:?}");
+        assert!((said[1].1 - said[0].1 - 2.0).abs() < 0.3, "{said:?}");
+    }
+
+    #[test]
+    fn a_crossfade_asked_for_too_late_follows_gaplessly_instead() {
+        let (a, b) = (tone("la.wav", 2.0), tone("lb.wav", 1.0));
+        let (engine, rx) = engine();
+        let t = Instant::now();
+        engine.play(file(1, &a, 2.0), 0.0, false);
+        // The ring buffer is filled well past the overlap's place (1 s) by then.
+        let mut said = starts(&rx, t, 0.4);
+        engine.set_next(Some(fading(2, &b, 1.0, 1.0, None)));
+        said.extend(starts(&rx, t, 3.5));
+        assert_eq!(said.iter().map(|s| s.0).collect::<Vec<_>>(), [1, 2], "{said:?}");
+        // After the whole of the first, once, never twice.
+        assert!((said[1].1 - said[0].1 - 2.0).abs() < 0.3, "{said:?}");
     }
 
     #[test]
