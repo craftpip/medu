@@ -160,25 +160,29 @@ impl App {
     // ------------------------------------------------------------ engine requests
 
     fn request(&self, track: &Track, token: u64) -> Option<TrackReq> {
-        let cfg = self.cfg.borrow();
-        let gain = match (cfg.normalize, track.gain_db) {
+        let gain = match (self.cfg.borrow().normalize, track.gain_db) {
             (true, Some(db)) => 10f32.powf(db / 20.0).clamp(0.1, 4.0),
             _ => 1.0,
         };
-        let source = if let Some(path) = self.downloads.borrow().path(&track.id) {
-            Source::File(path)
-        } else {
-            if cfg.offline {
-                return None;
-            }
-            let client = self.client.borrow().clone()?;
-            Source::Http {
-                url: client.stream_url(&track.id, cfg.quality),
-                auth: client.auth(),
-                cache: self.paths.streams.join(format!("{}-{}.bin", track.id, cfg.quality.tag())),
-            }
-        };
-        Some(TrackReq { token, source, gain, duration: track.duration })
+        let source = self.source_of(&track.id)?;
+        Some(TrackReq { token, source, gain, duration: track.duration, crossfade: None })
+    }
+
+    /// Where the audio of item `id` comes from: a download, or the server.
+    pub fn source_of(&self, id: &str) -> Option<Source> {
+        let cfg = self.cfg.borrow();
+        if let Some(path) = self.downloads.borrow().path(id) {
+            return Some(Source::File(path));
+        }
+        if cfg.offline {
+            return None;
+        }
+        let client = self.client.borrow().clone()?;
+        Some(Source::Http {
+            url: client.stream_url(id, cfg.quality),
+            auth: client.auth(),
+            cache: self.paths.streams.join(format!("{}-{}.bin", id, cfg.quality.tag())),
+        })
     }
 
     /// Tell the engine which track follows, so it can continue without a gap.
@@ -191,7 +195,8 @@ impl App {
         let req = next.and_then(|i| {
             let token = q.new_token();
             let track = q.tracks[i].clone();
-            self.request(&track, token).map(|r| (r, i))
+            let crossfade = self.crossfade_into(&q, i);
+            self.request(&track, token).map(|r| (TrackReq { crossfade, ..r }, i))
         });
         match req {
             Some((r, i)) => {
@@ -203,6 +208,19 @@ impl App {
                 self.engine.set_next(None);
             }
         }
+    }
+
+    /// How the track at queue position `next` comes in over the end of the current one, as it
+    /// plays to its end: on a station, as the server has it; otherwise by the Crossfade setting.
+    fn crossfade_into(&self, q: &Queue, next: usize) -> Option<crate::audio::crossfade::Crossfade> {
+        if q.live {
+            return self.fm_crossfade(next);
+        }
+        let current = q.current()?.duration;
+        let setting = self.cfg.borrow().crossfade;
+        // The same track again (repeat-one, or a queue of one on repeat-all) runs on gaplessly.
+        let again = q.index == Some(next) || q.repeat == 2;
+        crate::audio::crossfade::ordinary(setting, again, self.target.borrow().is_some(), current, q.tracks.get(next).map(|t| t.duration))
     }
 
     pub fn play_index(self: &Rc<Self>, index: usize, start: f64, paused: bool) {
@@ -293,6 +311,11 @@ impl App {
         if self.remote_toggle() {
             return;
         }
+        // A station wanted on but not heard yet (it is being tried again): this is Pause.
+        if self.fm_stop_waiting() {
+            self.playing_changed();
+            return;
+        }
         let (loaded, playing, index, position) = {
             let q = self.q.borrow();
             (q.loaded, q.playing, q.index, q.position)
@@ -317,6 +340,9 @@ impl App {
         }
         if !playing {
             self.tuner_quiet();
+            if self.fm_stop_waiting() {
+                self.playing_changed();
+            }
         }
         let resumed_live = playing && self.fm_active();
         {
@@ -648,6 +674,13 @@ impl App {
 
         // Slide the list one row when the current track moved one forwards or backwards
         // (this computer's queue or the followed device's alike).
+        // A station is one thing, not a list of songs: what is on air now, and nothing played
+        // before or to come (and that not as a library song: no album or like).
+        let (current, upcoming, history) = if self.shown_station().is_some() {
+            (current.map(crate::fm::as_on_air), Vec::new(), Vec::new())
+        } else {
+            (current, upcoming, history)
+        };
         let shown = (current.as_ref().map(|t| t.id.clone()), upcoming.iter().map(|t| t.id.clone()).collect::<Vec<_>>());
         let old = self.shown_queue.replace(shown.clone());
         let shift = queue_shift(&old, &shown);
@@ -788,6 +821,8 @@ impl App {
                 if self.target.borrow().is_none() {
                     self.each_player(|p| p.set_position(secs as f32));
                 }
+                // On a station: kept to its clock.
+                self.fm_heard(secs);
                 self.update_remaining();
                 if let Some(id) = report {
                     self.report("/Progress", &id, secs, false);
@@ -802,6 +837,22 @@ impl App {
                 }
             }
             Event::Ended => {
+                // A station never just stops while it has more planned: what follows is
+                // played, and keeps to the station's clock from there.
+                let follows = {
+                    let q = self.q.borrow();
+                    q.live.then(|| q.following(false)).flatten()
+                };
+                if let Some(i) = follows {
+                    self.play_index(i, 0.0, false);
+                    return;
+                }
+                // Nor when its plan runs out (the server out of reach while it was topped up):
+                // it tunes in again, to what is on air now.
+                if self.q.borrow().live && self.fm_active() {
+                    self.fm_rejoin(true);
+                    return;
+                }
                 let finished = {
                     let mut q = self.q.borrow_mut();
                     let f = q.current().map(|t| (t.id.clone(), t.duration));
@@ -825,7 +876,18 @@ impl App {
                     q.errors_in_a_row += 1;
                     (token == q.token, q.next.map(|(t, _)| t == token).unwrap_or(false), q.errors_in_a_row >= 4)
                 };
-                if is_next {
+                let live = self.q.borrow().live && self.fm_active();
+                if live && is_next {
+                    // A station's next item: not skipped (what follows would come on early, off
+                    // the station's clock). Its turn comes, and is tried again then.
+                    self.q.borrow_mut().next = None;
+                    self.engine.set_next(None);
+                } else if live && is_current {
+                    // A station's item that can't be played (the network gone, a failed
+                    // download): back to what is on air now, never on through the old plan as
+                    // songs. Failing again and again, it waits a moment between tries.
+                    self.fm_rejoin(!too_many);
+                } else if is_next {
                     // Skip the unplayable track: carry on with the one after it.
                     let after = {
                         let mut q = self.q.borrow_mut();
@@ -864,8 +926,9 @@ impl App {
 
     // ------------------------------------------------------------ UI sync
 
-    fn playing_changed(&self) {
-        let playing = self.q.borrow().playing;
+    pub(crate) fn playing_changed(&self) {
+        // A station wanted on while it can't be reached shows as playing: Pause stops the tries.
+        let playing = self.q.borrow().playing || self.fm_waiting();
         if self.target.borrow().is_none() {
             self.each_player(|p| p.set_playing(playing));
             if let Some(t) = self.tray.borrow().as_ref() {
@@ -873,15 +936,17 @@ impl App {
             }
         }
         self.publish_playback();
+        // What a station's studio plays over it is heard only while the station is.
+        self.fm_over_sync();
     }
 
     /// The current track changed: refresh everything that displays it.
     pub fn now_playing_changed(self: &Rc<Self>) {
-        let (track, index, position, loaded) = {
+        let (track, index, position, loaded, playing) = {
             let mut q = self.q.borrow_mut();
             q.play_session = uuid::Uuid::new_v4().simple().to_string();
             q.last_report = Instant::now();
-            (q.current().cloned(), q.index, q.position, q.loaded)
+            (q.current().cloned(), q.index, q.position, q.loaded, q.playing)
         };
         let img = track.as_ref().and_then(|t| self.images.borrow().get(&t.image_id).cloned());
         self.each_player(|p| {
@@ -917,14 +982,19 @@ impl App {
         });
         self.set_art_colors(track.as_ref().map(|t| t.image_id.as_str()).unwrap_or(""), img.as_ref());
         if let Some(tray) = self.tray.borrow().as_ref() {
-            tray.set_now_playing(track.as_ref().map(|t| format!("{} — {}", t.title, t.artist)).unwrap_or_default().into());
+            // On a station: what is on air, and the station (not the song's artist).
+            let by = |t: &Track| self.fm.borrow().as_ref().map(|l| l.name.clone()).unwrap_or_else(|| t.artist.clone());
+            tray.set_now_playing(track.as_ref().map(|t| format!("{} — {}", t.title, by(t))).unwrap_or_default().into());
         }
         if let Some(t) = &track {
             if img.is_none() {
                 self.need_image(t.image_id.clone());
             }
             if loaded {
-                self.report("", &t.id, position, false);
+                // Only what really plays is reported as started: a paused player shown again
+                // (this computer stopped following another device) must not claim to play,
+                // or the server pauses the device that does.
+                self.report(if playing { "" } else { "/Progress" }, &t.id, position, !playing);
             }
         }
         self.playing_changed();
@@ -1168,12 +1238,13 @@ impl App {
             shuffle: q.shuffle,
             queue: q.tracks.iter().map(|t| t.id.clone()).collect(),
             queue_index: q.index.unwrap_or(0),
+            fm: if q.live { self.fm_reported() } else { None },
         }
     }
 
     /// Playback reporting keeps Jellyfin's play counts and history accurate, and
     /// lets the user's other devices see (and control) what plays here.
-    fn report(&self, event: &'static str, id: &str, position: f64, paused: bool) {
+    pub(crate) fn report(&self, event: &'static str, id: &str, position: f64, paused: bool) {
         let Some(c) = self.online() else { return };
         let mut state = self.play_state();
         state.track_id = id.to_string();
@@ -1273,6 +1344,8 @@ impl App {
     pub fn publish_metadata(&self) {
         // While following another device, the OS shows that device's track.
         let shown = self.shown_track();
+        // On a station: the name of what is on air, and the station, never the song's album.
+        let station = self.shown_station();
         let mut media = self.media.borrow_mut();
         let Some(m) = media.as_mut() else { return };
         match shown.as_ref() {
@@ -1280,10 +1353,11 @@ impl App {
                 let cover = self.image_file_url(&t.image_id);
                 let _ = m.set_metadata(souvlaki::MediaMetadata {
                     title: Some(&t.title),
-                    artist: Some(&t.artist),
-                    album: Some(&t.album),
+                    artist: Some(station.as_deref().unwrap_or(&t.artist)),
+                    album: Some(station.as_deref().unwrap_or(&t.album)),
                     cover_url: cover.as_deref(),
-                    duration: (t.duration > 0.0).then(|| Duration::from_secs_f64(t.duration)),
+                    // Live: no length, nothing to seek in.
+                    duration: (t.duration > 0.0 && station.is_none()).then(|| Duration::from_secs_f64(t.duration)),
                 });
             }
             None => {
@@ -1322,7 +1396,8 @@ impl App {
                 self.remote_set_playing(true);
             }
             E::Play => {
-                if !self.q.borrow().playing {
+                // A station being tried again is already wanted on: toggling would stop that.
+                if !self.q.borrow().playing && !self.fm_waiting() {
                     self.toggle()
                 }
             }
@@ -1521,6 +1596,7 @@ impl App {
             p.set_shuffle(shuffle);
             p.set_repeat(repeat);
         });
+        self.restore_fm();
         self.now_playing_changed();
         self.refresh_queue();
     }

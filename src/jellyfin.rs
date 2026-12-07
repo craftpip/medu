@@ -290,6 +290,8 @@ pub struct PlayState {
     /// Track ids of the whole queue, and where the current one is.
     pub queue: Vec<String>,
     pub queue_index: usize,
+    /// The FM station this device is tuned to, so the user's other devices show it as live.
+    pub fm: Option<crate::party::LiveStation>,
 }
 
 /// Longest queue sent with a report, so the body stays well under the server's 64 KB.
@@ -304,7 +306,7 @@ pub fn report_body(s: &PlayState) -> serde_json::Value {
     let queue: Vec<serde_json::Value> = (start..end)
         .map(|i| serde_json::json!({ "Id": s.queue[i], "PlaylistItemId": format!("q{i}") }))
         .collect();
-    serde_json::json!({
+    let mut body = serde_json::json!({
         "ItemId": s.track_id,
         "PositionTicks": (s.position.max(0.0) * 10_000_000.0) as i64,
         "IsPaused": s.paused,
@@ -319,7 +321,11 @@ pub fn report_body(s: &PlayState) -> serde_json::Value {
         "PlaybackOrder": if s.shuffle { "Shuffle" } else { "Default" },
         "PlaylistItemId": format!("q{}", s.queue_index),
         "NowPlayingQueue": queue,
-    })
+    });
+    if let Some(fm) = &s.fm {
+        body["MeduFm"] = serde_json::json!({ "Id": fm.id, "Name": fm.name, "Frequency": fm.frequency });
+    }
+    body
 }
 
 #[cfg(test)]
@@ -327,11 +333,19 @@ mod report_tests {
     use super::*;
 
     #[test]
+    fn a_report_says_which_station_is_on() {
+        let fm = crate::party::LiveStation { id: "st".into(), name: "Flash FM".into(), frequency: "97.9".into() };
+        let v = report_body(&PlayState { track_id: "t".into(), fm: Some(fm), ..Default::default() });
+        assert_eq!(v["MeduFm"], serde_json::json!({"Id": "st", "Name": "Flash FM", "Frequency": "97.9"}));
+        assert!(report_body(&PlayState::default()).get("MeduFm").is_none());
+    }
+
+    #[test]
     fn report_carries_player_state() {
         let s = PlayState {
             track_id: "b".into(), position: 1.5, paused: true, play_session: "p".into(),
             volume: 70, muted: false, repeat: 1, shuffle: true,
-            queue: vec!["a".into(), "b".into(), "c".into()], queue_index: 1,
+            queue: vec!["a".into(), "b".into(), "c".into()], queue_index: 1, fm: None,
         };
         let v = report_body(&s);
         assert_eq!(v["PositionTicks"], 15_000_000);

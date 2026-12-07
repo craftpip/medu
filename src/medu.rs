@@ -61,6 +61,9 @@ pub struct OnAir {
     pub track: Track,
     pub start: i64,
     pub seconds: f64,
+    /// It comes in over the end of the item before it, which plays on this many seconds past
+    /// its slot, and how the two meet (the server decides).
+    pub fade: Option<(f64, crate::audio::crossfade::Shape)>,
 }
 
 /// A MĒDU FM station: always on air, the same song at the same moment for every listener.
@@ -75,6 +78,27 @@ pub struct FmStation {
     pub on_air: Vec<OnAir>,
     /// The server's clock when it answered (ms).
     pub server_time: i64,
+    /// Audio the studio plays over what is on air, not yet finished.
+    pub over: Vec<Over>,
+}
+
+/// Something the studio plays over the station (an announcement, an ad, a jingle) without
+/// changing what is on air: from `start` (ms of server time) for `seconds`, with the station
+/// turned down to `duck` times its level meanwhile.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Over {
+    /// Its audio is fetched as any item's is, by this id.
+    pub id: String,
+    pub start: i64,
+    pub seconds: f64,
+    #[serde(default = "full")]
+    pub duck: f32,
+    #[serde(default)]
+    pub name: String,
+}
+
+fn full() -> f32 {
+    1.0
 }
 
 #[derive(Deserialize)]
@@ -82,6 +106,29 @@ struct OnAirBody {
     item: Item,
     start: i64,
     seconds: f64,
+    #[serde(default)]
+    fade: Option<f64>,
+    #[serde(default)]
+    cut_in: Option<bool>,
+    #[serde(default)]
+    under: Option<f64>,
+}
+
+impl OnAirBody {
+    /// The crossfade into this item, if the server gave it one. Should it say both, the
+    /// cut-in counts.
+    fn fade(&self) -> Option<(f64, crate::audio::crossfade::Shape)> {
+        use crate::audio::crossfade::Shape;
+        let secs = self.fade.filter(|f| f.is_finite() && *f > 0.0)?;
+        let shape = if self.cut_in == Some(true) {
+            Shape::CutIn
+        } else if let Some(u) = self.under.filter(|u| u.is_finite()) {
+            Shape::Under(u.clamp(0.0, 1.0) as f32)
+        } else {
+            Shape::Equal
+        };
+        Some((secs, shape))
+    }
 }
 
 #[derive(Deserialize)]
@@ -96,15 +143,26 @@ struct FmBody {
     #[serde(default)]
     next: Vec<OnAirBody>,
     server_time: i64,
+    /// Each read on its own: one the app can't make sense of is passed over, not the station.
+    #[serde(default)]
+    over: Option<Vec<serde_json::Value>>,
 }
 
 impl From<FmBody> for FmStation {
     fn from(b: FmBody) -> Self {
         let on_air = std::iter::once(b.now)
             .chain(b.next)
-            .map(|o| OnAir { track: Track::from(&o.item), start: o.start, seconds: o.seconds })
+            .map(|o| OnAir { track: Track::from(&o.item), start: o.start, seconds: o.seconds, fade: o.fade() })
             .collect();
-        FmStation { id: b.id, name: b.name, frequency: b.frequency, description: b.description, on_air, server_time: b.server_time }
+        let over = b
+            .over
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|v| serde_json::from_value::<Over>(v).ok())
+            .filter(|o| !o.id.is_empty() && o.seconds.is_finite() && o.seconds > 0.0)
+            .map(|o| Over { duck: if o.duck.is_finite() { o.duck.clamp(0.0, 1.0) } else { 1.0 }, ..o })
+            .collect();
+        FmStation { id: b.id, name: b.name, frequency: b.frequency, description: b.description, on_air, server_time: b.server_time, over }
     }
 }
 
@@ -370,6 +428,44 @@ impl Client {
         Ok(serde_json::from_str::<FmBody>(&text)?.into())
     }
 
+    /// Samples of the server's clock for MĒDU FM, taken one after another within `budget`:
+    /// for each, this device's clock when it asked, the server's time, and this device's
+    /// clock when the answer came (all ms). Empty when the server has no clock to ask (an
+    /// older server) or doesn't answer in time.
+    pub async fn clock_samples(&self, count: usize, budget: Duration) -> Vec<(i64, i64, i64)> {
+        fn local_ms() -> i64 {
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+        }
+        #[derive(Deserialize)]
+        struct Body {
+            time: i64,
+        }
+        let until = tokio::time::Instant::now() + budget;
+        let mut samples = Vec::with_capacity(count);
+        for _ in 0..count {
+            let left = until.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let asked = local_ms();
+            let answer = tokio::time::timeout(left, async {
+                let r = self.http().get(self.backend_url("/time")).timeout(left).send().await.ok()?;
+                if !r.status().is_success() {
+                    return None;
+                }
+                r.json::<Body>().await.ok()
+            })
+            .await;
+            let answered = local_ms();
+            match answer {
+                Ok(Some(b)) => samples.push((asked, b.time, answered)),
+                // Not there (404 from an older server), or out of time: no point asking again.
+                _ => break,
+            }
+        }
+        samples
+    }
+
     /// The library each of this user's playlists belongs to (playlist id → library id, "" =
     /// All Libraries), as the server placed them.
     pub async fn playlist_libraries(&self) -> Result<HashMap<String, String>> {
@@ -460,6 +556,49 @@ mod tests {
         assert!(t.favorite);
         assert!((t.duration - 212.0).abs() < 1e-9);
         assert_eq!(t.image_id, "a1");
+    }
+
+    #[test]
+    fn parses_what_the_studio_plays_over_a_station() {
+        let station = |over: &str| {
+            let json = format!(r#"{{"id":"s","name":"Midnight","now":{{"item":{{"Name":"Song","Id":"a1","Type":"Audio"}},"start":1000,"seconds":200.0}},"server_time":5000{over}}}"#);
+            FmStation::from(serde_json::from_str::<FmBody>(&json).unwrap())
+        };
+        // An older server says nothing of it, or nothing is on.
+        assert!(station("").over.is_empty());
+        assert!(station(r#","over":[]"#).over.is_empty());
+        assert!(station(r#","over":null"#).over.is_empty());
+        let s = station(
+            r#","over":[{"id":"0123456789abcdef0123456789abcdef","start":6000,"seconds":12.5,"duck":0.25,"name":"Station ident"},
+                {"id":"x","start":"soon"},
+                {"id":"loud","start":7000,"seconds":3.0,"duck":7.0}]"#,
+        );
+        // One the app can't read is passed over, not the station; the duck is kept within 0 to 1.
+        assert_eq!(s.over.len(), 2);
+        assert_eq!(s.over[0], Over { id: "0123456789abcdef0123456789abcdef".into(), start: 6000, seconds: 12.5, duck: 0.25, name: "Station ident".into() });
+        assert_eq!((s.over[1].duck, s.over[1].name.as_str()), (1.0, ""));
+        assert_eq!(s.on_air.len(), 1);
+    }
+
+    #[test]
+    fn parses_how_a_stations_items_meet() {
+        use crate::audio::crossfade::Shape;
+        let json = r#"{"id":"s","name":"Midnight","server_time":0,
+            "now":{"item":{"Name":"A","Id":"a","Type":"Audio"},"start":0,"seconds":200.0},
+            "next":[
+                {"item":{"Name":"B","Id":"b","Type":"Audio"},"start":200000,"seconds":180.0,"fade":6.5},
+                {"item":{"Name":"Ad","Id":"c","Type":"Audio"},"start":380000,"seconds":30.0,"fade":2.0,"cut_in":true},
+                {"item":{"Name":"C","Id":"d","Type":"Audio"},"start":410000,"seconds":200.0,"fade":4.0,"under":0.35},
+                {"item":{"Name":"D","Id":"e","Type":"Audio"},"start":610000,"seconds":200.0,"fade":0},
+                {"item":{"Name":"E","Id":"f","Type":"Audio"},"start":810000,"seconds":200.0,"fade":3.0,"under":4.0},
+                {"item":{"Name":"F","Id":"g","Type":"Audio"},"start":1010000,"seconds":200.0,"fade":null,"cut_in":true}
+            ]}"#;
+        let s = FmStation::from(serde_json::from_str::<FmBody>(json).unwrap());
+        let fades: Vec<_> = s.on_air.iter().map(|o| o.fade).collect();
+        assert_eq!(
+            fades,
+            [None, Some((6.5, Shape::Equal)), Some((2.0, Shape::CutIn)), Some((4.0, Shape::Under(0.35))), None, Some((3.0, Shape::Under(1.0))), None]
+        );
     }
 
     #[test]

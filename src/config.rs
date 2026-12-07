@@ -202,6 +202,8 @@ pub struct Config {
     pub volume: f32,
     pub quality: Quality,
     pub normalize: bool,
+    /// Seconds one track fades into the next as it ends (0 = off). Not on FM stations.
+    pub crossfade: u32,
     pub eq: EqSettings,
     pub close_to_tray: bool,
     /// Draw the interface with the GPU (OpenGL) instead of the CPU. Read at startup.
@@ -212,6 +214,9 @@ pub struct Config {
     pub cover_tap: bool,
     /// The show's display style: an index into `Show.styles` (ui/show.slint); 0 = Artwork
     pub show_style: i32,
+    /// The FM station that was live (id, and its name as the player shows it): after a
+    /// restart the player is still on it, and Play tunes in to what is on air then.
+    pub fm_live: Option<(String, String)>,
     /// 0 = hidden, 1 = queue
     pub panel: i32,
     pub offline: bool,
@@ -266,6 +271,7 @@ impl Default for Config {
 library: None,
                         quality: Quality::Original,
             normalize: true,
+            crossfade: 0,
             eq: EqSettings::default(),
             close_to_tray: true,
             // Linux's software path keeps the window's transparency; elsewhere it is untested.
@@ -274,6 +280,7 @@ library: None,
             sidebar_art: 1,
             cover_tap: true,
             show_style: 0,
+            fm_live: None,
             panel: 1,
             offline: false,
             shuffle: false,

@@ -18,6 +18,24 @@ pub struct NowPlaying {
     pub track: Track,
     pub paused: bool,
     pub position: f64,
+    /// The FM station the device is tuned to: it plays live, as this app does on one.
+    pub fm: Option<LiveStation>,
+}
+
+/// An FM station a device is tuned to, as MĒDU Server passes it between devices.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LiveStation {
+    pub id: String,
+    pub name: String,
+    /// As the administrator typed it: "98.3", or empty.
+    pub frequency: String,
+}
+
+impl LiveStation {
+    /// "98.3 Flash FM", as the player shows a station.
+    pub fn label(&self) -> String {
+        if self.frequency.is_empty() { self.name.clone() } else { format!("{} {}", self.frequency, self.name) }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -46,6 +64,9 @@ pub struct Device {
     pub last_updated: f64,
     /// How many tracks its queue has (`now_playing.queue_length`): a new queue changes it.
     pub queue_length: usize,
+    /// A station this device has been asked to tune in to: (station id, request id, when,
+    /// in Unix seconds).
+    pub tune: Option<(String, String, f64)>,
 }
 
 impl Device {
@@ -85,6 +106,11 @@ fn now_playing(v: &serde_json::Value) -> Option<NowPlaying> {
         track: track(&v["track"]),
         paused: v["paused"].as_bool().unwrap_or(false),
         position: v["position_seconds"].as_f64().unwrap_or(0.0),
+        fm: v["fm"]["id"].as_str().filter(|id| !id.is_empty()).map(|id| LiveStation {
+            id: id.to_string(),
+            name: v["fm"]["name"].as_str().unwrap_or_default().to_string(),
+            frequency: v["fm"]["frequency"].as_str().unwrap_or_default().to_string(),
+        }),
     })
 }
 
@@ -107,6 +133,7 @@ pub fn parse_devices(json: &str) -> Result<Vec<Device>> {
                 volume: d["volume"].as_u64().map(|v| v.min(100) as u8),
                 now: now_playing(&d["now_playing"]),
                 resume: now_playing(&d["resume"]),
+                tune: d["tune"]["station_id"].as_str().zip(d["tune"]["request"].as_str()).map(|(s, r)| (s.to_string(), r.to_string(), d["tune"]["at"].as_f64().unwrap_or(0.0))),
                 last_seen: d["last_seen"].as_f64().unwrap_or(0.0),
                 active: d["active"].as_bool().unwrap_or(false),
                 shuffle: d["shuffle"].as_bool().unwrap_or(false),
@@ -513,6 +540,20 @@ impl App {
     }
 
     pub fn party_update(self: &Rc<Self>, devices: Vec<Device>) {
+        // A station moved here from another device: tune in, here.
+        let own = self.own_device_id();
+        if let Some((station, request, at)) = devices.iter().find(|d| d.id == own).and_then(|d| d.tune.clone()) {
+            let new = TUNED.with(|t| t.borrow_mut().insert(request));
+            // Only a fresh request: one a restart finds still listed was meant for before.
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+            if new && (now - at).abs() < 20.0 {
+                self.set_target(None);
+                if !self.fm_reread(&station) {
+                    self.tune_fm(station);
+                }
+                self.party_hold.set(Some(Instant::now() + Duration::from_secs(5)));
+            }
+        }
         let current = self.remote_target();
         let held = self.party_hold.get().map(|t| t > Instant::now()).unwrap_or(false);
         let next = if held {
@@ -521,7 +562,10 @@ impl App {
         } else {
             let local_playing = {
                 let q = self.q.borrow();
-                q.loaded && q.playing
+                // Tuning in to a station is playing here too: the gap before it sounds must not
+                // hand the music to whichever device the server calls active in that moment.
+                // Nor while a station wanted on here is being tried again.
+                (q.loaded && q.playing) || self.tuner_tuning_in() || self.fm_waiting()
             };
             follow_target(&devices, &self.own_device_id(), local_playing, current.as_ref().map(|t| t.id.as_str()))
         };
@@ -741,6 +785,7 @@ impl App {
             p.set_shuffle(view.shuffle);
             p.set_repeat(view.repeat);
         });
+        self.fm_changed();
         if let Some(tray) = self.tray.borrow().as_ref() {
             let text = view.now.as_ref().map(|n| format!("{} — {}", n.track.title, n.track.artist)).unwrap_or_default();
             tray.set_now_playing(text.into());
@@ -845,7 +890,7 @@ impl App {
         match absolute {
             Some(index) => {
                 let track = tracks[pos].clone();
-                self.remote_edit(|v| v.now = Some(NowPlaying { track, paused: false, position: 0.0 }));
+                self.remote_edit(|v| v.now = Some(NowPlaying { track, paused: false, position: 0.0, fm: v.now.as_ref().and_then(|n| n.fm.clone()) }));
                 self.remote_command("queue_jump", serde_json::json!({ "index": index }));
             }
             None => {
@@ -936,13 +981,34 @@ impl App {
         }
         {
             let q = self.q.borrow();
-            if q.loaded || q.playing {
+            if q.loaded || q.playing || self.fm_waiting() {
                 return;
             }
             // Already showing that song from that point: nothing to do.
             if q.current().map(|t| t.id == n.track.id).unwrap_or(false) {
                 return;
             }
+        }
+        if let Some(station) = n.fm.clone() {
+            // Last on a station: it is still a station here, not its song. Play tunes in to
+            // what is on air now.
+            *self.adopted_key.borrow_mut() = key;
+            if self.fm.borrow().as_ref().is_some_and(|l| l.id == station.id) {
+                return;
+            }
+            self.stop_radio();
+            {
+                let mut q = self.q.borrow_mut();
+                q.tracks = vec![n.track.clone()];
+                q.index = Some(0);
+                q.position = 0.0;
+                q.original = None;
+            }
+            self.fm_park(station.id.clone(), station.label());
+            self.now_playing_changed();
+            self.refresh_queue();
+            self.persist_queue();
+            return;
         }
         *self.adopted_key.borrow_mut() = key.clone();
         let Some(c) = self.online() else { return };
@@ -963,17 +1029,18 @@ impl App {
             if *app.adopted_key.borrow() != key {
                 return;
             }
+            if app.q.borrow().loaded || app.q.borrow().playing || app.fm_waiting() {
+                return;
+            }
+            // Leaving a station first: it would take these songs with it.
+            app.stop_radio();
             {
                 let mut q = app.q.borrow_mut();
-                if q.loaded || q.playing {
-                    return;
-                }
                 q.tracks = tracks;
                 q.index = Some(index);
                 q.position = n.position;
                 q.original = None;
             }
-            app.stop_radio();
             app.now_playing_changed();
             app.refresh_queue();
             app.persist_queue();
@@ -1060,7 +1127,7 @@ impl App {
         match target {
             Some(track) => self.remote_edit(|v| {
                 let paused = v.now.as_ref().is_some_and(|n| n.paused);
-                v.now = Some(NowPlaying { track, paused, position: 0.0 });
+                v.now = Some(NowPlaying { track, paused, position: 0.0, fm: v.now.as_ref().and_then(|n| n.fm.clone()) });
             }),
             None if !next => self.remote_edit(|v| {
                 if let Some(n) = v.now.as_mut() {
@@ -1119,7 +1186,7 @@ impl App {
         if mode == "play" {
             let first = tracks.get(start).cloned();
             self.remote_edit(|v| {
-                v.now = first.map(|track| NowPlaying { track, paused: false, position: 0.0 });
+                v.now = first.map(|track| NowPlaying { track, paused: false, position: 0.0, fm: None });
             });
         }
         let name = self.target.borrow().as_ref().map(|t| t.name.clone()).unwrap_or_default();
@@ -1239,7 +1306,7 @@ impl App {
         // Show the music that is moving, not the device's old state, until the next poll.
         let moving = if playing_here {
             let q = self.q.borrow();
-            q.current().map(|t| NowPlaying { track: t.clone(), paused: false, position: q.position })
+            q.current().map(|t| NowPlaying { track: t.clone(), paused: false, position: q.position, fm: if q.live { self.fm_reported() } else { None } })
         } else if from.is_some() {
             self.remote_view.borrow().now.clone().map(|n| NowPlaying { paused: false, ..n })
         } else {
@@ -1293,6 +1360,11 @@ impl App {
     }
 }
 
+thread_local! {
+    /// Tune requests already acted on (each is in the device list for a minute).
+    static TUNED: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(Default::default());
+}
+
 /// `http://host` → `ws://host/backend/v1/devices/socket`.
 fn devices_socket_url(server: &str) -> String {
     let base = server.trim_end_matches('/');
@@ -1314,6 +1386,10 @@ async fn devices_socket(c: Client, up: std::sync::Arc<std::sync::atomic::AtomicB
             let (ws, _) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(req)).await??;
             let (mut tx, mut rx) = ws.split();
             up.store(true, Ordering::Relaxed);
+            if failures > 0 {
+                // Back in touch: a station playing here may have been changed in the studio.
+                let _ = slint::invoke_from_event_loop(|| with_app(|app| app.fm_recheck()));
+            }
             failures = 0;
             // The server answers each ping with a pong: without any message for DEAD_AFTER the
             // connection is dead (network gone), though TCP may not notice for minutes. Meanwhile
@@ -1361,6 +1437,23 @@ async fn devices_socket(c: Client, up: std::sync::Arc<std::sync::atomic::AtomicB
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_device_on_a_station_is_live() {
+        let json = r#"{"devices":[{"device_id":"p","name":"Phone","online":true,"now_playing":{"track":{"id":"t","name":"Song"},"paused":false,"position_seconds":3,"fm":{"id":"st","name":"Flash FM","frequency":"97.9"}}},{"device_id":"q","name":"Other","online":true,"now_playing":{"track":{"id":"u","name":"Song"},"fm":null}}]}"#;
+        let d = super::parse_devices(json).unwrap();
+        let fm = d.iter().find(|d| d.id == "p").unwrap().now.as_ref().unwrap().fm.clone().unwrap();
+        assert_eq!((fm.id.as_str(), fm.label().as_str()), ("st", "97.9 Flash FM"));
+        assert!(d.iter().find(|d| d.id == "q").unwrap().now.as_ref().unwrap().fm.is_none());
+    }
+
+    #[test]
+    fn a_tune_request_is_read() {
+        let json = r#"{"devices":[{"device_id":"me","name":"Desk","online":true,"current":true,"tune":{"station_id":"st","request":"r1","at":1700000000.5}},{"device_id":"p","name":"Phone","online":true,"tune":null}]}"#;
+        let d = super::parse_devices(json).unwrap();
+        assert_eq!(d.iter().find(|d| d.id == "me").unwrap().tune, Some(("st".into(), "r1".into(), 1700000000.5)));
+        assert!(d.iter().find(|d| d.id == "p").unwrap().tune.is_none());
+    }
     use super::*;
 
     const LIST: &str = r#"{"exclusive_playback":true,"devices":[
@@ -1396,7 +1489,7 @@ mod tests {
 
     #[test]
     fn position_moves_forward_only_while_playing() {
-        let now = NowPlaying { track: Track { duration: 100.0, ..Default::default() }, paused: false, position: 10.0 };
+        let now = NowPlaying { track: Track { duration: 100.0, ..Default::default() }, paused: false, position: 10.0, fm: None };
         let v = RemoteView { now: Some(now.clone()), at: Some(Instant::now() - Duration::from_secs(5)), ..Default::default() };
         assert!((v.position() - 15.0).abs() < 0.2);
         let v = RemoteView { now: Some(NowPlaying { paused: true, ..now.clone() }), at: Some(Instant::now() - Duration::from_secs(5)), ..Default::default() };
@@ -1466,7 +1559,7 @@ mod tests {
     }
 
     fn playing(id: &str, pos: f64, paused: bool) -> Option<NowPlaying> {
-        Some(NowPlaying { track: Track { id: id.into(), duration: 300.0, ..Default::default() }, paused, position: pos })
+        Some(NowPlaying { track: Track { id: id.into(), duration: 300.0, ..Default::default() }, paused, position: pos, fm: None })
     }
 
     #[test]

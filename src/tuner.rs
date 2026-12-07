@@ -14,10 +14,23 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// The FM band, in tenths of a MHz: 87.5 to 108.0.
-const BAND: (i32, i32) = (875, 1080);
-/// Automatically placed stations prefer this much room (tenths of a MHz). Configured
-/// frequencies stay where the server puts them, even when stations are closer together.
+/// The FM band, in tenths of a MHz: 87.5 to 108.0. The dial reaches further when a station
+/// is given a frequency outside it (an administrator's "69.7"), so every station sits at its
+/// own number and they follow one another up the dial in order.
+const FM_BAND: (i32, i32) = (875, 1080);
+/// Frequencies taken as meant for the dial at all (tenths of a MHz).
+const ANY: (i32, i32) = (500, 1500);
+
+thread_local! {
+    static BAND_NOW: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new(FM_BAND) };
+}
+
+/// The dial's range now, in tenths of a MHz.
+pub fn band() -> (i32, i32) {
+    BAND_NOW.with(|b| b.get())
+}
+/// Stations given no frequency of their own are placed at least this far from the others
+/// (tenths of a MHz), so each has clear static on both sides.
 const SPACING: i32 = 8;
 /// Within this of a station (MHz) it comes in at full strength.
 pub const FULL: f32 = 0.05;
@@ -42,18 +55,18 @@ pub fn wanted(frequency: &str) -> Option<i32> {
     let number: String = frequency.trim().chars().take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ',')).collect();
     let mhz: f64 = number.replace(',', ".").parse().ok()?;
     let tenths = (mhz * 10.0).round() as i32;
-    (BAND.0..=BAND.1).contains(&tenths).then_some(tenths)
+    (ANY.0..=ANY.1).contains(&tenths).then_some(tenths)
 }
 
 /// A place on the band from a station's id alone (FNV-1a, so the same on every run and build).
 fn from_id(id: &str) -> i32 {
     let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
-    BAND.0 + (hash % (BAND.1 - BAND.0 + 1) as u64) as i32
+    band().0 + (hash % (band().1 - band().0 + 1) as u64) as i32
 }
 
 /// The free place nearest `want`: at least `spacing` from every place taken (upwards first).
 fn free_near(want: i32, taken: &[i32], spacing: i32) -> Option<i32> {
-    (0..=BAND.1 - BAND.0).flat_map(|k| [want + k, want - k]).find(|t| (BAND.0..=BAND.1).contains(t) && taken.iter().all(|p| (p - t).abs() >= spacing))
+    (0..=band().1 - band().0).flat_map(|k| [want + k, want - k]).find(|t| (band().0..=band().1).contains(t) && taken.iter().all(|p| (p - t).abs() >= spacing))
 }
 
 /// Where each station sits on the dial, in tenths of a MHz, for `(id, frequency)` pairs.
@@ -63,9 +76,14 @@ fn free_near(want: i32, taken: &[i32], spacing: i32) -> Option<i32> {
 /// usable frequency gets a free place worked out from its id. The answer depends only on
 /// the set of stations, not their order.
 pub fn place(stations: &[(&str, &str)]) -> Vec<i32> {
+    // The dial covers the FM band and every station given a number, in whole MHz.
+    let given: Vec<i32> = stations.iter().filter_map(|s| wanted(s.1)).collect();
+    let lo = given.iter().filter(|t| **t < FM_band().0).map(|t| (t - 5).div_euclid(10) * 10).min().unwrap_or(FM_band().0);
+    let hi = given.iter().filter(|t| **t > FM_BAND.1).map(|t| (t + 14).div_euclid(10) * 10).max().unwrap_or(FM_BAND.1);
+    BAND_NOW.with(|b| b.set((lo, hi)));
     let configured: Vec<Option<i32>> = stations.iter().map(|(_, frequency)| wanted(frequency)).collect();
     let mut taken: Vec<i32> = configured.iter().flatten().copied().collect();
-    let mut places: Vec<i32> = configured.iter().map(|p| p.unwrap_or(BAND.0)).collect();
+    let mut places: Vec<i32> = configured.iter().map(|p| p.unwrap_or(band().0)).collect();
     let mut order: Vec<usize> = (0..stations.len()).filter(|i| configured[*i].is_none()).collect();
     order.sort_by_key(|i| (stations[*i].0, stations[*i].1));
     for i in order {
@@ -99,7 +117,7 @@ pub fn nearest(places: &[f32], needle: f32) -> Option<(usize, f32)> {
 
 /// Where the needle waits before it has been moved: the middle of the widest empty stretch.
 pub fn home(places: &[f32]) -> f32 {
-    let (lo, hi) = (BAND.0 as f32 / 10.0, BAND.1 as f32 / 10.0);
+    let (lo, hi) = (band().0 as f32 / 10.0, band().1 as f32 / 10.0);
     let mut edges: Vec<f32> = places.to_vec();
     edges.extend([lo, hi]);
     edges.sort_by(f32::total_cmp);
@@ -108,7 +126,7 @@ pub fn home(places: &[f32]) -> f32 {
 }
 
 fn clamp(mhz: f32) -> f32 {
-    mhz.clamp(BAND.0 as f32 / 10.0, BAND.1 as f32 / 10.0)
+    mhz.clamp(band().0 as f32 / 10.0, band().1 as f32 / 10.0)
 }
 
 /// The dial's state.
@@ -120,6 +138,9 @@ pub struct Dial {
     places: RefCell<Vec<(String, f32)>>,
     /// Stations the dial has asked for and not yet heard back about.
     dialled: RefCell<Vec<String>>,
+    /// Counts the stations asked for: only the answer to the latest is played, so a burst of
+    /// clicks or Next presses ends on the last one, not on whichever answer came back last.
+    pub asked_for: Cell<u64>,
     /// The station under the needle couldn't be tuned in; not asked again until the needle moves off.
     failed: RefCell<Option<String>>,
     /// The live station as last seen, to tell when it changes.
@@ -314,6 +335,11 @@ impl App {
         self.tuner_move(tenths as f32 / 10.0);
     }
 
+    /// A station asked for here is still on its way (playing here, though nothing sounds yet).
+    pub fn tuner_tuning_in(&self) -> bool {
+        self.tuner.tuning.get().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(90))
+    }
+
     /// The track now playing has begun to sound and is not waiting for the network.
     pub fn tuner_heard(&self) -> bool {
         let d = &self.tuner;
@@ -334,6 +360,16 @@ impl App {
         let token = self.q.borrow().token;
         self.tuner.tuning.set(Some((token, Instant::now())));
         self.tuner_sync(false);
+    }
+
+    /// A station asked for has been overtaken by a later one: forget it, quietly.
+    pub fn tuner_overtaken(&self, id: &str) {
+        let d = &self.tuner;
+        let at = d.dialled.borrow().iter().position(|i| i == id);
+        if let Some(i) = at {
+            d.dialled.borrow_mut().remove(i);
+            self.tuner_sync(false);
+        }
     }
 
     /// A station the dial asked for couldn't be tuned in.
@@ -407,7 +443,7 @@ impl App {
         }
         let needle = d.needle.get();
         if d.heard_at.replace(needle) != needle {
-            self.engine.set_needle((needle - BAND.0 as f32 / 10.0) / ((BAND.1 - BAND.0) as f32 / 10.0));
+            self.engine.set_needle((needle - band().0 as f32 / 10.0) / ((band().1 - band().0) as f32 / 10.0));
         }
         let note = if on_screen { self.tuner_note() } else { String::new() };
         let active = on_screen && note.is_empty();
@@ -453,15 +489,19 @@ impl App {
             self.each_player(|p| p.set_live_loading(loading));
         }
         let (music, fade) = mix(live_off.map(signal).unwrap_or(1.0));
-        let hiss = if loading {
+        let hiss = if tuning.is_some() {
             // Static covers the wait, as on a radio, wherever the station was asked for and
-            // however long it takes: tuning in, or the station's song still buffering.
+            // however long it takes to tune in.
             1.0
         } else if !active || (loaded && playing && live.is_none()) || (live.is_some() && !playing) {
             // Off screen, other music playing, or the station paused: no static.
             0.0
         } else if heard {
             fade
+        } else if live.is_some() {
+            // The station's next item (an ad, the hosts over a song) on its way: the station
+            // isn't being tuned, so no static.
+            0.0
         } else {
             // Nothing tuned, or a station still on its way: static covers the wait.
             1.0
@@ -471,6 +511,12 @@ impl App {
         if d.asked.replace((hiss, music)) != (hiss, music) {
             self.engine.set_static(hiss);
             self.engine.set_music_level(music);
+        }
+
+        // The player's meter shows the live station's place even while the dial is closed.
+        let live_mhz = live.as_ref().and_then(|id| d.place_of(id)).unwrap_or(0.0);
+        if self.remote_fm().is_none() {
+            self.each_player(|p| p.set_live_mhz(live_mhz));
         }
 
         // ---- what the dial shows
@@ -504,11 +550,12 @@ impl App {
             .iter()
             .map(|(id, p)| crate::TunerMark { mhz: *p, live: live.as_deref() == Some(id.as_str()) })
             .collect();
-        let live_mhz = live.as_ref().and_then(|id| d.place_of(id)).unwrap_or(0.0);
-        self.each_player(|p| p.set_live_mhz(live_mhz));
+        let (lo, hi) = band();
         self.each_tuner(|t| {
             use slint::Model;
-            t.set_needle(if needle == 0.0 { BAND.0 as f32 / 10.0 } else { needle });
+            t.set_low(lo as f32 / 10.0);
+            t.set_high(hi as f32 / 10.0);
+            t.set_needle(if needle == 0.0 { band().0 as f32 / 10.0 } else { needle });
             t.set_frequency(format!("{needle:.1}").into());
             t.set_station(name.into());
             t.set_title(title.as_str().into());
@@ -529,7 +576,8 @@ impl App {
         let d = &self.tuner;
         let on_it = d.place_of(id).is_some_and(|p| (p - d.needle.get()).abs() <= LOCK);
         if on_it && self.tuner_on_screen() && self.tuner_note().is_empty() && !self.fm.borrow().as_ref().is_some_and(|l| l.id == id) {
-            d.dialled.borrow_mut().push(id.to_string());
+            // Only the latest station asked for is waited on.
+            *d.dialled.borrow_mut() = vec![id.to_string()];
             self.tune_fm(id.to_string());
         }
         self.tuner_sync(false);
@@ -581,13 +629,27 @@ mod tests {
     }
 
     #[test]
+    fn a_dial_wide_enough_for_every_station_keeps_them_in_order() {
+        let stations = [("a", "97.5"), ("b", "69.7"), ("c", "67.420"), ("d", "90.4")];
+        let places = place(&stations);
+        assert_eq!(places, vec![975, 697, 674, 904]);
+        assert_eq!(band(), (660, 1080));
+        // Back to the FM band once no station is off it.
+        place(&[("a", "97.5")]);
+        assert_eq!(band(), FM_BAND);
+    }
+
+    #[test]
     fn a_typed_frequency_is_used_when_it_is_on_the_band() {
         assert_eq!(wanted("98.3"), Some(983));
         assert_eq!(wanted(" 98,3 FM"), Some(983));
         assert_eq!(wanted("87.5"), Some(875));
         assert_eq!(wanted("108"), Some(1080));
-        assert_eq!(wanted("108.1"), None);
-        assert_eq!(wanted("87.4"), None);
+        // Off the FM band but plainly a frequency: the dial widens to take it in.
+        assert_eq!(wanted("108.1"), Some(1081));
+        assert_eq!(wanted("69.7"), Some(697));
+        assert_eq!(wanted("67.420"), Some(674));
+        assert_eq!(wanted("49.9"), None);
         assert_eq!(wanted("1035"), None);
         assert_eq!(wanted(""), None);
         assert_eq!(wanted("Rock FM"), None);
@@ -602,7 +664,7 @@ mod tests {
         assert_eq!(places[0], 881);
         assert_eq!(places[2], 1015);
         assert_eq!(places[3], 1017);
-        assert!(places.iter().all(|p| (BAND.0..=BAND.1).contains(p)), "{places:?}");
+        assert!(places.iter().all(|p| (band().0..=band().1).contains(p)), "{places:?}");
         for i in [1, 4, 5] {
             assert!(places.iter().enumerate().all(|(j, p)| i == j || (places[i] - p).abs() >= SPACING), "{places:?}");
         }
@@ -652,7 +714,7 @@ mod tests {
         let ids: Vec<String> = (0..60).map(|i| format!("station-{i}")).collect();
         let stations: Vec<(&str, &str)> = ids.iter().map(|i| (i.as_str(), "")).collect();
         let places = place(&stations);
-        assert!(places.iter().all(|p| (BAND.0..=BAND.1).contains(p)));
+        assert!(places.iter().all(|p| (band().0..=band().1).contains(p)));
         // More than fit at the full spacing: closer together, but never on top of each other.
         assert!(apart(&places) >= 1, "{places:?}");
         let few: Vec<(&str, &str)> = stations[..20].to_vec();

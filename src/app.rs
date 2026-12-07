@@ -1599,6 +1599,11 @@ impl App {
                 app.party_refresh();
                 app.sync_playlist_activity();
                 app.sync_radios();
+                // On a station since the last run: its frequency (for the needle, and for
+                // other devices) comes with the station list, which isn't loaded otherwise.
+                if app.fm.borrow().is_some() {
+                    app.load_fm();
+                }
             }
             if changed && app.loaded.borrow().contains(&0) {
                 app.load_suggestions();

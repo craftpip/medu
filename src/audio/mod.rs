@@ -3,8 +3,10 @@
 //! decoded into the same buffer the moment the current one ends, transitions
 //! are gapless.
 
+pub mod crossfade;
 pub mod dsp;
 pub mod noise;
+pub mod over;
 pub mod stream;
 #[cfg(target_os = "linux")]
 pub(crate) mod realtime;
@@ -35,6 +37,17 @@ pub enum Source {
     Http { url: String, auth: String, cache: PathBuf },
 }
 
+impl Source {
+    /// The same file, wherever it is coming from.
+    fn same(&self, other: &Source) -> bool {
+        match (self, other) {
+            (Source::File(a), Source::File(b)) => a == b,
+            (Source::Http { url: a, cache: x, .. }, Source::Http { url: b, cache: y, .. }) => a == b && x == y,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TrackReq {
     pub token: u64,
@@ -43,6 +56,9 @@ pub struct TrackReq {
     pub gain: f32,
     /// Track length in seconds (0 if unknown); used to judge how much to buffer.
     pub duration: f64,
+    /// As the following track: how it comes in over the end of the one before (None: right
+    /// after it, gaplessly).
+    pub crossfade: Option<crossfade::Crossfade>,
 }
 
 enum Cmd {
@@ -78,6 +94,10 @@ struct Out {
     consumed: AtomicU64,
     /// The tuner's static, and how far the music is turned up under it.
     tuner: noise::Levels,
+    /// The sound card's sample rate (0 until one is open).
+    rate: AtomicU32,
+    /// What is played over the music (`over.rs`). The callback only ever tries the lock.
+    over: Mutex<Option<over::Voice>>,
 }
 
 pub struct Engine {
@@ -86,6 +106,9 @@ pub struct Engine {
     out: Arc<Out>,
     eq: Arc<Mutex<EqSettings>>,
     eq_gen: Arc<AtomicU64>,
+    /// The thread feeding what is played over the music, told to stop through this.
+    over_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    over_gen: AtomicU64,
 }
 
 impl Engine {
@@ -100,6 +123,8 @@ impl Engine {
             broken: AtomicBool::new(false),
             consumed: AtomicU64::new(0),
             tuner: Default::default(),
+            rate: AtomicU32::new(0),
+            over: Mutex::new(None),
         });
         let eq = Arc::new(Mutex::new(EqSettings::default()));
         let eq_gen = Arc::new(AtomicU64::new(1));
@@ -120,7 +145,7 @@ impl Engine {
                 worker.run()
             })
             .expect("audio thread");
-        Engine { tx, interrupt, out, eq, eq_gen }
+        Engine { tx, interrupt, out, eq, eq_gen, over_cancel: Mutex::new(None), over_gen: AtomicU64::new(0) }
     }
 
     fn urgent(&self, cmd: Cmd) {
@@ -130,6 +155,9 @@ impl Engine {
     }
 
     pub fn play(&self, req: TrackReq, start: f64, paused: bool) {
+        if paused {
+            self.over_stop();
+        }
         self.urgent(Cmd::Play { req, start, paused });
     }
     pub fn set_next(&self, req: Option<TrackReq>) {
@@ -139,9 +167,14 @@ impl Engine {
         self.urgent(Cmd::Seek(secs));
     }
     pub fn stop(&self) {
+        // Nothing is played over silence.
+        self.over_stop();
         self.urgent(Cmd::Stop);
     }
     pub fn set_paused(&self, paused: bool) {
+        if paused {
+            self.over_stop();
+        }
         self.out.paused.store(paused, Ordering::SeqCst);
         let _ = self.tx.send(Cmd::Wake);
     }
@@ -173,6 +206,25 @@ impl Engine {
     pub fn tuner_levels(&self) -> (f32, f32) {
         self.out.tuner.now()
     }
+    /// Play `req` over the music, as a second voice, in step with it (`over.rs`). Whatever
+    /// was played over it before gives way. The music, the queue and the engine's events are
+    /// not touched.
+    pub fn over_play(&self, req: over::OverReq) {
+        self.over_stop();
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.over_cancel.lock().unwrap() = Some(cancel.clone());
+        let gen = self.over_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        over::spawn(req, self.out.clone(), self.eq.clone(), self.eq_gen.clone(), cancel, gen);
+        // The sound card may be asleep.
+        let _ = self.tx.send(Cmd::Wake);
+    }
+    /// Stop what is played over the music (a short fade); the music comes back to its level.
+    pub fn over_stop(&self) {
+        if let Some(c) = self.over_cancel.lock().unwrap().take() {
+            c.store(true, Ordering::SeqCst);
+        }
+        over::stop(&self.out);
+    }
 }
 
 // ---------------------------------------------------------------- output
@@ -190,6 +242,9 @@ struct Callback {
     underrun_fade: f32,
     music: noise::Ramp,
     hiss: noise::Static,
+    rate: u32,
+    /// The music's level under what is played over it, and that voice itself.
+    over: over::Mixer,
 }
 
 impl Callback {
@@ -215,9 +270,13 @@ impl Callback {
             self.hiss.tune(place, moved);
         }
         let mut taken = 0u64;
+        // Never waits: held for a moment by the thread that feeds it, it is let be this once.
+        let mut voice = self.out.over.try_lock().ok();
         for frame in data.chunks_mut(ch) {
             let (mut l, mut r) = (0.0f32, 0.0f32);
             let turned = self.music.next(music);
+            // Multiplied in with everything else that sets the music's level: never instead of it.
+            let (ducked, ol, or) = self.over.next(voice.as_deref_mut(), self.rate);
             let before = taken;
             // Keep draining while fading out so pausing does not click.
             let fading = paused && self.gain > 0.0005;
@@ -235,8 +294,8 @@ impl Callback {
                 } else if self.volume_gain > volume {
                     self.volume_gain = (self.volume_gain - self.volume_step).max(volume);
                 }
-                l *= self.gain * self.volume_gain * turned;
-                r *= self.gain * self.volume_gain * turned;
+                l *= self.gain * self.volume_gain * turned * ducked;
+                r *= self.gain * self.volume_gain * turned * ducked;
                 self.last_l = l;
                 self.last_r = r;
                 self.underrun_fade = 1.0;
@@ -254,16 +313,23 @@ impl Callback {
                 self.underrun_fade = 0.0;
                 self.gain = 0.0;
             }
-            // The tuner's static goes on top; one test when there is none.
-            if !self.hiss.silent(hiss) {
-                if taken == before {
-                    // No music moved the volume along this frame.
-                    if self.volume_gain < volume {
-                        self.volume_gain = (self.volume_gain + self.volume_step).min(volume);
-                    } else if self.volume_gain > volume {
-                        self.volume_gain = (self.volume_gain - self.volume_step).max(volume);
-                    }
+            let quiet = self.hiss.silent(hiss);
+            let over = ol != 0.0 || or != 0.0;
+            if (!quiet || over) && taken == before {
+                // No music moved the volume along this frame.
+                if self.volume_gain < volume {
+                    self.volume_gain = (self.volume_gain + self.volume_step).min(volume);
+                } else if self.volume_gain > volume {
+                    self.volume_gain = (self.volume_gain - self.volume_step).max(volume);
                 }
+            }
+            // What the studio plays over the station: at the listener's volume, not ducked.
+            if over {
+                l = (l + ol * self.volume_gain * turned).clamp(-1.0, 1.0);
+                r = (r + or * self.volume_gain * turned).clamp(-1.0, 1.0);
+            }
+            // The tuner's static goes on top; one test when there is none.
+            if !quiet {
                 let (nl, nr) = self.hiss.next(hiss);
                 // The static has one loudness of its own: it does not rise with the volume,
                 // so it never gets loud. Only a volume at (or all but at) nothing silences it.
@@ -281,6 +347,8 @@ impl Callback {
                 }
             }
         }
+        self.over.after(voice.as_deref_mut(), data.len() / ch.max(1));
+        drop(voice);
         if taken > 0 {
             self.out.consumed.fetch_add(taken, Ordering::AcqRel);
         }
@@ -295,6 +363,7 @@ impl Callback {
             volume_gain: 1.0, volume_step: 1.0 / (0.02 * rate as f32),
             last_l: 0.0, last_r: 0.0, underrun_fade: 0.0,
             music: noise::Ramp::new(1.0, rate), hiss: noise::Static::new(rate),
+            rate, over: over::Mixer::new(rate),
         }
     }
 }
@@ -308,9 +377,10 @@ struct Output {
 }
 
 fn build_output(out: &Arc<Out>) -> Result<Output> {
-    if std::env::var_os("MEDU_NULL_AUDIO").is_some() {
+    if cfg!(test) || std::env::var_os("MEDU_NULL_AUDIO").is_some() {
         // Test mode: a thread stands in for the sound card.
         let rate = 48_000u32;
+        out.rate.store(rate, Ordering::Release);
         let (prod, cons) = rtrb::RingBuffer::<f32>::new(rate as usize * 4);
         let mut cb = Callback::new(cons, out.clone(), rate);
         std::thread::spawn(move || {
@@ -347,6 +417,7 @@ fn build_output(out: &Arc<Out>) -> Result<Output> {
         Err((error, _)) => return Err(error),
     };
     stream.play()?;
+    out.rate.store(rate, Ordering::Release);
     Ok(Output { stream: Some(stream), suspended: false, prod, rate })
 }
 
@@ -427,6 +498,7 @@ fn open_stream(
 
 struct Deck {
     token: u64,
+    source: Source,
     /// Always there, but for the moment a seek by size takes it apart to read from elsewhere.
     format: Option<Box<dyn FormatReader>>,
     decoder: Box<dyn Decoder>,
@@ -449,6 +521,12 @@ struct Deck {
     duration: f64,
     /// False until enough has been buffered to start (a smaller amount than a re-buffer needs).
     started: bool,
+    /// The file's own length in frames, when it says (more exact than `duration`).
+    frames: Option<u64>,
+    /// Where decoding started (seconds), and the frames made since, at the output's rate.
+    base: f64,
+    made: u64,
+    out_rate: u32,
 }
 
 enum Step {
@@ -488,8 +566,10 @@ fn open_deck(req: &TrackReq, opened: Opened, out_rate: u32) -> Result<Deck> {
     let track_id = track.id;
     let in_rate = track.codec_params.sample_rate.unwrap_or(44_100);
     let mp3 = track.codec_params.codec == CODEC_TYPE_MP3;
+    let frames = track.codec_params.n_frames.filter(|n| *n > 0);
     Ok(Deck {
         token,
+        source: req.source.clone(),
         format: Some(format),
         decoder,
         mp3,
@@ -505,6 +585,10 @@ fn open_deck(req: &TrackReq, opened: Opened, out_rate: u32) -> Result<Deck> {
         progress,
         duration: req.duration,
         started: false,
+        frames,
+        base: 0.0,
+        made: 0,
+        out_rate,
     })
 }
 
@@ -602,6 +686,7 @@ impl Deck {
             }
         }
         eq.process(&mut out[start..], self.gain);
+        self.made += ((out.len() - start) / 2) as u64;
         Step::More
     }
 
@@ -610,7 +695,18 @@ impl Deck {
             let start = out.len();
             conv.finish(out);
             eq.process(&mut out[start..], self.gain);
+            self.made += ((out.len() - start) / 2) as u64;
         }
+    }
+
+    /// How far into the track decoding has got (seconds).
+    fn position(&self) -> f64 {
+        self.base + self.made as f64 / self.out_rate.max(1) as f64
+    }
+
+    /// The track's length (seconds): the file's own when it says, else what the server said.
+    fn length(&self) -> f64 {
+        self.frames.map(|n| n as f64 / self.in_rate.max(1) as f64).unwrap_or(self.duration)
     }
 
     /// Go to `secs` in an MP3 that says nothing of its own length (no index, no frame
@@ -653,8 +749,73 @@ impl Deck {
         }
         self.decoder.reset();
         self.conv = Converter::new(self.in_rate, out_rate);
+        self.base = secs.max(0.0);
+        self.made = 0;
+        self.out_rate = out_rate;
         Ok(())
     }
+}
+
+/// The track going out under the one coming in, for the length of a crossfade.
+struct Tail {
+    deck: Deck,
+    /// Its own equaliser, so its filters carry on from where they were.
+    eq: Equalizer,
+    /// Decoded and not yet mixed.
+    buf: Vec<f32>,
+    /// Frames of the overlap mixed so far, and in all.
+    frame: u64,
+    total: u64,
+    shape: crossfade::Shape,
+    secs: f64,
+    rate: u32,
+    ended: bool,
+}
+
+impl Tail {
+    fn new(deck: Deck, eq: Equalizer, c: crossfade::Crossfade, rate: u32) -> Self {
+        let total = (c.secs * rate as f64).round() as u64;
+        Tail { deck, eq, buf: Vec::new(), frame: 0, total, shape: c.shape, secs: c.secs, rate, ended: false }
+    }
+
+    /// Mix it into the incoming track's frames `out[from..]`, each at its level for its moment
+    /// in the overlap.
+    fn mix(&mut self, out: &mut [f32], from: usize, interrupt: &AtomicBool) {
+        let n = (out.len() - from) / 2;
+        while self.buf.len() < n * 2 && !self.ended {
+            match self.deck.step(&mut self.buf, &mut self.eq, interrupt) {
+                Step::More => {}
+                // A command is waiting; it ends the overlap anyway.
+                Step::Interrupted => break,
+                Step::Eof => {
+                    self.deck.finish(&mut self.buf, &mut self.eq);
+                    self.ended = true;
+                }
+                Step::Failed(_) => self.ended = true,
+            }
+        }
+        for k in 0..n {
+            let t = (self.frame + k as u64) as f64 / self.rate as f64;
+            let (gone, coming) = crossfade::levels(self.shape, t, self.secs);
+            let (l, r) = (self.buf.get(2 * k).copied().unwrap_or(0.0), self.buf.get(2 * k + 1).copied().unwrap_or(0.0));
+            let at = from + 2 * k;
+            out[at] = (out[at] * coming + l * gone).clamp(-1.0, 1.0);
+            out[at + 1] = (out[at + 1] * coming + r * gone).clamp(-1.0, 1.0);
+        }
+        self.buf.drain(..(n * 2).min(self.buf.len()));
+        self.frame += n as u64;
+    }
+
+    fn over(&self) -> bool {
+        self.frame >= self.total
+    }
+}
+
+/// Whether the following track's download has enough in hand to come in under a crossfade at
+/// once, with no wait for the network (a file, or a download that has finished or got well
+/// ahead).
+fn ready(progress: Option<&stream::Progress>) -> bool {
+    progress.map_or(true, |p| p.finished() || p.lead() >= 512 * 1024)
 }
 
 /// Which track the listener is hearing, and how to turn the callback's frame
@@ -663,6 +824,8 @@ struct Ctx {
     token: u64,
     base: f64,
     start_frame: u64,
+    /// The following track, which the engine went on to by itself (not one it was told to play).
+    handed: bool,
 }
 
 struct Worker {
@@ -679,13 +842,18 @@ impl Worker {
         let mut output: Option<Output> = None;
         let mut deck: Option<Deck> = None;
         let mut next: Option<(TrackReq, Option<Opened>)> = None;
+        // The track going out while `deck` crossfades in.
+        let mut tail: Option<Tail> = None;
         let mut buffering = false;
         let mut audible: Option<Ctx> = None;
-        let mut upcoming: Option<Ctx> = None;
+        // Tracks decoded ahead and not yet heard, in order: more than one when they are short.
+        let mut upcoming: std::collections::VecDeque<Ctx> = std::collections::VecDeque::new();
         let mut pending: Vec<f32> = Vec::with_capacity(16384);
         let mut pending_off = 0usize;
         let mut pushed: u64 = 0;
         let mut draining = false;
+        // The track before was read to its end (not given up on): the following one may start.
+        let mut read_out = false;
         let mut eq = Equalizer::default();
         let mut eq_seen = 0u64;
         let mut last_pos = Instant::now();
@@ -706,7 +874,7 @@ impl Worker {
                         Ok(c) => Some(c),
                         Err(RecvTimeoutError::Timeout) => {
                             // The tuner's static plays with no track: the sound card stays up for it.
-                            if let Some(o) = output.as_mut().filter(|_| self.out.tuner.hiss() <= 0.0) {
+                            if let Some(o) = output.as_mut().filter(|_| self.out.tuner.hiss() <= 0.0 && !over::sounding(&self.out)) {
                                 o.set_suspended(true);
                             }
                             None
@@ -748,17 +916,39 @@ impl Worker {
                         }
                     }
                     Cmd::SetNext(req) => {
-                        // Its download starts once the current track is fully fetched (see below),
-                        // so the two never compete for a slow connection.
-                        next = req.map(|r| (r, None));
+                        // Already gone on to (the track before it has been read to its end, and
+                        // is still being heard): asked for again under a new token, as when the
+                        // queue was only topped up. It keeps its place, and is announced under
+                        // the new token, so the player knows it when it starts; it is not
+                        // queued to play a second time after itself.
+                        let again = match (req.as_ref(), upcoming.back_mut(), deck.as_mut()) {
+                            (Some(r), Some(u), Some(d)) if u.handed && u.token == d.token && d.source.same(&r.source) => {
+                                u.token = r.token;
+                                d.token = r.token;
+                                true
+                            }
+                            _ => false,
+                        };
+                        if again {
+                            next = None;
+                        } else {
+                            // Its download starts once the current track is fully fetched (see
+                            // below), so the two never compete for a slow connection. The same
+                            // track again keeps what has been fetched of it, so it is still
+                            // ready the moment it is due.
+                            let kept = next.take().filter(|(old, _)| req.as_ref().is_some_and(|r| r.source.same(&old.source))).and_then(|(_, m)| m);
+                            next = req.map(|r| (r, kept));
+                        }
                     }
                     Cmd::Stop => {
+                        read_out = false;
                         buffering = false;
                         self.out.hold.store(false, Ordering::SeqCst);
                         deck = None;
                         next = None;
+                        tail = None;
                         audible = None;
-                        upcoming = None;
+                        upcoming.clear();
                         draining = false;
                         pending.clear();
                         pending_off = 0;
@@ -767,12 +957,14 @@ impl Worker {
                         }
                     }
                     Cmd::Play { req, start, paused } => {
+                        read_out = false;
                         buffering = false;
                         self.out.hold.store(false, Ordering::SeqCst);
                         deck = None;
                         next = None;
+                        tail = None;
                         audible = None;
-                        upcoming = None;
+                        upcoming.clear();
                         draining = false;
                         pending.clear();
                         pending_off = 0;
@@ -799,10 +991,11 @@ impl Worker {
                                 if start > 0.5 {
                                     let _ = d.seek(start, rate);
                                 }
-                                upcoming = Some(Ctx {
+                                upcoming.push_back(Ctx {
                                     token: req.token,
                                     base: if start > 0.5 { start } else { 0.0 },
                                     start_frame: pushed,
+                                    handed: false,
                                 });
                                 deck = Some(d);
                             }
@@ -814,11 +1007,13 @@ impl Worker {
                         }
                     }
                     Cmd::Seek(secs) => {
+                        // A seek is a jump: whatever was going out under it is gone.
+                        tail = None;
                         if let (Some(d), Some(o)) = (deck.as_mut(), output.as_ref()) {
                             pending.clear();
                             pending_off = 0;
                             self.flush(&mut pushed);
-                            if let Some(u) = upcoming.take() {
+                            for u in upcoming.drain(..) {
                                 emit(Event::Started { token: u.token });
                             }
                             // Seeking past what has been downloaded waits for the network.
@@ -829,14 +1024,14 @@ impl Worker {
                             }
                             match d.seek(secs, o.rate) {
                                 Ok(()) => {
-                                    audible = Some(Ctx { token: d.token, base: secs, start_frame: pushed });
+                                    audible = Some(Ctx { token: d.token, base: secs, start_frame: pushed, handed: false });
                                     emit(Event::Position { token: d.token, secs });
                                 }
                                 Err(e) => {
                                     if !self.interrupt.load(Ordering::SeqCst) {
                                         eprintln!("seek failed: {e}");
                                     }
-                                    audible = Some(Ctx { token: d.token, base: secs, start_frame: pushed });
+                                    audible = Some(Ctx { token: d.token, base: secs, start_frame: pushed, handed: false });
                                 }
                             }
                         }
@@ -865,6 +1060,7 @@ impl Worker {
                     *o = new;
                     eq_seen = 0;
                 }
+                tail = None;
                 pending.clear();
                 pending_off = 0;
                 let consumed = self.out.consumed.load(Ordering::Acquire);
@@ -882,13 +1078,16 @@ impl Worker {
             if g != eq_seen {
                 eq_seen = g;
                 eq.configure(&self.eq.lock().unwrap(), o.rate);
+                if let Some(t) = tail.as_mut() {
+                    t.eq.configure(&self.eq.lock().unwrap(), o.rate);
+                }
             }
 
             let consumed = self.out.consumed.load(Ordering::Acquire);
 
             // ---- a gaplessly queued track has reached the speakers
-            if upcoming.as_ref().map(|u| consumed >= u.start_frame).unwrap_or(false) {
-                let u = upcoming.take().unwrap();
+            while upcoming.front().is_some_and(|u| consumed >= u.start_frame) {
+                let u = upcoming.pop_front().unwrap();
                 emit(Event::Started { token: u.token });
                 audible = Some(u);
                 last_pos = Instant::now() - Duration::from_secs(1);
@@ -942,6 +1141,45 @@ impl Worker {
                 self.out.hold.store(false, Ordering::SeqCst);
             }
 
+            // ---- the following track crossfades in: from here it is the one decoded (and,
+            // once this moment is heard, the one playing), the one before going out under it
+            if pending.is_empty() && tail.is_none() {
+                let wanted = match (deck.as_ref(), next.as_ref()) {
+                    (Some(d), Some((req, media))) => req.crossfade.map(|c| {
+                        let begin = c.begin.unwrap_or(d.length() - c.secs);
+                        (crossfade::due(d.position(), begin), media.as_ref().is_some_and(|(_, p)| ready(p.as_ref())))
+                    }),
+                    _ => None,
+                };
+                match wanted {
+                    // Not ready in time: it follows the usual way, right after the end.
+                    Some((crossfade::Due::Missed, _)) => {
+                        if let Some((req, _)) = next.as_mut() {
+                            req.crossfade = None;
+                        }
+                    }
+                    Some((crossfade::Due::Now, true)) => {
+                        let (req, media) = next.take().expect("checked above");
+                        let c = req.crossfade.expect("checked above");
+                        match open_deck(&req, media.expect("checked above"), o.rate) {
+                            Ok(mut nd) => {
+                                // What it needs is in hand (see `ready`): no wait before it sounds.
+                                nd.started = true;
+                                let mut fresh = Equalizer::default();
+                                fresh.configure(&self.eq.lock().unwrap(), o.rate);
+                                let going = std::mem::replace(&mut eq, fresh);
+                                let old = deck.replace(nd).expect("checked above");
+                                upcoming.push_back(Ctx { token: req.token, base: 0.0, start_frame: pushed, handed: true });
+                                tail = Some(Tail::new(old, going, c, o.rate));
+                                read_out = false;
+                            }
+                            Err(e) => emit(Event::Error { token: req.token, message: e.to_string() }),
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
             // ---- decode more when there is room
             // `blocked`: the ring buffer is full, so there is genuinely nothing to do for a while.
             let blocked = !pending.is_empty();
@@ -953,31 +1191,11 @@ impl Worker {
                         Step::More => {}
                         Step::Interrupted => {}
                         Step::Eof => {
+                            // On to the following track, below.
                             d.finish(&mut pending, &mut eq);
                             deck = None;
                             draining = true;
-                            if let Some((req, media)) = next.take() {
-                                let media = match media {
-                                    Some(m) => Ok(m),
-                                    None => open_source(&req.source, &self.interrupt),
-                                };
-                                match media.and_then(|m| open_deck(&req, m, o.rate)) {
-                                    Ok(nd) => {
-                                        upcoming = Some(Ctx {
-                                            token: req.token,
-                                            base: 0.0,
-                                            start_frame: pushed + (pending.len() / 2) as u64,
-                                        });
-                                        deck = Some(nd);
-                                        draining = false;
-                                    }
-                                    Err(e) => {
-                                        if !self.interrupt.load(Ordering::SeqCst) {
-                                            emit(Event::Error { token: req.token, message: e.to_string() });
-                                        }
-                                    }
-                                }
-                            }
+                            read_out = true;
                         }
                         Step::Failed(message) => {
                             let token = d.token;
@@ -986,12 +1204,50 @@ impl Worker {
                             emit(Event::Error { token, message });
                         }
                     }
+                    // Through a crossfade: the track going out is mixed in under it.
+                    if let Some(t) = tail.as_mut() {
+                        t.mix(&mut pending, 0, &self.interrupt);
+                        if t.over() || deck.is_none() {
+                            tail = None;
+                        }
+                    }
+                }
+            }
+
+            // ---- the track before has been read to its end: the following one starts right
+            // after its last sample. A short one (an ad, a host's few words) is read to its end
+            // within a second or two of starting, sometimes before the player has said what
+            // follows it: that is still in time while its last sound is being heard.
+            if draining && read_out && deck.is_none() {
+                if let Some((req, media)) = next.take() {
+                    let media = match media {
+                        Some(m) => Ok(m),
+                        None => open_source(&req.source, &self.interrupt),
+                    };
+                    match media.and_then(|m| open_deck(&req, m, o.rate)) {
+                        Ok(nd) => {
+                            upcoming.push_back(Ctx {
+                                token: req.token,
+                                base: 0.0,
+                                start_frame: pushed + (pending.len() / 2) as u64,
+                                handed: true,
+                            });
+                            deck = Some(nd);
+                            draining = false;
+                            read_out = false;
+                        }
+                        // Cut short by a command (a seek, say): tried again once it is done,
+                        // instead of the music just stopping.
+                        Err(_) if self.interrupt.load(Ordering::SeqCst) => next = Some((req, None)),
+                        Err(e) => emit(Event::Error { token: req.token, message: e.to_string() }),
+                    }
                 }
             }
 
             // ---- the last track has fully played out
             if draining && deck.is_none() && pending.is_empty() && consumed >= pushed {
                 draining = false;
+                read_out = false;
                 audible = None;
                 emit(Event::Ended);
             }
@@ -1045,6 +1301,8 @@ mod tests {
                 broken: AtomicBool::new(false),
                 consumed: AtomicU64::new(0),
                 tuner: Default::default(),
+                rate: AtomicU32::new(0),
+                over: Mutex::new(None),
             });
             let (mut producer, cons) = rtrb::RingBuffer::new(1024);
             for _ in 0..800 { producer.push(1.0).unwrap(); }
@@ -1081,6 +1339,8 @@ mod tests {
             broken: AtomicBool::new(false),
             consumed: AtomicU64::new(0),
             tuner: Default::default(),
+            rate: AtomicU32::new(0),
+            over: Mutex::new(None),
         });
         let device = cpal::default_host().default_output_device().expect("an output device");
         let supported = device.default_output_config().unwrap();
@@ -1109,11 +1369,13 @@ mod tests {
             broken: AtomicBool::new(false),
             consumed: AtomicU64::new(0),
             tuner: Default::default(),
+            rate: AtomicU32::new(0),
+            over: Mutex::new(None),
         });
         let (mut producer, cons) = rtrb::RingBuffer::new(16);
         producer.push(1.0).unwrap();
         producer.push(-1.0).unwrap();
-        let mut callback = Callback { cons, out: out.clone(), gain: 1.0, step: 0.25, volume_gain: 1.0, volume_step: 0.25, last_l: 0.0, last_r: 0.0, underrun_fade: 0.0, music: noise::Ramp::new(1.0, 1000), hiss: noise::Static::new(1000) };
+        let mut callback = Callback { cons, out: out.clone(), gain: 1.0, step: 0.25, volume_gain: 1.0, volume_step: 0.25, last_l: 0.0, last_r: 0.0, underrun_fade: 0.0, music: noise::Ramp::new(1.0, 1000), hiss: noise::Static::new(1000), rate: 1000, over: over::Mixer::new(1000) };
         let mut samples = [0.0f32; 12];
         callback.fill(&mut samples, 2);
         assert_eq!(samples, [1.0, -1.0, 1.0, -1.0, 0.75, -0.75, 0.5, -0.5, 0.25, -0.25, 0.0, 0.0]);
@@ -1127,5 +1389,166 @@ mod tests {
         out.flush.store(true, Ordering::Release);
         callback.fill(&mut resumed, 2);
         assert_eq!(resumed, [0.0, 0.0]);
+    }
+
+    /// A WAV file of `secs` seconds of a quiet tone, for the engine to play.
+    fn tone(name: &str, secs: f64) -> PathBuf {
+        let rate = 44_100u32;
+        let frames = (secs * rate as f64) as u32;
+        let mut bytes = Vec::with_capacity(44 + frames as usize * 4);
+        let data = frames * 4;
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * 4).to_le_bytes());
+        bytes.extend_from_slice(&4u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data.to_le_bytes());
+        for n in 0..frames {
+            let v = ((n as f32 * 0.05).sin() * 2000.0) as i16;
+            bytes.extend_from_slice(&v.to_le_bytes());
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        let dir = std::env::temp_dir().join(format!("medu-engine-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn file(token: u64, path: &PathBuf, duration: f64) -> TrackReq {
+        TrackReq { token, source: Source::File(path.clone()), gain: 1.0, duration, crossfade: None }
+    }
+
+    /// An engine (on a stand-in sound card) and what it says, but where tracks are.
+    fn engine() -> (Engine, std::sync::mpsc::Receiver<Event>) {
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let engine = Engine::new(move |e| {
+            if !matches!(e, Event::Position { .. }) {
+                let _ = tx.lock().unwrap().send(e);
+            }
+        });
+        (engine, rx)
+    }
+
+    /// What the engine says within `secs` seconds.
+    fn heard(rx: &std::sync::mpsc::Receiver<Event>, secs: f64) -> Vec<String> {
+        let until = Instant::now() + Duration::from_secs_f64(secs);
+        let mut said = Vec::new();
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            match rx.recv_timeout(left) {
+                Ok(Event::Buffering { .. }) => {}
+                Ok(e) => said.push(format!("{e:?}")),
+                Err(_) => break,
+            }
+        }
+        said
+    }
+
+    #[test]
+    fn a_short_item_goes_on_to_what_follows_though_that_was_named_late() {
+        // A studio cut: a host's 3.2 s over the song, then the rest of the song. Being short,
+        // the words are read to their end in about a second, before what follows is known.
+        let (words, rest) = (tone("words.wav", 3.21), tone("rest.wav", 2.0));
+        let (engine, rx) = engine();
+        engine.play(file(1, &words, 3.3), 0.0, false);
+        std::thread::sleep(Duration::from_millis(1800));
+        engine.set_next(Some(file(2, &rest, 2.0)));
+        let said = heard(&rx, 4.0);
+        assert_eq!(said, ["Started { token: 1 }", "Started { token: 2 }", "Ended"], "the station went silent after the words");
+    }
+
+    /// When each track was said to start (seconds after `from`), within `secs`.
+    fn starts(rx: &std::sync::mpsc::Receiver<Event>, from: Instant, secs: f64) -> Vec<(u64, f64)> {
+        let until = from + Duration::from_secs_f64(secs);
+        let mut said = Vec::new();
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            match rx.recv_timeout(left) {
+                Ok(Event::Started { token }) => said.push((token, from.elapsed().as_secs_f64())),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        said
+    }
+
+    fn fading(token: u64, path: &PathBuf, duration: f64, secs: f64, begin: Option<f64>) -> TrackReq {
+        TrackReq { crossfade: Some(crossfade::Crossfade { secs, shape: crossfade::Shape::Equal, begin }), ..file(token, path, duration) }
+    }
+
+    #[test]
+    fn the_next_track_starts_a_crossfade_before_the_end() {
+        let (a, b) = (tone("xa.wav", 3.0), tone("xb.wav", 2.0));
+        let (engine, rx) = engine();
+        let t = Instant::now();
+        engine.play(file(1, &a, 3.0), 0.0, false);
+        engine.set_next(Some(fading(2, &b, 2.0, 1.0, None)));
+        let said = starts(&rx, t, 3.0);
+        assert_eq!(said.iter().map(|s| s.0).collect::<Vec<_>>(), [1, 2], "{said:?}");
+        // The file says it is 3 s long: the next one starts a second before that.
+        assert!((said[1].1 - said[0].1 - 2.0).abs() < 0.3, "{said:?}");
+    }
+
+    #[test]
+    fn a_stations_next_item_starts_when_the_slot_ends_with_the_tail_under_it() {
+        // The item's file runs 1.5 s past its 2 s slot.
+        let (a, b) = (tone("fa.wav", 3.5), tone("fb.wav", 2.0));
+        let (engine, rx) = engine();
+        let t = Instant::now();
+        engine.play(file(1, &a, 3.5), 0.0, false);
+        engine.set_next(Some(fading(2, &b, 2.0, 1.5, Some(2.0))));
+        let said = starts(&rx, t, 3.0);
+        assert_eq!(said.iter().map(|s| s.0).collect::<Vec<_>>(), [1, 2], "{said:?}");
+        assert!((said[1].1 - said[0].1 - 2.0).abs() < 0.3, "{said:?}");
+    }
+
+    #[test]
+    fn a_crossfade_asked_for_too_late_follows_gaplessly_instead() {
+        let (a, b) = (tone("la.wav", 2.0), tone("lb.wav", 1.0));
+        let (engine, rx) = engine();
+        let t = Instant::now();
+        engine.play(file(1, &a, 2.0), 0.0, false);
+        // The ring buffer is filled well past the overlap's place (1 s) by then.
+        let mut said = starts(&rx, t, 0.4);
+        engine.set_next(Some(fading(2, &b, 1.0, 1.0, None)));
+        said.extend(starts(&rx, t, 3.5));
+        assert_eq!(said.iter().map(|s| s.0).collect::<Vec<_>>(), [1, 2], "{said:?}");
+        // After the whole of the first, once, never twice.
+        assert!((said[1].1 - said[0].1 - 2.0).abs() < 0.3, "{said:?}");
+    }
+
+    #[test]
+    fn two_short_items_in_a_row_are_each_announced() {
+        // A jingle and a host's few words after a song: both are read to their end before
+        // the first of them is heard, and each must still say when it starts.
+        let (song, jingle, words) = (tone("song3.wav", 1.0), tone("jingle3.wav", 0.8), tone("words3.wav", 1.0));
+        let (engine, rx) = engine();
+        engine.play(file(1, &song, 1.0), 0.0, false);
+        engine.set_next(Some(file(2, &jingle, 0.8)));
+        let said = heard(&rx, 0.3);
+        assert_eq!(said, ["Started { token: 1 }"]);
+        engine.set_next(Some(file(3, &words, 1.0)));
+        let said = heard(&rx, 3.5);
+        assert_eq!(said, ["Started { token: 2 }", "Started { token: 3 }", "Ended"]);
+    }
+
+    #[test]
+    fn what_follows_asked_for_again_starts_under_its_new_token_and_plays_once() {
+        // The queue is topped up while the words play: what follows them is asked for again,
+        // under a new token, after the engine has already gone on to it.
+        let (words, rest) = (tone("words2.wav", 3.21), tone("rest2.wav", 4.0));
+        let (engine, rx) = engine();
+        engine.play(file(1, &words, 3.3), 0.0, false);
+        engine.set_next(Some(file(2, &rest, 4.0)));
+        std::thread::sleep(Duration::from_millis(1800));
+        engine.set_next(Some(file(3, &rest, 4.0)));
+        let said = heard(&rx, 6.5);
+        assert_eq!(said, ["Started { token: 1 }", "Started { token: 3 }", "Ended"]);
     }
 }

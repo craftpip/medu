@@ -277,14 +277,19 @@ fn run(app: &Rc<App>, cmd: RemoteCommand) {
         RemoteCommand::PlayPause => app.toggle(),
         RemoteCommand::Pause => app.set_playing(false),
         RemoteCommand::Unpause => {
-            if !app.q.borrow().playing {
+            // A station being tried again is already wanted on: toggling would stop that.
+            if !app.q.borrow().playing && !app.fm_waiting() {
                 app.toggle();
             }
         }
         RemoteCommand::Next => app.next(),
         RemoteCommand::Previous => app.previous(),
         RemoteCommand::Seek(s) => app.seek(s),
-        RemoteCommand::Stop => app.stop_playback(),
+        RemoteCommand::Stop => {
+            // A station stopped from elsewhere (it moved to another device) is left whole.
+            app.stop_fm();
+            app.stop_playback();
+        }
         RemoteCommand::SetVolume(v) => app.set_volume_remote(v as f32 / 100.0),
         RemoteCommand::VolumeUp => app.set_volume_remote(app.cfg.borrow().volume + 0.05),
         RemoteCommand::VolumeDown => app.set_volume_remote(app.cfg.borrow().volume - 0.05),

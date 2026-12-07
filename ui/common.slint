@@ -627,6 +627,8 @@ export global Prefs {
     in-out property <int> theme;
     in-out property <int> quality;
     in-out property <bool> normalize: true;
+    // Seconds one track fades into the next as it ends; 0 is off.
+    in-out property <int> crossfade;
     in-out property <bool> eq-enabled;
     in-out property <float> preamp;
     in property <[float]> eq-gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -707,6 +709,10 @@ export global Ctx {
     // What is typed in the playlist picker's search field.
     in-out property <string> filter;
     public function open-track(list: int, index: int, track: TrackRow, in-playlist: bool, x: length, y: length) {
+        // A station's items (the queue lists while live) are not library songs: no song menu.
+        if (Player.live && (list == 6 || list == 10)) {
+            return;
+        }
         self.list = list;
         self.index = index;
         self.track = track;
