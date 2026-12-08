@@ -49,11 +49,11 @@ const CLOCK_EVERY: i64 = 5 * 60_000;
 /// The player is judged against the station's clock this often, and never sooner after it
 /// was moved (ms): a seek has to settle before it can be judged.
 const JUDGE_EVERY: i64 = 10_000;
-/// After the song was moved onto the clock, it is not moved again for this long (ms).
-const AFTER_MOVE: i64 = 30_000;
 /// Further than this (seconds) from the station's clock: put right.
+#[allow(dead_code)]
 const DRIFT_FINE: f64 = DRIFT;
 /// Nor is it put right this close to the item's end (seconds): the next one is due.
+#[allow(dead_code)]
 const NEAR_END: f64 = 3.0;
 /// The player's place must have been heard this many times since it was last judged.
 const JUDGE_SAMPLES: usize = 5;
@@ -75,6 +75,8 @@ pub struct Live {
     /// How far behind the clock (seconds; below 0, ahead) the song at this queue position is
     /// let play, so that it was heard from its start (see `lag_at_start`).
     lag: Option<(usize, f64)>,
+    /// How far behind the clock (seconds) the song at this queue position is heard to run.
+    behind: Option<(usize, f64)>,
     fetching: bool,
     /// The listener wants the station on but it can't be heard (the server can't be reached,
     /// or what was on air couldn't be played): when to tune in again (this device's clock, ms).
@@ -117,6 +119,7 @@ impl Live {
             lengths: Vec::new(),
             fades: Vec::new(),
             lag: None,
+            behind: None,
             fetching: false,
             retry: None,
             told: false,
@@ -232,22 +235,16 @@ pub fn best_offset(samples: &[(i64, i64, i64)]) -> Option<i64> {
     samples.iter().filter(|(asked, _, answered)| answered >= asked).min_by_key(|(asked, _, answered)| answered - asked).map(|(asked, server, answered)| server - (asked + answered) / 2)
 }
 
-/// Whether the player is to be moved, and to where: `off` holds how far (seconds) it was from
-/// where it should be each time it said where it was; `target` is where it should be now in
-/// an item on air for `length` seconds. Only when it is clearly off (the middle of what was
-/// heard, so a stray report doesn't count), and not before the item has begun on the clock
-/// or in its last few seconds.
-pub fn drift_fix(off: &[f64], target: f64, length: f64) -> Option<f64> {
+/// The middle of what was heard (`off`: seconds from where the clock has the song), so a
+/// stray report doesn't count; None with too few to judge by.
+pub fn middle(off: &[f64]) -> Option<f64> {
     if off.len() < JUDGE_SAMPLES {
         return None;
     }
     let mut sorted = off.to_vec();
     sorted.sort_by(f64::total_cmp);
     let n = sorted.len();
-    let middle = if n % 2 == 1 { sorted[n / 2] } else { (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0 };
-    let at = target + middle;
-    let inside = |p: f64| p >= 0.0 && p < length - NEAR_END;
-    (middle.abs() > DRIFT_FINE && inside(target) && inside(at)).then_some(target)
+    Some(if n % 2 == 1 { sorted[n / 2] } else { (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0 })
 }
 
 /// Which of the items over the station to play now (by index), at `server_now`: the first
@@ -739,7 +736,7 @@ impl App {
         // Not while the song is still on its way: a seek then would cut the loading short,
         // and it would never arrive.
         let arrived = self.tuner_heard();
-        let (catch_up, cut, left) = {
+        let (cut, left) = {
             let mut fm = self.fm.borrow_mut();
             // Restored after a restart and not tuned in yet: no clock to keep to.
             let Some(live) = fm.as_mut().filter(|l| !l.starts.is_empty()) else { return };
@@ -750,7 +747,7 @@ impl App {
             let duration = q.current().map(|t| t.duration).unwrap_or(0.0);
             let heard = arrived && q.loaded && q.playing;
             // How far behind the clock this song plays: settled once, as it is first heard.
-            let lag = match (live.lag, expected) {
+            let _lag = match (live.lag, expected) {
                 (Some((at, lag)), _) if at == i => lag,
                 (_, Some(e)) if heard => {
                     // From its start (a song begun part way in, on tuning in, keeps to the clock).
@@ -760,32 +757,16 @@ impl App {
                 }
                 _ => 0.0,
             };
-            // Only within the song: a song this listener can't play leaves a gap before the
-            // next, which is waited out by playing the next one early.
-            // A song that came on too late to be let be is put right at once, in its first
-            // moments, where it is hardly heard: not ten seconds in, as a skip.
-            let most = if q.position < 2.0 && duration > SPOKEN { LATE_SONG } else { DRIFT };
-            // And not again for a while after it was moved: a move costs a moment of loading,
-            // which left it behind once more, to be moved again, and again (heard as lag).
-            let settled = q.position < 2.0 || local_ms() - live.judged >= AFTER_MOVE;
-            let catch_up = expected.map(|e| e - lag).filter(|e| heard && settled && *e >= 0.0 && *e < duration - 2.0 && (e - q.position).abs() > most);
+            // A song that is playing, or starting, is never moved: that is heard as a skip
+            // or as words said twice. One that runs behind the clock gives way to the next
+            // on time instead, losing the last of its end (see `fm_crossfade`).
             // Cut short in the studio: on to the next when its time on air is up.
             let length = live.lengths.get(i).copied().unwrap_or(duration);
             let cut = heard && left > 0 && cut_due(length, duration, q.position);
-            (catch_up, cut.then_some(i + 1), left)
+            (cut.then_some(i + 1), left)
         };
         if let Some(next) = cut {
             self.play_index(next, 0.0, false);
-        } else if let Some(at) = catch_up {
-            eprintln!("MĒDU FM: behind the station's clock at {:.2} s; caught up to {at:.2} s", self.q.borrow().position);
-            if let Some(l) = self.fm.borrow_mut().as_mut() {
-                l.judged = local_ms();
-                l.heard.1.clear();
-            }
-            self.q.borrow_mut().position = at;
-            self.engine.seek(at);
-            self.send_next();
-            self.each_player(|p| p.set_position(at as f32));
         }
         if left <= LOW_WATER {
             self.fm_fetch();
@@ -797,9 +778,20 @@ impl App {
     pub fn fm_crossfade(&self, next: usize) -> Option<Crossfade> {
         let fm = self.fm.try_borrow().ok()?;
         let live = fm.as_ref()?;
-        let (secs, shape) = (*live.fades.get(next)?)?;
-        let begin = *live.lengths.get(next.checked_sub(1)?)?;
-        Some(Crossfade { secs, shape, begin: Some(begin) })
+        let before = next.checked_sub(1)?;
+        let length = *live.lengths.get(before)?;
+        // Running behind the clock (it came on late, or loading held it up): what follows
+        // still comes in when the clock says, that much sooner in this one, which loses the
+        // last of its end instead of ever being moved while it plays.
+        let behind = live.behind.filter(|(at, _)| *at == before).map(|(_, b)| b)
+            .or(live.lag.filter(|(at, _)| *at == before).map(|(_, l)| l)).unwrap_or(0.0).clamp(0.0, LATE_OK);
+        let begin = (length - behind).max(1.0);
+        match *live.fades.get(next)? {
+            Some((secs, shape)) => Some(Crossfade { secs, shape, begin: Some(begin) }),
+            // No overlap planned: a short one, only so that it can start on time.
+            None if behind > 0.4 => Some(Crossfade { secs: 1.0, shape: Shape::Equal, begin: Some(begin) }),
+            None => None,
+        }
     }
 
     /// Every few minutes while a station is on: the server's clock again, so this device
@@ -869,15 +861,17 @@ impl App {
             }
             let off = std::mem::take(&mut live.heard.1);
             live.judged = now;
-            let fix = drift_fix(&off, target, length);
-            fix
+            // Never moved while it plays (a move is heard). How far behind it runs is noted,
+            // and what follows is told to come in when the clock says, over its end.
+            let _ = length;
+            let Some(behind) = middle(&off).map(|m| (lag - m).clamp(0.0, LATE_OK)) else { return };
+            let told = live.behind.filter(|(at, _)| *at == i).map(|(_, b)| b).unwrap_or(lag.max(0.0));
+            live.behind = Some((i, behind));
+            (behind - told).abs() > 0.4
         };
-        if let Some(at) = fix {
-            eprintln!("MĒDU FM: off the station's clock at {secs:.2} s; moved to {at:.2} s");
-            self.q.borrow_mut().position = at;
-            self.engine.seek(at);
+        if fix {
+            eprintln!("MĒDU FM: {secs:.2} s in, behind the station's clock; the next comes in on time over its end");
             self.send_next();
-            self.each_player(|p| p.set_position(at as f32));
         }
     }
 
@@ -1221,24 +1215,12 @@ mod tests {
     }
 
     #[test]
-    fn the_player_is_put_back_on_the_clock_only_when_clearly_off() {
-        // 0.5 s behind, every time: back to where it should be.
-        assert_eq!(drift_fix(&[-3.5; 8], 60.0, 200.0), Some(60.0));
-        assert_eq!(drift_fix(&[-0.5; 8], 60.0, 200.0), None);
-        // Ahead as well.
-        assert_eq!(drift_fix(&[3.6, 3.5, 3.55, 3.52, 3.5], 60.0, 200.0), Some(60.0));
-        // Within 350 ms: let be.
-        assert_eq!(drift_fix(&[0.3, -0.2, 0.1, 0.25, 0.0], 60.0, 200.0), None);
+    fn how_far_off_the_clock_is_the_middle_of_what_was_heard() {
+        assert_eq!(middle(&[-0.5; 8]), Some(-0.5));
         // One stray report among good ones doesn't count.
-        assert_eq!(drift_fix(&[0.05, 0.1, 4.0, 0.0, 0.08], 60.0, 200.0), None);
+        assert_eq!(middle(&[0.05, 0.1, 4.0, 0.0, 0.08]), Some(0.08));
         // Too few reports to judge by.
-        assert_eq!(drift_fix(&[-0.5; 4], 60.0, 200.0), None);
-        // Not in an item's last seconds (the next is due), nor before it has begun on the clock.
-        assert_eq!(drift_fix(&[-0.5; 8], 197.5, 200.0), None);
-        assert_eq!(drift_fix(&[1.0; 8], 196.5, 200.0), None);
-        assert_eq!(drift_fix(&[-0.5; 8], -1.0, 200.0), None);
-        // A song the studio cut short ends at its time on air.
-        assert_eq!(drift_fix(&[-0.5; 8], 30.0, 32.0), None);
+        assert_eq!(middle(&[-0.5; 4]), None);
     }
 
     fn over(id: &str, start: i64, seconds: f64) -> Over {
