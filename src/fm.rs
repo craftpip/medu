@@ -28,7 +28,7 @@ const SPOKEN: f64 = 90.0;
 const LATE_OK: f64 = 8.0;
 /// A song that starts up to this late (seconds) plays on that far behind the clock: moving
 /// it would be heard as a skip, and a file is rarely exactly as long as it is listed.
-const LATE_SONG: f64 = 1.0;
+const LATE_SONG: f64 = DRIFT;
 /// Tuning in with this little (seconds) left of the item on air: the next one instead, from
 /// its start, a moment early. It is fetched at once and heard whole. (The server gives a
 /// studio change a few seconds' notice, then asks everyone tuned in to tune in again.)
@@ -49,8 +49,10 @@ const CLOCK_EVERY: i64 = 5 * 60_000;
 /// The player is judged against the station's clock this often, and never sooner after it
 /// was moved (ms): a seek has to settle before it can be judged.
 const JUDGE_EVERY: i64 = 10_000;
+/// After the song was moved onto the clock, it is not moved again for this long (ms).
+const AFTER_MOVE: i64 = 30_000;
 /// Further than this (seconds) from the station's clock: put right.
-const DRIFT_FINE: f64 = 0.35;
+const DRIFT_FINE: f64 = DRIFT;
 /// Nor is it put right this close to the item's end (seconds): the next one is due.
 const NEAR_END: f64 = 3.0;
 /// The player's place must have been heard this many times since it was last judged.
@@ -763,7 +765,10 @@ impl App {
             // A song that came on too late to be let be is put right at once, in its first
             // moments, where it is hardly heard: not ten seconds in, as a skip.
             let most = if q.position < 2.0 && duration > SPOKEN { LATE_SONG } else { DRIFT };
-            let catch_up = expected.map(|e| e - lag).filter(|e| heard && *e >= 0.0 && *e < duration - 2.0 && (e - q.position).abs() > most);
+            // And not again for a while after it was moved: a move costs a moment of loading,
+            // which left it behind once more, to be moved again, and again (heard as lag).
+            let settled = q.position < 2.0 || local_ms() - live.judged >= AFTER_MOVE;
+            let catch_up = expected.map(|e| e - lag).filter(|e| heard && settled && *e >= 0.0 && *e < duration - 2.0 && (e - q.position).abs() > most);
             // Cut short in the studio: on to the next when its time on air is up.
             let length = live.lengths.get(i).copied().unwrap_or(duration);
             let cut = heard && left > 0 && cut_due(length, duration, q.position);
@@ -1142,7 +1147,7 @@ mod tests {
         assert_eq!(lag_at_start(LATE_OK + 1.0, 20.0), None);
         // A song makes up a lag of more than DRIFT by starting that far in.
         assert_eq!(lag_at_start(0.8, 200.0), Some(0.8));
-        assert_eq!(lag_at_start(2.0, 200.0), None);
+        assert_eq!(lag_at_start(2.0, 200.0), Some(2.0));
         assert_eq!(lag_at_start(3.5, 200.0), None);
         // Early (the previous song was shorter than listed): never back to replay the opening.
         assert_eq!(lag_at_start(-5.0, 200.0), Some(-5.0));
@@ -1218,9 +1223,10 @@ mod tests {
     #[test]
     fn the_player_is_put_back_on_the_clock_only_when_clearly_off() {
         // 0.5 s behind, every time: back to where it should be.
-        assert_eq!(drift_fix(&[-0.5; 8], 60.0, 200.0), Some(60.0));
+        assert_eq!(drift_fix(&[-3.5; 8], 60.0, 200.0), Some(60.0));
+        assert_eq!(drift_fix(&[-0.5; 8], 60.0, 200.0), None);
         // Ahead as well.
-        assert_eq!(drift_fix(&[0.6, 0.5, 0.55, 0.52, 0.5], 60.0, 200.0), Some(60.0));
+        assert_eq!(drift_fix(&[3.6, 3.5, 3.55, 3.52, 3.5], 60.0, 200.0), Some(60.0));
         // Within 350 ms: let be.
         assert_eq!(drift_fix(&[0.3, -0.2, 0.1, 0.25, 0.0], 60.0, 200.0), None);
         // One stray report among good ones doesn't count.
