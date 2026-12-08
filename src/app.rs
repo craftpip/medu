@@ -1452,6 +1452,8 @@ impl App {
             return;
         }
         self.load_playlists();
+        // Until each shelf has its answer, an empty one shows its outline.
+        self.ui.global::<Lib>().set_home_loading(true);
         self.task(|app| async move {
             app.load_suggestions();
             let (c1, c2, c4, c5) = (c.clone(), c.clone(), c.clone(), c.clone());
@@ -1474,6 +1476,7 @@ impl App {
             if let Some(Ok(items)) = artists.await {
                 app.set_cards(&app.cards.home_artists, &items);
             }
+            app.ui.global::<Lib>().set_home_loading(false);
         });
     }
 
@@ -1482,6 +1485,7 @@ impl App {
         let Some(c) = self.online() else { return };
         let generation = self.suggestions_gen.get() + 1;
         self.suggestions_gen.set(generation);
+        self.ui.global::<Lib>().set_suggestions_loading(true);
         self.task(|app| async move {
             let result = app
                 .bg(async move {
@@ -1498,6 +1502,7 @@ impl App {
             if app.suggestions_gen.get() != generation {
                 return;
             }
+            app.ui.global::<Lib>().set_suggestions_loading(false);
             if let Some(Ok((tracks, for_you))) = result {
                 app.ui.global::<Lib>().set_suggestions_title(if for_you { "For you" } else { "Suggestions" }.into());
                 app.set_list(L_RECENT, tracks, false);

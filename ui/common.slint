@@ -443,6 +443,10 @@ export global Lib {
     in property <[TrackRow]> home-top;        // 8
     in property <[TrackRow]> home-recent;     // 9
     in property <string> suggestions-title: "Suggestions";
+    // Home is still asking for its shelves, or for its suggestions: an empty one shows its
+    // outline meanwhile, so nothing below it moves when it arrives.
+    in property <bool> home-loading;
+    in property <bool> suggestions-loading;
     in property <[TrackRow]> radio-tracks;    // 12
     // Radios from what you're into (MĒDU Server taste), ones you made, recent ones
     // (Home) and the one a search offers.

@@ -470,6 +470,71 @@ export component ShelfTitle inherits HorizontalLayout {
     }
 }
 
+// The outline of something still loading: a soft block that breathes.
+component Bone inherits Rectangle {
+    background: Theme.raised;
+    border-radius: 6px;
+    opacity: 0.55 + 0.45 * Math.sin(360deg * mod(animation-tick(), 1.6s) / 1.6s) * 0.5;
+}
+
+// A shelf of cards that is still loading, the size the real one will be.
+export component ShelfBones inherits VerticalLayout {
+    spacing: 8px;
+    HorizontalLayout {
+        padding-left: 20px;
+        alignment: start;
+        height: 24px;
+        VerticalLayout {
+            alignment: center;
+            Bone { width: 130px; height: 12px; }
+        }
+    }
+
+    Rectangle {
+        height: 164px + 44px;
+        clip: true;
+        for i in 12: Rectangle {
+            x: 20px + i * (164px + 12px);
+            y: 0;
+            width: 164px;
+            height: 164px + 44px;
+            Bone { x: 0; y: 0; width: 164px; height: 164px; border-radius: 10px; }
+            Bone { x: 0; y: 174px; width: 120px; height: 10px; }
+            Bone { x: 0; y: 191px; width: 76px; height: 9px; }
+        }
+    }
+}
+
+// Three rows of tracks, in columns, that are still loading.
+export component RowBones inherits VerticalLayout {
+    in property <length> col-width: 300px;
+    in property <length> title-gap: 4px;
+    spacing: root.title-gap;
+    HorizontalLayout {
+        padding-left: 20px;
+        alignment: start;
+        height: 24px;
+        VerticalLayout {
+            alignment: center;
+            Bone { width: 110px; height: 12px; }
+        }
+    }
+
+    Rectangle {
+        height: 3 * 56px;
+        clip: true;
+        for i in 12: Rectangle {
+            x: 20px + floor(i / 3) * (root.col-width + 20px);
+            y: mod(i, 3) * 56px;
+            width: root.col-width;
+            height: 56px;
+            Bone { x: 8px; y: 8px; width: 40px; height: 40px; }
+            Bone { x: 60px; y: 15px; width: min(190px, root.col-width - 90px); height: 10px; }
+            Bone { x: 60px; y: 33px; width: min(120px, root.col-width - 140px); height: 9px; }
+        }
+    }
+}
+
 export component Shelf inherits VerticalLayout {
     in property <string> title;
     in property <[Card]> cards;
@@ -1114,6 +1179,9 @@ export component HomePage inherits Rectangle {
                     }
                 }
             }
+            if section.id == "suggestions" && Lib.home-recent.length == 0 && Lib.suggestions-loading: RowBones {
+                col-width: root.col-width;
+            }
             if section.id == "recent-radios" && Lib.recent-radios.length > 0: VerticalLayout {
                 spacing: 4px;
                 ShelfTitle {
@@ -1178,6 +1246,10 @@ export component HomePage inherits Rectangle {
                     }
                 }
             }
+            if ((section.id == "new-releases" && Lib.home-new.length == 0)
+                || (section.id == "recently-added" && Lib.home-latest.length == 0)
+                || (section.id == "random" && Lib.home-random.length == 0)
+                || (section.id == "new-artists" && Lib.home-artists.length == 0)) && Lib.home-loading: ShelfBones { }
             if section.id == "new-releases" && Lib.home-new.length > 0: Shelf {
                 slot: si;
                 title: "New Releases";
@@ -1205,7 +1277,7 @@ export component HomePage inherits Rectangle {
                 height: 180px;
                 text: "All home sections are hidden.\nShow them in Settings → Home.";
             }
-            if Prefs.dashboard-visible.length > 0 && Lib.home-latest.length == 0 && Lib.home-random.length == 0 && Lib.playlists.length == 0: Empty {
+            if Prefs.dashboard-visible.length > 0 && !Lib.home-loading && Lib.home-latest.length == 0 && Lib.home-random.length == 0 && Lib.playlists.length == 0: Empty {
                 height: 300px;
                 text: Nav.loading ? "Loading your library…" : "Your music library is empty";
             }
