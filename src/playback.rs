@@ -196,6 +196,9 @@ impl App {
             let token = q.new_token();
             let track = q.tracks[i].clone();
             let crossfade = self.crossfade_into(&q, i);
+            if q.live {
+                eprintln!("MĒDU FM: next is \"{}\", asked for with {:?}", track.title, crossfade);
+            }
             self.request(&track, token).map(|r| (TrackReq { crossfade, ..r }, i))
         });
         match req {
@@ -352,9 +355,13 @@ impl App {
             }
             q.playing = playing;
         }
+        if resumed_live {
+            // Back to where the station has got to, before it sounds again: the listener
+            // asked for it, so this move is not one made behind their back.
+            self.fm_after_pause();
+        }
         self.engine.set_paused(!playing);
         if resumed_live {
-            // Back to where the station has got to.
             self.fm_keep_up();
         }
         self.playing_changed();

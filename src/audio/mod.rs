@@ -1153,14 +1153,18 @@ impl Worker {
                 };
                 match wanted {
                     // Not ready in time: it follows the usual way, right after the end.
-                    Some((crossfade::Due::Missed, _)) => {
-                        if let Some((req, _)) = next.as_mut() {
+                    Some((crossfade::Due::Missed, was_ready)) => {
+                        if let (Some(d), Some((req, _))) = (deck.as_ref(), next.as_mut()) {
+                            eprintln!("MĒDU crossfade: missed at {:.2} s (the next track was {}); it follows at the end instead", d.position(), if was_ready { "ready" } else { "not loaded in time" });
                             req.crossfade = None;
                         }
                     }
                     Some((crossfade::Due::Now, true)) => {
                         let (req, media) = next.take().expect("checked above");
                         let c = req.crossfade.expect("checked above");
+                        if let Some(d) = deck.as_ref() {
+                            eprintln!("MĒDU crossfade: the next comes in at {:.2} s of {:.2} s, over {:.1} s ({:?})", d.position(), d.length(), c.secs, c.shape);
+                        }
                         match open_deck(&req, media.expect("checked above"), o.rate) {
                             Ok(mut nd) => {
                                 // What it needs is in hand (see `ready`): no wait before it sounds.

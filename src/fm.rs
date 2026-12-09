@@ -773,6 +773,34 @@ impl App {
         }
     }
 
+    /// Playing again after a pause: the song goes to where the station's clock has it now
+    /// (the only time a song is moved, and the listener asked for it). Without this it would
+    /// play on from where it was paused, behind the station by as long as the pause.
+    pub fn fm_after_pause(self: &Rc<Self>) {
+        let at = {
+            let mut fm = self.fm.borrow_mut();
+            let Some(live) = fm.as_mut().filter(|l| !l.starts.is_empty()) else { return };
+            let q = self.q.borrow();
+            let Some(i) = q.index else { return };
+            let Some(start) = live.starts.get(i).copied() else { return };
+            let duration = q.current().map(|t| t.duration).unwrap_or(0.0);
+            let at = position_in(start, local_ms() + live.offset);
+            if !(at >= 0.0 && at < duration - 2.0) || (at - q.position).abs() < 0.5 {
+                return;
+            }
+            live.lag = Some((i, 0.0));
+            live.behind = None;
+            live.judged = local_ms();
+            live.heard.1.clear();
+            at
+        };
+        eprintln!("MĒDU FM: playing again after a pause: on to {at:.2} s, where the station is");
+        self.q.borrow_mut().position = at;
+        self.engine.seek(at);
+        self.send_next();
+        self.each_player(|p| p.set_position(at as f32));
+    }
+
     /// How the station's item at queue position `next` comes in over the one before, as the
     /// server has it: when that one's time on air is up, its tail going on under the new one.
     pub fn fm_crossfade(&self, next: usize) -> Option<Crossfade> {
