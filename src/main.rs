@@ -1007,6 +1007,9 @@ fn settings_changed(app: &Rc<App>) {
     }
     if cfg.device_name != old_name || cfg.remote_control != old_remote {
         jellyfin::set_device_name(&cfg.device_name);
+        if cfg.device_name != old_name {
+            app.toast(format!("This computer is now called {}", jellyfin::device_name()));
+        }
         // A new name or setting only reaches the server with a new session.
         if !cfg.offline {
             app.remote_start();

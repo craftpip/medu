@@ -1851,16 +1851,29 @@ component SettingsPage inherits Rectangle {
                     footer: "On a MĒDU Server your other devices can see what plays here, control it and move music to it.";
                     SettingRow {
                         title: "Device Name";
-                        note: "How this computer shows up on your other devices.";
-                        LineEdit {
-                            width: 200px;
-                            text: Prefs.device-name;
-                            placeholder-text: Prefs.default-device-name;
-                            edited(t) => {
-                                Prefs.device-name = t;
+                        note: name-field.text == Prefs.device-name
+                            ? "How this computer shows up on your other devices. Saved."
+                            : "Not saved yet: press Enter or Save.";
+                        HorizontalLayout {
+                            spacing: 8px;
+                            name-field := LineEdit {
+                                width: 200px;
+                                text: Prefs.device-name;
+                                placeholder-text: Prefs.default-device-name;
+                                accepted => {
+                                    Prefs.device-name = self.text;
+                                    Prefs.changed();
+                                }
                             }
-                            accepted => {
-                                Prefs.changed();
+                            if name-field.text != Prefs.device-name: Pill {
+                                height: 30px;
+                                text: "Save";
+                                has-icon: false;
+                                primary: true;
+                                clicked => {
+                                    Prefs.device-name = name-field.text;
+                                    Prefs.changed();
+                                }
                             }
                         }
                     }
