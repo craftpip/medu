@@ -77,6 +77,8 @@ pub struct Live {
     lag: Option<(usize, f64)>,
     /// How far behind the clock (seconds) the song at this queue position is heard to run.
     behind: Option<(usize, f64)>,
+    /// When it was last moved to the clock on playing again after a pause (ms).
+    rejoined: i64,
     fetching: bool,
     /// The listener wants the station on but it can't be heard (the server can't be reached,
     /// or what was on air couldn't be played): when to tune in again (this device's clock, ms).
@@ -120,6 +122,7 @@ impl Live {
             fades: Vec::new(),
             lag: None,
             behind: None,
+            rejoined: 0,
             fetching: false,
             retry: None,
             told: false,
@@ -785,9 +788,11 @@ impl App {
             let Some(start) = live.starts.get(i).copied() else { return };
             let duration = q.current().map(|t| t.duration).unwrap_or(0.0);
             let at = position_in(start, local_ms() + live.offset);
-            if !(at >= 0.0 && at < duration - 2.0) || (at - q.position).abs() < 0.5 {
+            // Once: the player says "playing" again a moment after the move, as it loads.
+            if !(at >= 0.0 && at < duration - 2.0) || (at - q.position).abs() < 1.0 || local_ms() - live.rejoined < 5_000 {
                 return;
             }
+            live.rejoined = local_ms();
             live.lag = Some((i, 0.0));
             live.behind = None;
             live.judged = local_ms();
@@ -811,8 +816,7 @@ impl App {
         // Running behind the clock (it came on late, or loading held it up): what follows
         // still comes in when the clock says, that much sooner in this one, which loses the
         // last of its end instead of ever being moved while it plays.
-        let behind = live.behind.filter(|(at, _)| *at == before).map(|(_, b)| b)
-            .or(live.lag.filter(|(at, _)| *at == before).map(|(_, l)| l)).unwrap_or(0.0).clamp(0.0, LATE_OK);
+        let behind = live.behind.filter(|(at, _)| *at == before).map(|(_, b)| b).unwrap_or(0.0).clamp(0.0, LATE_OK);
         let begin = (length - behind).max(1.0);
         match *live.fades.get(next)? {
             Some((secs, shape)) => Some(Crossfade { secs, shape, begin: Some(begin) }),
@@ -892,13 +896,17 @@ impl App {
             // Never moved while it plays (a move is heard). How far behind it runs is noted,
             // and what follows is told to come in when the clock says, over its end.
             let _ = length;
-            let Some(behind) = middle(&off).map(|m| (lag - m).clamp(0.0, LATE_OK)) else { return };
-            let told = live.behind.filter(|(at, _)| *at == i).map(|(_, b)| b).unwrap_or(lag.max(0.0));
+            let Some(really) = middle(&off).map(|m| lag - m) else { return };
+            // A little behind (it took a moment to load, or came on a little late) is let
+            // be: the song plays to its end, and what follows is that little late too. Only
+            // well behind does the next come in over its end, to get back to the clock.
+            let behind = if really > DRIFT { really.min(LATE_OK) } else { 0.0 };
+            let told = live.behind.filter(|(at, _)| *at == i).map(|(_, b)| b).unwrap_or(0.0);
             live.behind = Some((i, behind));
-            (behind - told).abs() > 0.4
+            ((behind - told).abs() > 0.4).then_some((really, behind))
         };
-        if fix {
-            eprintln!("MĒDU FM: {secs:.2} s in, behind the station's clock; the next comes in on time over its end");
+        if let Some((really, behind)) = fix {
+            eprintln!("MĒDU FM: {secs:.2} s in, {really:.2} s behind the station's clock; the next comes in {behind:.2} s before this one's end");
             self.send_next();
         }
     }
