@@ -180,6 +180,13 @@ export component ShowView inherits Rectangle {
     property <bool> controls: Show.awake || Show.menu-open;
     // A press on the backdrop: the window is dragged about, as the mini player is.
     callback drag();
+    // A double click on the backdrop (the cover, or Orbits): maximised, or back to its size.
+    callback maximize();
+    // The last press on the backdrop, to tell a double click. Each press starts a move of the
+    // window, which takes the pointer, so the touch area never sees a click of its own.
+    property <duration> last-press: -10s;
+    property <length> press-x;
+    property <length> press-y;
     property <string> track: Player.track-id;
     changed track => {
         Show.track-changed();
@@ -205,7 +212,16 @@ export component ShowView inherits Rectangle {
                     Show.awake = true;
                     idle.restart();
                 } else if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left && !Show.menu-open) {
-                    root.drag();
+                    if (animation-tick() - root.last-press < 450ms && abs(self.mouse-x - root.press-x) < 8px && abs(self.mouse-y - root.press-y) < 8px) {
+                        // The second press: no move, so its release comes back as usual.
+                        root.last-press = -10s;
+                        root.maximize();
+                    } else {
+                        root.last-press = animation-tick();
+                        root.press-x = self.mouse-x;
+                        root.press-y = self.mouse-y;
+                        root.drag();
+                    }
                 }
             }
             clicked => {
