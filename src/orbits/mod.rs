@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 /// Its place in `Show.styles`.
 pub const STYLE: i32 = 1;
-/// Frames a second.
-const FRAME: Duration = Duration::from_millis(33);
+/// One frame: 60 a second, as smooth as most displays show.
+const FRAME: Duration = Duration::from_micros(16_667);
 /// The most pixels it draws; a larger window shows it scaled up.
 const MAX_PIXELS: u32 = 300_000;
 
