@@ -1318,7 +1318,7 @@ component Inspector inherits Rectangle {
                     Text {
                         x: 0;
                         width: parent.width;
-                        text: Player.buffering ? "Buffering…" : Player.live ? Player.live-name : Player.album != "" ? Player.artist + " · " + Player.album : Player.artist;
+                        text: Player.live ? Player.live-name : Player.album != "" ? Player.artist + " · " + Player.album : Player.artist;
                         color: at.has-hover && !Player.live ? Theme.text : Theme.text-dim;
                         font-size: 11px;
                         overflow: elide;
@@ -2401,7 +2401,7 @@ component MiniView inherits Rectangle {
                     }
                     line := Text {
                         width: parent.width;
-                        text: Tuner.on ? root.dial-reading + " MHz" + (Tuner.station != "" ? "  ·  " + Tuner.station : "") : Player.buffering ? "Buffering…" : Player.live ? Player.live-name : Player.album != "" ? Player.artist + "  ·  " + Player.album : Player.artist;
+                        text: Tuner.on ? root.dial-reading + " MHz" + (Tuner.station != "" ? "  ·  " + Tuner.station : "") : Player.live ? Player.live-name : Player.album != "" ? Player.artist + "  ·  " + Player.album : Player.artist;
                         color: artist.has-hover && Player.artist-id != "" && !Player.live ? #ffffff : #ffffffa8;
                         font-size: 13px;
                         horizontal-alignment: center;
