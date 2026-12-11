@@ -1,7 +1,11 @@
-// Audio-only ScreenCaptureKit bridge. stdout: READY\n followed by 48 kHz stereo S16LE.
+// Audio-only ScreenCaptureKit bridge. stdout: one line, then (after READY) 48 kHz stereo S16LE.
+// The line is READY, DENIED (Screen & System Audio Recording is off), RESTART (it is on, but
+// ScreenCaptureKit still declines until MĒDU restarts) or ERROR <code>\t<domain>\t<message>.
+// The Rust side (mac_permission.rs) turns it into words for the listener.
 import Foundation
 import ScreenCaptureKit
 import AVFoundation
+import CoreGraphics
 
 @available(macOS 13.0, *)
 final class AudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
@@ -79,6 +83,25 @@ final class AudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 }
 
+/// The first line, for the Rust side.
+func reply(_ line: String) {
+    FileHandle.standardOutput.write(Data((line + "\n").utf8))
+}
+
+/// Report `error` on the first line (and in the log), then stop.
+func report(_ error: Error, permitted: Bool) -> Never {
+    let ns = error as NSError
+    // The user declined, yet the permission check passed: macOS applies a new grant only
+    // after the app restarts.
+    if ns.domain == SCStreamErrorDomain && ns.code == SCStreamError.Code.userDeclined.rawValue {
+        reply(permitted ? "RESTART" : "DENIED")
+        exit(permitted ? 3 : 2)
+    }
+    let message = ns.localizedDescription.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\t", with: " ")
+    reply("ERROR \(ns.code)\t\(ns.domain)\t\(message)")
+    fail(message)
+}
+
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data(("MĒDU Echo: \(message). Allow Screen & System Audio Recording in System Settings → Privacy & Security, then retry.\n").utf8))
     exit(1)
@@ -88,6 +111,16 @@ func fail(_ message: String) -> Never {
 struct Main {
     static func main() async {
         guard #available(macOS 13.0, *) else { fail("macOS 13 or later is required") }
+        // Check the permission first. On the first try of a run MĒDU lets us ask: that puts
+        // MĒDU in System Settings' list and shows macOS's prompt.
+        var permitted = CGPreflightScreenCaptureAccess()
+        if !permitted && ProcessInfo.processInfo.environment["MEDU_ECHO_ASK"] == "1" {
+            permitted = CGRequestScreenCaptureAccess() || CGPreflightScreenCaptureAccess()
+        }
+        if !permitted {
+            reply("DENIED")
+            exit(2)
+        }
         let capture = AudioCapture()
         do {
             try await capture.start()
@@ -95,6 +128,6 @@ struct Main {
             _ = await Task.detached { FileHandle.standardInput.readDataToEndOfFile() }.value
             try? await capture.stream?.stopCapture()
             withExtendedLifetime(capture) {}
-        } catch { fail(error.localizedDescription) }
+        } catch { report(error, permitted: permitted) }
     }
 }

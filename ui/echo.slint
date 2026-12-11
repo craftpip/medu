@@ -39,9 +39,13 @@ export global Echo {
     in property <bool> setup-visible;
     in property <bool> setup-busy;
     in property <bool> setup-retry;
+    // macOS: the permission is (most likely) on, but applies only once MĒDU is reopened.
+    in property <bool> setup-restart;
     in property <string> setup-message;
     callback setup-continue();
     callback setup-settings();
+    // Quit and open MĒDU again.
+    callback setup-reopen();
     callback setup-cancel();
 
     // Settings
@@ -637,11 +641,18 @@ export component EchoSetup inherits Rectangle {
         Text { text: "System audio only. Your microphone stays off."; color: Theme.text-faint; font-size: 11px; }
         if Echo.setup-busy: Text { text: "Waiting for macOS audio permission…"; color: Theme.text-dim; }
         Pill { width: root.width - 40px; has-icon: false; text: "Open System Settings"; clicked => { Echo.setup-settings(); } }
+        if Echo.setup-restart && !Echo.setup-busy: Pill {
+            width: root.width - 40px;
+            has-icon: false;
+            text: "Reopen MĒDU";
+            primary: true;
+            clicked => { Echo.setup-reopen(); }
+        }
         Pill {
             width: root.width - 40px;
             has-icon: false;
             text: Echo.setup-busy ? "Waiting…" : (Echo.setup-retry ? "Try Again" : "Allow Audio Capture");
-            primary: true;
+            primary: !Echo.setup-restart;
             clicked => { if !Echo.setup-busy { Echo.setup-continue(); } }
         }
         if !Echo.setup-busy: Pill { width: root.width - 40px; has-icon: false; text: "Cancel"; clicked => { Echo.setup-cancel(); } }

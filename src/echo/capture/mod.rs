@@ -9,6 +9,10 @@
 mod pipewire;
 #[cfg(target_os = "macos")]
 mod macos;
+/// The macOS helper's replies and what to tell the listener (tested everywhere).
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub mod mac_permission;
 
 /// What to send.
 #[derive(Clone, Debug, PartialEq, Eq)]

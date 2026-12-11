@@ -123,6 +123,9 @@ struct Ctl {
     setup_done: bool,
     #[cfg(target_os = "macos")]
     setup_pending: Option<(Option<Vec<String>>, capture::Source)>,
+    /// The listener went to System Settings from the setup panel during this run.
+    #[cfg(target_os = "macos")]
+    opened_settings: bool,
     targets: Vec<Target>,
     checked: Vec<String>,
     apps: Vec<String>,
@@ -177,11 +180,13 @@ pub fn init(app: &Rc<App>) {
         }));
         e.on_setup_settings(|| with_app(|app| {
             if !echo_ready(app) { return; }
+            ctl(|c| c.opened_settings = true);
             if let Err(err) = std::process::Command::new("/usr/bin/open")
-                .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture").spawn() {
+                .arg(capture::mac_permission::SETTINGS_URL).spawn() {
                 app.toast(format!("Couldn't open System Settings: {err}"));
             }
         }));
+        e.on_setup_reopen(|| with_app(reopen));
     }
     load_prefs(app);
     e.on_changed(|| with_app(save_prefs));
@@ -874,6 +879,24 @@ fn echo_ready(app: &Rc<App>) -> bool {
             c.up.load(Ordering::Relaxed) && c.control_key == client_key(&client)))
 }
 
+/// Quit and open MĒDU again, so macOS applies a permission just given (Screen & System
+/// Audio Recording takes effect only in a new run).
+#[cfg(target_os = "macos")]
+fn reopen(app: &Rc<App>) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    // The app bundle when there is one; else (a development build) the program itself.
+    let (path, open) = match capture::mac_permission::bundle_of(&exe) {
+        Some(bundle) => (bundle, "/usr/bin/open \"$1\""),
+        None => (exe, "\"$1\" >/dev/null 2>&1 &"),
+    };
+    // Waits for this run to end first, so the new one is a fresh start.
+    let script = format!("while kill -0 {} 2>/dev/null; do sleep 0.2; done; {open}", std::process::id());
+    match std::process::Command::new("/bin/sh").arg("-c").arg(script).arg("medu-reopen").arg(&path).spawn() {
+        Ok(_) => app.quit(),
+        Err(err) => app.toast(format!("Couldn't reopen MĒDU: {err}. Quit and open it again.")),
+    }
+}
+
 /// Start streaming this computer's sound to `to` (`None` = all my devices).
 pub fn start_sending(app: &Rc<App>, to: Option<Vec<String>>, source: capture::Source) {
     if !echo_ready(app) {
@@ -893,6 +916,7 @@ pub fn start_sending(app: &Rc<App>, to: Option<Vec<String>>, source: capture::So
             ctl(|c| c.setup_pending = Some((to, source)));
             let e = app.ui.global::<Echo>();
             e.set_setup_retry(false);
+            e.set_setup_restart(false);
             e.set_setup_message("Send this Mac’s sound to your other MĒDU devices. macOS needs your permission first.\n\n1. Choose Allow Audio Capture.\n2. Approve the macOS recording prompt.\n3. If permission is denied, open System Settings below, enable recording, then try again.".into());
             e.set_setup_visible(true);
             return;
@@ -924,15 +948,24 @@ pub fn start_sending(app: &Rc<App>, to: Option<Vec<String>>, source: capture::So
                     start_captured(&app, to, source, cap, cons);
                 }
                 failure => {
-                    match failure {
+                    match &failure {
                         Some(Ok(Err(err))) => eprintln!("echo: macOS capture: {err:#}"),
                         Some(Err(err)) => eprintln!("echo: capture worker: {err}"),
                         _ => eprintln!("echo: capture worker stopped"),
                     }
+                    use capture::mac_permission::{advice, Action, Problem};
+                    let problem = match &failure {
+                        Some(Ok(Err(err))) => err.downcast_ref::<Problem>().cloned(),
+                        _ => None,
+                    }
+                    .unwrap_or_else(|| Problem::Failed("The part of MĒDU that captures sound stopped before it started. Try again.".into()));
+                    let advice = advice(&problem, ctl(|c| c.opened_settings));
                     ctl(|c| { c.setup_done = false; c.setup_pending = Some((to, source)); });
                     e.set_setup_visible(true);
                     e.set_setup_retry(true);
-                    e.set_setup_message("Audio capture needs your attention.\n\n1. Open System Settings → Privacy & Security → Screen & System Audio Recording.\n2. Enable Medu, medu-echo-capture, or the terminal that launched Medu.\n3. Return here and choose Try Again. If macOS asks you to reopen Medu, do that first.\n\nKeep a display connected and unlocked.".into());
+                    e.set_setup_restart(advice.action == Action::Restart);
+                    e.set_setup_message(advice.message.into());
+                    app.toast(advice.toast);
                 }
             }
         });
