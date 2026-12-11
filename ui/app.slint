@@ -367,9 +367,9 @@ component Sidebar inherits Rectangle {
                 }
             }
 
-            // MĒDU FM: stations always on air (MĒDU Server).
+            // MĒDU Radio: stations always on air (MĒDU Server).
             if Prefs.medu-server: NavItem {
-                text: "FM";
+                text: "Radio";
                 icon: Icons.radio-tower;
                 selected: Nav.page == 16;
                 clicked => {
@@ -1009,7 +1009,7 @@ component LiveCard inherits Rectangle {
                 }
 
                 Text {
-                    text: "FM · the station picks what plays";
+                    text: "Radio · the station picks what plays";
                     color: Theme.text-dim;
                     font-size: 11px;
                     overflow: elide;
@@ -1665,7 +1665,7 @@ component SettingsPage inherits Rectangle {
 
                     SettingRow {
                         title: "Crossfade";
-                        note: "As a track ends, the next fades in over it. Not on FM stations, whose studio decides.";
+                        note: "As a track ends, the next fades in over it. Not on radio stations, whose studio decides.";
                         HorizontalLayout {
                             spacing: 10px;
                             Bar {

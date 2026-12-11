@@ -1055,9 +1055,9 @@ impl App {
             return false;
         }
         self.toast(match what {
-            "seek" => "FM is live: it can't be rewound or skipped ahead",
-            "skip" => "FM is live: songs can't be skipped",
-            _ => "FM is live: it plays in the station's order",
+            "seek" => "Radio is live: it can't be rewound or skipped ahead",
+            "skip" => "Radio is live: songs can't be skipped",
+            _ => "Radio is live: it plays in the station's order",
         });
         true
     }

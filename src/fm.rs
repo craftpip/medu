@@ -294,7 +294,7 @@ impl App {
         }
         let Some(c) = self.online() else {
             if !self.fm_unreachable(&id) {
-                self.toast("FM needs a connection to your MĒDU Server");
+                self.toast("Radio needs a connection to your MĒDU Server");
                 self.tuner_failed(&id);
             }
             return;
@@ -1083,13 +1083,13 @@ impl App {
     /// The FM page: every station this listener can hear, with what's on air.
     pub fn load_fm(self: &Rc<Self>) {
         let Some(c) = self.online().filter(|c| c.medu()) else {
-            self.set_fm_stations(Vec::new(), "FM stations come from a MĒDU Server.");
+            self.set_fm_stations(Vec::new(), "Radio stations come from a MĒDU Server.");
             return;
         };
         self.task(|app| async move {
             match app.fetch(async move { c.fm_stations().await }).await {
                 Some(list) => {
-                    let note = if list.is_empty() { "No stations on air yet.\nYour server's administrator sets them up on the MĒDU Server dashboard, under FM stations." } else { "" };
+                    let note = if list.is_empty() { "No stations on air yet.\nYour server's administrator sets them up on the MĒDU Server dashboard, under Radio stations." } else { "" };
                     app.set_fm_stations(list, note);
                 }
                 None => app.set_fm_stations(Vec::new(), "Stations can't be loaded.\nIs your MĒDU Server up to date?"),
