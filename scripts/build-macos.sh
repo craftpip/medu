@@ -27,7 +27,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 </dict></plist>
 PLIST
-codesign --force --deep --sign - "$APP"
+# MEDU_SIGN_IDENTITY: a code-signing identity in the keychain (Developer ID, or a local one). macOS
+# ties privacy permissions (Screen & System Audio Recording, for Echo) to the signature: with the
+# default ad-hoc signature every build is a new app to it and loses them; a fixed identity keeps them.
+codesign --force --deep --sign "${MEDU_SIGN_IDENTITY:--}" "$APP"
 plutil -lint "$APP/Contents/Info.plist"
 codesign --verify --deep --strict "$APP"
 printf 'Built %s\n' "$APP"
