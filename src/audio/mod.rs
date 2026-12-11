@@ -8,6 +8,7 @@ pub mod dsp;
 pub mod noise;
 pub mod over;
 pub mod stream;
+pub mod tap;
 #[cfg(target_os = "linux")]
 pub(crate) mod realtime;
 
@@ -98,6 +99,8 @@ struct Out {
     rate: AtomicU32,
     /// What is played over the music (`over.rs`). The callback only ever tries the lock.
     over: Mutex<Option<over::Voice>>,
+    /// What is playing, for the show's moving pictures (`tap.rs`).
+    tap: tap::Tap,
 }
 
 pub struct Engine {
@@ -125,6 +128,7 @@ impl Engine {
             tuner: Default::default(),
             rate: AtomicU32::new(0),
             over: Mutex::new(None),
+            tap: tap::Tap::default(),
         });
         let eq = Arc::new(Mutex::new(EqSettings::default()));
         let eq_gen = Arc::new(AtomicU64::new(1));
@@ -206,6 +210,16 @@ impl Engine {
     pub fn tuner_levels(&self) -> (f32, f32) {
         self.out.tuner.now()
     }
+    /// The music as it is played (no volume): `tap.rs`. Written only while switched on.
+    pub fn tap(&self) -> &tap::Tap {
+        &self.out.tap
+    }
+
+    /// The sound card's sample rate (0 until one is open).
+    pub fn output_rate(&self) -> u32 {
+        self.out.rate.load(Ordering::Acquire)
+    }
+
     /// Play `req` over the music, as a second voice, in step with it (`over.rs`). Whatever
     /// was played over it before gives way. The music, the queue and the engine's events are
     /// not touched.
@@ -272,6 +286,9 @@ impl Callback {
         let mut taken = 0u64;
         // Never waits: held for a moment by the thread that feeds it, it is let be this once.
         let mut voice = self.out.over.try_lock().ok();
+        // The show's pictures: a store per frame into a fixed ring, only while they look.
+        let tapping = self.out.tap.on();
+        let mut tapped = if tapping { self.out.tap.start() } else { 0 };
         for frame in data.chunks_mut(ch) {
             let (mut l, mut r) = (0.0f32, 0.0f32);
             let turned = self.music.next(music);
@@ -293,6 +310,10 @@ impl Callback {
                     self.volume_gain = (self.volume_gain + self.volume_step).min(volume);
                 } else if self.volume_gain > volume {
                     self.volume_gain = (self.volume_gain - self.volume_step).max(volume);
+                }
+                if tapping {
+                    self.out.tap.put(tapped, (l + r) * 0.5 * self.gain);
+                    tapped = tapped.wrapping_add(1);
                 }
                 l *= self.gain * self.volume_gain * turned * ducked;
                 r *= self.gain * self.volume_gain * turned * ducked;
@@ -346,6 +367,9 @@ impl Callback {
                     *s = T::from_sample(0.0f32);
                 }
             }
+        }
+        if tapping {
+            self.out.tap.done(tapped);
         }
         self.over.after(voice.as_deref_mut(), data.len() / ch.max(1));
         drop(voice);
@@ -1307,6 +1331,7 @@ mod tests {
                 tuner: Default::default(),
                 rate: AtomicU32::new(0),
                 over: Mutex::new(None),
+                tap: tap::Tap::default(),
             });
             let (mut producer, cons) = rtrb::RingBuffer::new(1024);
             for _ in 0..800 { producer.push(1.0).unwrap(); }
@@ -1345,6 +1370,7 @@ mod tests {
             tuner: Default::default(),
             rate: AtomicU32::new(0),
             over: Mutex::new(None),
+            tap: tap::Tap::default(),
         });
         let device = cpal::default_host().default_output_device().expect("an output device");
         let supported = device.default_output_config().unwrap();
@@ -1375,6 +1401,7 @@ mod tests {
             tuner: Default::default(),
             rate: AtomicU32::new(0),
             over: Mutex::new(None),
+            tap: tap::Tap::default(),
         });
         let (mut producer, cons) = rtrb::RingBuffer::new(16);
         producer.push(1.0).unwrap();
