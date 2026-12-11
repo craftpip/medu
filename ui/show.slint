@@ -6,12 +6,14 @@ export global Show {
     in-out property <bool> active;
     // The display styles, in the menu's order; `style` is an index into them (Config.show_style).
     // A new style is a name here and a component under "The styles" in ShowView.
-    out property <[string]> styles: ["Artwork"];
+    out property <[string]> styles: ["Artwork", "Orbits"];
     in-out property <int> style;
     in-out property <bool> menu-open;
     // The cover at full size; until it arrives the styles draw Player.art.
     in property <image> art;
     in property <bool> has-art;
+    // Orbits' picture, drawn by src/orbits/ while that style shows.
+    in property <image> orbits;
     // The pointer moved a moment ago: the controls and the pointer are showing.
     in-out property <bool> awake: true;
     // Back to the ordinary mini player.
@@ -23,6 +25,8 @@ export global Show {
 
 // Style 0: the cover fills the whole view, with the song's name in the bottom left corner.
 component ArtworkStyle inherits Rectangle {
+    // Orbits' picture instead of the cover (style 1).
+    in property <bool> orbits;
     in property <color> accent;
     in property <color> deep: #000000;
     // Type is sized from the view's shorter side.
@@ -33,13 +37,20 @@ component ArtworkStyle inherits Rectangle {
     property <length> title-size: self.u * (self.letters <= 22 ? 0.062 : self.letters <= 44 ? 0.05 : self.letters <= 100 ? 0.04 : 0.032);
     clip: true;
 
-    if !Player.has-art: Image {
+    if root.orbits: Image {
+        source: Show.orbits;
+        width: 100%;
+        height: 100%;
+        image-fit: fill;
+        image-rendering: smooth;
+    }
+    if !root.orbits && !Player.has-art: Image {
         source: @image-url("icons/logo-mark.svg");
         colorize: #ffffff40;
         width: root.u * 0.3;
         height: self.width;
     }
-    if Player.has-art: Image {
+    if !root.orbits && Player.has-art: Image {
         source: Show.has-art ? Show.art : Player.art;
         width: 100%;
         height: 100%;
@@ -128,6 +139,12 @@ component ArtworkStyle inherits Rectangle {
     }
 }
 
+// Style 1: Orbits (src/orbits/, based on AudiOrbits by Hexxon, GPLv3) fills the view, moving
+// with the music; the song's name and the play button stay over it, as on the cover.
+component OrbitsStyle inherits ArtworkStyle {
+    orbits: true;
+}
+
 // A round or pill-shaped control over the show.
 component ShowControl inherits Rectangle {
     in property <bool> enabled;
@@ -198,6 +215,10 @@ export component ShowView inherits Rectangle {
 
         // The styles: one component each, in the order of Show.styles.
         if Show.style == 0: ArtworkStyle {
+            accent: root.accent;
+            deep: root.deep;
+        }
+        if Show.style == 1: OrbitsStyle {
             accent: root.accent;
             deep: root.deep;
         }

@@ -23,6 +23,7 @@ pub fn wire(app: &Rc<App>) {
         with_app(|app| {
             app.cfg.borrow_mut().show_style = style;
             app.save();
+            crate::orbits::sync(app);
         })
     });
 }
@@ -46,6 +47,7 @@ impl App {
         self.show_player_window();
         self.mini.window().set_size(slint::LogicalSize::new(SHOW_SIZE.0, SHOW_SIZE.1));
         load_art(self);
+        crate::orbits::sync(self);
     }
 
     /// Back to the ordinary mini player.
@@ -60,6 +62,7 @@ impl App {
         show.set_has_art(false);
         show.set_art(Image::default());
         ART_FOR.with(|a| a.borrow_mut().clear());
+        crate::orbits::sync(self);
     }
 }
 
@@ -121,6 +124,7 @@ pub fn script(app: &Rc<App>, cmd: &str, arg: &str) {
                 show.set_active(true);
                 app.show_player_window();
                 app.mini.window().set_size(slint::LogicalSize::new(w.parse().unwrap_or(1280.0), h.parse().unwrap_or(720.0)));
+                crate::orbits::sync(app);
             }
         },
         "show-close" => show.invoke_close(),

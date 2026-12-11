@@ -58,6 +58,8 @@ downloads in the data directory. Set `MEDU_HOME` to keep everything in one folde
 - `src/audio/` — playback engine (symphonia decode → resample → EQ → cpal output)
 - `src/playback.rs` — queue and player logic · `src/app.rs` — library and navigation ·
   `src/downloads.rs` — offline files
+- `src/orbits/` — the show's Orbits style, based on [AudiOrbits](https://github.com/Hexxonite/audiorbits)
+  by Hexxon (GPLv3): its orbit generator, scene and audio levelling, ported to Rust
 
 Formats decoded locally: FLAC, MP3, AAC/ALAC (M4A), Vorbis, WAV, AIFF. Anything else (e.g. Opus)
 is transcoded by the server.

@@ -11,6 +11,7 @@ mod echo;
 mod fm;
 mod jellyfin;
 mod medu;
+mod orbits;
 mod party;
 mod places;
 mod playback;
