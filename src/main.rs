@@ -162,6 +162,16 @@ fn apply_settings_to_ui(app: &Rc<App>) {
     prefs.set_sidebar_controls(cfg.sidebar_controls);
     prefs.set_sidebar_art(cfg.sidebar_art);
     prefs.set_cover_tap(cfg.cover_tap);
+    let o = &cfg.orbits;
+    prefs.set_orbits_colors(o.colors.clamp(0, 2));
+    prefs.set_orbits_color(o.color.clamp(0, 10));
+    prefs.set_orbits_reaction(o.reaction.clamp(0.25, 2.0));
+    prefs.set_orbits_brightness(o.brightness.clamp(0.5, 1.5));
+    prefs.set_orbits_speed(o.speed.clamp(0.25, 3.0));
+    prefs.set_orbits_rotation(o.rotation.clamp(0.0, 5.0));
+    prefs.set_orbits_glow(o.glow);
+    prefs.set_orbits_detail(o.detail.clamp(0, 2));
+    prefs.set_orbits_frame_rate(o.frame_rate.clamp(0, 2));
     prefs.set_downloads_info(format!("Downloads are stored in {}", app.paths.downloads.display()).into());
     app.ui.global::<Player>().set_panel(cfg.panel.clamp(0, 1));
     app.mini.global::<Player>().set_panel(1);
@@ -997,6 +1007,17 @@ fn settings_changed(app: &Rc<App>) {
         cfg.sidebar_controls = prefs.get_sidebar_controls();
         cfg.sidebar_art = prefs.get_sidebar_art();
         cfg.cover_tap = prefs.get_cover_tap();
+        cfg.orbits = config::OrbitsPrefs {
+            colors: prefs.get_orbits_colors(),
+            color: prefs.get_orbits_color(),
+            reaction: prefs.get_orbits_reaction(),
+            brightness: prefs.get_orbits_brightness(),
+            speed: prefs.get_orbits_speed(),
+            rotation: prefs.get_orbits_rotation(),
+            glow: prefs.get_orbits_glow(),
+            detail: prefs.get_orbits_detail(),
+            frame_rate: prefs.get_orbits_frame_rate(),
+        };
         cfg.offline = prefs.get_offline();
         cfg.device_name = prefs.get_device_name().trim().to_string();
         cfg.remote_control = prefs.get_remote_control();
@@ -1006,6 +1027,7 @@ fn settings_changed(app: &Rc<App>) {
     app.mini.set_theme(cfg.theme);
     app.mini.invoke_apply_theme();
     app.engine.set_eq(cfg.eq.clone());
+    orbits::apply(app);
     if cfg.quality != old_quality || cfg.normalize != old_normalize || cfg.crossfade != old_crossfade {
         // Takes effect from the next track.
         app.send_next();

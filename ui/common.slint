@@ -642,6 +642,16 @@ export global Prefs {
     // The sidebar's artwork: 0 visible, 1 adaptive (rolls away while the mini player is open), 2 hidden.
     in-out property <int> sidebar-art: 1;
     in-out property <bool> cover-tap: true;
+    // Settings → Interface → Orbits (the show's Orbits style; Config.orbits).
+    in-out property <int> orbits-colors;
+    in-out property <int> orbits-color: 5;
+    in-out property <float> orbits-reaction: 1;
+    in-out property <float> orbits-brightness: 1;
+    in-out property <float> orbits-speed: 1;
+    in-out property <float> orbits-rotation: 1;
+    in-out property <bool> orbits-glow: true;
+    in-out property <int> orbits-detail: 1;
+    in-out property <int> orbits-frame-rate: 1;
     in property <string> downloads-info;
     in-out property <bool> offline;
     in-out property <string> device-name;

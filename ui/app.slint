@@ -1544,6 +1544,37 @@ component SettingRow inherits HorizontalLayout {
     }
 }
 
+// A setting's slider from `minimum` to `maximum`, with what it reads beside it.
+component SettingSlider inherits HorizontalLayout {
+    in-out property <float> value;
+    in property <float> minimum;
+    in property <float> maximum: 1;
+    in property <string> reading;
+    callback done();
+    spacing: 10px;
+    Bar {
+        width: 150px;
+        height: 16px;
+        value: root.value - root.minimum;
+        maximum: root.maximum - root.minimum;
+        moved(v) => {
+            root.value = root.minimum + v;
+        }
+        released(v) => {
+            root.value = root.minimum + v;
+            root.done();
+        }
+    }
+
+    Text {
+        width: 34px;
+        text: root.reading;
+        color: Theme.text-dim;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+}
+
 component SettingsPage inherits Rectangle {
     // Opens on MĒDU Echo when a test script asks (`echo-settings`).
     property <int> tab: Echo.settings-on-echo ? 5 : 0;
@@ -1806,6 +1837,135 @@ component SettingsPage inherits Rectangle {
                         Toggle {
                             checked <=> Prefs.sidebar-controls;
                             toggled => {
+                                Prefs.changed();
+                            }
+                        }
+                    }
+                }
+                if root.tab == 1: Group {
+                    title: "Orbits";
+                    footer: "The show's Orbits style, based on AudiOrbits by Hexxon. Choose it from Style at the top of the show.";
+                    SettingRow {
+                        title: "Colors";
+                        Select {
+                            width: 150px;
+                            model: ["From the Cover", "Rainbow", "One Color"];
+                            current-index <=> Prefs.orbits-colors;
+                            selected => {
+                                Prefs.changed();
+                            }
+                        }
+                    }
+
+                    if Prefs.orbits-colors == 2: SettingRow {
+                        title: "Color";
+                        HorizontalLayout {
+                            spacing: 7px;
+                            for i in Theme.accent-order: Rectangle {
+                                width: 20px;
+                                height: 20px;
+                                border-radius: 10px;
+                                background: Theme.accents[i];
+                                border-width: Prefs.orbits-color == i ? 2px : 0px;
+                                border-color: Theme.text;
+                                TouchArea {
+                                    clicked => {
+                                        Prefs.orbits-color = i;
+                                        Prefs.changed();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    SettingRow {
+                        title: "Reaction to Music";
+                        note: "How strongly the colors and speed follow what is playing.";
+                        SettingSlider {
+                            value <=> Prefs.orbits-reaction;
+                            minimum: 0.25;
+                            maximum: 2;
+                            reading: Math.round(Prefs.orbits-reaction * 100) + "%";
+                            done => {
+                                Prefs.changed();
+                            }
+                        }
+                    }
+
+                    SettingRow {
+                        title: "Brightness";
+                        SettingSlider {
+                            value <=> Prefs.orbits-brightness;
+                            minimum: 0.5;
+                            maximum: 1.5;
+                            reading: Math.round(Prefs.orbits-brightness * 100) + "%";
+                            done => {
+                                Prefs.changed();
+                            }
+                        }
+                    }
+
+                    SettingRow {
+                        title: "Speed";
+                        SettingSlider {
+                            value <=> Prefs.orbits-speed;
+                            minimum: 0.25;
+                            maximum: 3;
+                            reading: Math.round(Prefs.orbits-speed * 100) + "%";
+                            done => {
+                                Prefs.changed();
+                            }
+                        }
+                    }
+
+                    SettingRow {
+                        title: "Rotation";
+                        SettingSlider {
+                            value <=> Prefs.orbits-rotation;
+                            minimum: 0;
+                            maximum: 5;
+                            reading: Prefs.orbits-rotation < 0.05 ? "Off" : Math.round(Prefs.orbits-rotation * 100) + "%";
+                            done => {
+                                // The very start of the slider is off.
+                                if (Prefs.orbits-rotation < 0.05) {
+                                    Prefs.orbits-rotation = 0;
+                                }
+                                Prefs.changed();
+                            }
+                        }
+                    }
+
+                    SettingRow {
+                        title: "Glow";
+                        note: "A soft light around the brightest parts.";
+                        Toggle {
+                            checked <=> Prefs.orbits-glow;
+                            toggled => {
+                                Prefs.changed();
+                            }
+                        }
+                    }
+
+                    SettingRow {
+                        title: "Detail";
+                        note: "How many points each orbit has.";
+                        Select {
+                            width: 150px;
+                            model: ["Low", "Medium", "High"];
+                            current-index <=> Prefs.orbits-detail;
+                            selected => {
+                                Prefs.changed();
+                            }
+                        }
+                    }
+
+                    SettingRow {
+                        title: "Frame Rate";
+                        Select {
+                            width: 150px;
+                            model: ["30 fps", "60 fps", "120 fps"];
+                            current-index <=> Prefs.orbits-frame-rate;
+                            selected => {
                                 Prefs.changed();
                             }
                         }

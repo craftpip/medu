@@ -39,10 +39,49 @@ const MAX_SAT_RATE: f32 = 1.5;
 const MAX_HUE_RATE: f32 = 0.25;
 /// How bright one point is at full lightness, before fog (1.0 = white in one pass).
 const POINT_GAIN: f32 = 0.9;
+/// However bright it is set, no subset goes past this lightness.
+const MAX_LIGHT: f32 = 0.8;
+/// Rainbow colours drift round this much a second (AudiOrbits' `color_fade_speed` 2).
+const RAINBOW_DRIFT: f32 = 0.03;
 
 /// Colours, 0..1.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Rgb(pub f32, pub f32, pub f32);
+
+/// Where the colours come from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Colors {
+    /// The cover's accent and backdrop colours (the default).
+    Cover,
+    /// Every hue, drifting slowly round (AudiOrbits' own default).
+    Rainbow,
+    /// One hue throughout.
+    One(Rgb),
+}
+
+/// The listener's choices (Settings → Interface → Orbits). The defaults are the look it has
+/// always had; none of them loosens the limits on how fast brightness may change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    pub colors: Colors,
+    /// How strongly it answers the music: a multiplier on AudiOrbits' audio multiplier.
+    pub reaction: f32,
+    /// Lightness of the points, quiet or not.
+    pub brightness: f32,
+    /// How fast it flies in.
+    pub speed: f32,
+    /// How fast it turns; 0 is still.
+    pub rotation: f32,
+    pub glow: bool,
+    /// Points in each subset.
+    pub points: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { colors: Colors::Cover, reaction: 1.0, brightness: 1.0, speed: 1.0, rotation: 1.0, glow: true, points: POINTS }
+    }
+}
 
 /// What the picture is drawn from each frame.
 pub struct Input<'a> {
@@ -66,6 +105,7 @@ struct Child {
 }
 
 pub struct Scene {
+    settings: Settings,
     rng: Rng,
     children: Vec<Child>,
     /// Each level's next shapes, taken up subset by subset as they go round to the back.
@@ -77,7 +117,7 @@ pub struct Scene {
     /// Each subset's hue from the cover's colours, gliding when the song changes.
     hues: [f32; SUBSETS],
     hue_targets: [f32; SUBSETS],
-    palette_from: Option<(Rgb, Rgb)>,
+    palette_from: Option<(Rgb, Rgb, Colors)>,
     /// The backdrop, gliding with the cover too.
     top: Rgb,
     bottom: Rgb,
@@ -101,23 +141,30 @@ const LUT: usize = 4096;
 const ONE: f32 = 1024.0;
 
 impl Scene {
+    #[cfg(test)]
     pub fn new(seed: u64) -> Scene {
+        Scene::with(seed, Settings::default())
+    }
+
+    pub fn with(seed: u64, settings: Settings) -> Scene {
+        let points = settings.points.max(1);
+        let settings = Settings { points, ..settings };
         let mut rng = Rng::new(seed);
         let mut level = Vec::new();
         let mut children = Vec::with_capacity(LEVELS * SUBSETS);
         let mut next = Vec::with_capacity(LEVELS);
         for k in 0..LEVELS {
-            gen::level(&mut rng, SUBSETS, POINTS, &mut level);
+            gen::level(&mut rng, SUBSETS, points, &mut level);
             for s in 0..SUBSETS {
                 // AudiOrbits' "level shifting": odd levels sit between the even ones' subsets.
                 let mut z = -LEVEL_DEPTH * k as f32 - s as f32 * SUBSET_DIST * 2.0 + CAM_Z;
                 if k % 2 == 1 {
                     z -= SUBSET_DIST;
                 }
-                children.push(Child { level: k, subset: s, z, points: level[s * POINTS..(s + 1) * POINTS].to_vec(), hue: 0.0, sat: DEF_SAT, light: 0.0 });
+                children.push(Child { level: k, subset: s, z, points: level[s * points..(s + 1) * points].to_vec(), hue: 0.0, sat: DEF_SAT, light: 0.0 });
             }
             let mut pending = Vec::new();
-            gen::level(&mut rng, SUBSETS, POINTS, &mut pending);
+            gen::level(&mut rng, SUBSETS, points, &mut pending);
             next.push(pending);
         }
         // Soft clip: lots of points on one pixel go towards white, never past it.
@@ -131,6 +178,7 @@ impl Scene {
             *h = rng.next() * 0.1 + s as f32 / SUBSETS as f32 * 0.2;
         }
         Scene {
+            settings,
             rng,
             children,
             next,
@@ -153,6 +201,29 @@ impl Scene {
         }
     }
 
+    /// Take up new settings. Only a change of detail makes new orbits; the rest applies as it goes.
+    pub fn set_settings(&mut self, settings: Settings) {
+        let settings = Settings { points: settings.points.max(1), ..settings };
+        if settings == self.settings {
+            return;
+        }
+        if settings.points != self.settings.points {
+            let seed = (self.rng.next() as f64 * u32::MAX as f64) as u64;
+            let mut fresh = Scene::with(seed, settings);
+            fresh.speed = self.speed;
+            fresh.turn = self.turn;
+            fresh.hues = self.hues;
+            fresh.top = self.top;
+            fresh.bottom = self.bottom;
+            fresh.spectrum = std::mem::replace(&mut self.spectrum, Spectrum::new(48_000));
+            *self = fresh;
+        } else {
+            self.settings = settings;
+            // The colours are worked out again on the next step.
+            self.palette_from = None;
+        }
+    }
+
     /// Move on by `dt` seconds.
     pub fn step(&mut self, dt: f32, input: &Input) {
         let dt = dt.clamp(0.001, 0.25);
@@ -165,16 +236,20 @@ impl Scene {
         self.palette(input, dt);
 
         // Speed: AudiOrbits' formula, per 1/60 s, eased (so pausing slows to a drift).
-        let flmult = (15.0 + AUDIO_MULTIPLIER) * 0.02;
+        let set = self.settings;
+        let flmult = (15.0 + AUDIO_MULTIPLIER) * 0.02 * set.reaction.clamp(0.0, 4.0);
         let boost = self.spectrum.intensity * flmult;
         let mut v = ZOOM / 1.5;
         if has_audio {
             v += AUDIO_ZOOM / 3.0 + ZOOM * boost * 0.01 + boost * AUDIO_ZOOM * 0.03;
         }
+        v *= set.speed.clamp(0.0, 5.0);
         let keep = SPEED_SMOOTHING.powf(delta);
         self.speed = v - (v - self.speed) * keep;
         let travel = self.speed * delta;
-        self.turn -= TURN * dt;
+        self.turn -= TURN * set.rotation.clamp(0.0, 10.0) * dt;
+        let bright = set.brightness.clamp(0.0, 2.0);
+        let points = set.points;
 
         let step = (LEVELS as f32 * LEVEL_DEPTH * 1.2) / BANDS as f32;
         let max = self.spectrum.max.max(1e-3);
@@ -185,11 +260,11 @@ impl Scene {
                 // Past the viewer: round to the back, with its level's next shape.
                 c.z -= LEVELS as f32 * LEVEL_DEPTH;
                 let (k, s) = (c.level, c.subset);
-                c.points.copy_from_slice(&next[k][s * POINTS..(s + 1) * POINTS]);
+                c.points.copy_from_slice(&next[k][s * points..(s + 1) * points]);
                 move_backs[k] += 1;
                 if move_backs[k] == SUBSETS {
                     move_backs[k] = 0;
-                    gen::level(rng, SUBSETS, POINTS, &mut next[k]);
+                    gen::level(rng, SUBSETS, points, &mut next[k]);
                 }
             }
             let base = hues[c.subset];
@@ -198,9 +273,9 @@ impl Scene {
                 let band = (((CAM_Z - c.z) / step).round() as isize + 2).clamp(0, BANDS as isize - 1) as usize;
                 let f = spectrum.data[band];
                 let lvl = (f * flmult / 3.0) / max;
-                (base + lvl * 0.25, (MIN_SAT + lvl + lvl * boost * 0.07).clamp(0.0, 1.0), (MIN_BRI + lvl + lvl * boost * 0.01).min(0.7))
+                (base + lvl * 0.25, (MIN_SAT + lvl + lvl * boost * 0.07).clamp(0.0, 1.0), ((MIN_BRI + lvl + lvl * boost * 0.01).min(0.7) * bright).min(MAX_LIGHT))
             } else {
-                (base, DEF_SAT, DEF_BRI)
+                (base, DEF_SAT, (DEF_BRI * bright).min(MAX_LIGHT))
             };
             c.hue = towards_hue(c.hue, hue, MAX_HUE_RATE * dt);
             c.sat = towards(c.sat, sat, MAX_SAT_RATE * dt);
@@ -211,23 +286,32 @@ impl Scene {
     /// The subsets' hues come from the cover's accent and backdrop colours, and glide to the
     /// next cover's.
     fn palette(&mut self, input: &Input, dt: f32) {
-        if self.palette_from != Some((input.accent, input.bg)) {
-            self.palette_from = Some((input.accent, input.bg));
+        let colors = self.settings.colors;
+        if self.palette_from != Some((input.accent, input.bg, colors)) {
+            self.palette_from = Some((input.accent, input.bg, colors));
             let (ha, sa, _) = hsl(input.accent);
             let (hb, sb, _) = hsl(input.bg);
             for s in 0..SUBSETS {
                 let t = s as f32 / SUBSETS as f32;
-                self.hue_targets[s] = if sa < 0.12 {
+                self.hue_targets[s] = match colors {
+                    Colors::Rainbow => self.rng.next(),
+                    Colors::One(c) => hsl(c).0,
                     // A grey cover has no hue to give: a gentle spread of cool tones.
-                    (0.55 + t * 0.25).fract()
-                } else {
-                    // From the accent towards the backdrop's hue, never all one colour.
-                    let mut range = hue_diff(ha, if sb < 0.12 { ha + 0.15 } else { hb });
-                    if range.abs() < 0.08 {
-                        range = 0.12_f32.copysign(if range == 0.0 { 1.0 } else { range });
+                    Colors::Cover if sa < 0.12 => (0.55 + t * 0.25).fract(),
+                    Colors::Cover => {
+                        // From the accent towards the backdrop's hue, never all one colour.
+                        let mut range = hue_diff(ha, if sb < 0.12 { ha + 0.15 } else { hb });
+                        if range.abs() < 0.08 {
+                            range = 0.12_f32.copysign(if range == 0.0 { 1.0 } else { range });
+                        }
+                        (ha + t * range).rem_euclid(1.0)
                     }
-                    (ha + t * range).rem_euclid(1.0)
                 };
+            }
+        }
+        if colors == Colors::Rainbow {
+            for h in self.hue_targets.iter_mut() {
+                *h = (*h + RAINBOW_DRIFT * dt).rem_euclid(1.0);
             }
         }
         for s in 0..SUBSETS {
@@ -375,6 +459,9 @@ impl Scene {
         self.glow_w = gw;
         self.glow.clear();
         self.glow.resize(gw * gh * 3, 0.0);
+        if !self.settings.glow {
+            return;
+        }
         for y in 0..h {
             let gy = y / GLOW;
             let row = &self.acc[y * w * 3..(y + 1) * w * 3];
@@ -606,5 +693,54 @@ mod tests {
                 img.save(std::path::Path::new(&dir).join(format!("orbits-{w}x{h}-paused.png"))).unwrap();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    fn input(playing: bool, samples: Option<(&[f32], u32)>) -> Input<'_> {
+        Input { playing, samples, accent: Rgb(0.9, 0.4, 0.1), bg: Rgb(0.2, 0.3, 0.6), deep: Rgb(0.05, 0.05, 0.1) }
+    }
+
+    #[test]
+    fn only_a_change_of_detail_makes_new_orbits() {
+        let mut s = Scene::new(4);
+        let before = s.children[3].points.clone();
+        s.set_settings(Settings { speed: 2.0, rotation: 0.0, glow: false, colors: Colors::Rainbow, ..Settings::default() });
+        assert_eq!(s.children[3].points, before);
+        s.set_settings(Settings { points: 512, ..s.settings });
+        assert!(s.children.iter().all(|c| c.points.len() == 512));
+        assert_eq!(s.settings.speed, 2.0);
+        s.step(1.0 / 60.0, &input(false, None));
+    }
+
+    #[test]
+    fn no_setting_loosens_the_flash_limits() {
+        let mut s = Scene::with(6, Settings { reaction: 4.0, brightness: 2.0, speed: 3.0, ..Settings::default() });
+        let n = super::super::spectrum::N;
+        let loud: Vec<f32> = (0..n).map(|i| 0.9 * (i as f32 * 0.05).sin()).collect();
+        let silent = vec![0.0; n];
+        let dt = 1.0 / 120.0;
+        for t in 0..1200 {
+            let before: Vec<f32> = s.children.iter().map(|c| c.light).collect();
+            let samples: &[f32] = if (t / 2) % 2 == 0 { &loud } else { &silent };
+            s.step(dt, &input(true, Some((samples, 48_000))));
+            for (c, b) in s.children.iter().zip(before) {
+                assert!((c.light - b).abs() <= MAX_LIGHT_RATE * dt + 1e-5);
+                assert!(c.light <= MAX_LIGHT + 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn one_colour_gives_every_subset_its_hue() {
+        let mut s = Scene::with(2, Settings { colors: Colors::One(Rgb(0.2, 0.4, 0.95)), ..Settings::default() });
+        for _ in 0..600 {
+            s.step(1.0 / 30.0, &input(false, None));
+        }
+        let want = hsl(Rgb(0.2, 0.4, 0.95)).0;
+        assert!(s.children.iter().all(|c| hue_diff(c.hue, want).abs() < 0.01));
     }
 }

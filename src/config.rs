@@ -111,6 +111,23 @@ mod dashboard_tests {
     }
 
     #[test]
+    fn orbits_settings_default_to_its_usual_look_and_survive_a_save() {
+        // A config from before Orbits had settings.
+        let old: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.orbits, OrbitsPrefs::default());
+        let d = OrbitsPrefs::default();
+        assert_eq!((d.colors, d.detail, d.frame_rate, d.glow), (0, 1, 1, true));
+        assert_eq!((d.reaction, d.brightness, d.speed, d.rotation), (1.0, 1.0, 1.0, 1.0));
+        // Only some of them saved: the rest take their defaults.
+        let part: Config = serde_json::from_str(r#"{"orbits": {"speed": 2.5, "glow": false}}"#).unwrap();
+        assert_eq!(part.orbits, OrbitsPrefs { speed: 2.5, glow: false, ..OrbitsPrefs::default() });
+        let mut c = Config::default();
+        c.orbits = OrbitsPrefs { colors: 2, color: 7, reaction: 0.5, brightness: 1.25, speed: 0.25, rotation: 0.0, glow: false, detail: 2, frame_rate: 2 };
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.orbits, c.orbits);
+    }
+
+    #[test]
     fn dashboard_defaults_are_available_for_old_configs() {
         let mut config: Config = serde_json::from_str("{}").unwrap();
         config.normalize_dashboard();
@@ -118,6 +135,35 @@ mod dashboard_tests {
         assert!(config.dashboard_sections.iter().all(|section| section.shown));
         assert!(config.dashboard_sections.iter().any(|section| section.id == "played-playlists"));
         assert!(config.dashboard_sections.iter().any(|section| section.id == "updated-playlists"));
+    }
+}
+
+/// The show's Orbits style (src/orbits/). The defaults are its usual look.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OrbitsPrefs {
+    /// 0 = from the cover, 1 = rainbow, 2 = one colour
+    pub colors: i32,
+    /// The one colour: an index into the Theme's accents.
+    pub color: i32,
+    /// How strongly it answers the music, 0.25..2 (1 = usual).
+    pub reaction: f32,
+    /// 0.5..1.5 (1 = usual).
+    pub brightness: f32,
+    /// 0.25..3 (1 = usual).
+    pub speed: f32,
+    /// 0 = still .. 5 (1 = usual).
+    pub rotation: f32,
+    pub glow: bool,
+    /// 0 = low, 1 = medium, 2 = high
+    pub detail: i32,
+    /// 0 = 30, 1 = 60, 2 = 120 frames a second
+    pub frame_rate: i32,
+}
+
+impl Default for OrbitsPrefs {
+    fn default() -> Self {
+        OrbitsPrefs { colors: 0, color: 5, reaction: 1.0, brightness: 1.0, speed: 1.0, rotation: 1.0, glow: true, detail: 1, frame_rate: 1 }
     }
 }
 
@@ -214,6 +260,8 @@ pub struct Config {
     pub cover_tap: bool,
     /// The show's display style: an index into `Show.styles` (ui/show.slint); 0 = Artwork
     pub show_style: i32,
+    /// Settings → Interface → Orbits.
+    pub orbits: OrbitsPrefs,
     /// The FM station that was live (id, and its name as the player shows it): after a
     /// restart the player is still on it, and Play tunes in to what is on air then.
     pub fm_live: Option<(String, String)>,
@@ -280,6 +328,7 @@ library: None,
             sidebar_art: 1,
             cover_tap: true,
             show_style: 0,
+            orbits: OrbitsPrefs::default(),
             fm_live: None,
             panel: 1,
             offline: false,

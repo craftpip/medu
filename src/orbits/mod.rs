@@ -13,20 +13,23 @@ pub mod spectrum;
 
 use crate::app::{with_app, App};
 use crate::Show;
-use scene::{Input, Rgb, Scene};
+use crate::config::OrbitsPrefs;
+use scene::{Colors, Input, Rgb, Scene, Settings};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode};
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 /// Its place in `Show.styles`.
 pub const STYLE: i32 = 1;
-/// One frame: 60 a second, as smooth as most displays show.
-const FRAME: Duration = Duration::from_micros(16_667);
+/// Points in a subset for Settings' Low, Medium (the usual) and High detail.
+const DETAIL: [usize; 3] = [512, 1024, 2048];
 /// The most pixels it draws; a larger window shows it scaled up.
 const MAX_PIXELS: u32 = 300_000;
 
 struct Runner {
     timer: Timer,
+    /// How long a frame is (Settings: 30, 60 or 120 a second).
+    frame: Duration,
     scene: Scene,
     last: Instant,
     seen: usize,
@@ -38,6 +41,60 @@ struct Runner {
 
 thread_local! {
     static RUN: RefCell<Option<Runner>> = const { RefCell::new(None) };
+}
+
+/// One frame at Settings' frame rate (0 = 30, 1 = 60, 2 = 120 a second; 60 is the usual).
+pub fn frame_time(frame_rate: i32) -> Duration {
+    Duration::from_micros(match frame_rate {
+        0 => 33_333,
+        2 => 8_333,
+        _ => 16_667,
+    })
+}
+
+/// The scene's settings from the saved ones; `accent` is the Theme's accent colour at `p.color`.
+pub fn scene_settings(p: &OrbitsPrefs, accent: Option<Rgb>) -> Settings {
+    Settings {
+        colors: match (p.colors, accent) {
+            (1, _) => Colors::Rainbow,
+            (2, Some(c)) => Colors::One(c),
+            _ => Colors::Cover,
+        },
+        reaction: p.reaction.clamp(0.25, 2.0),
+        brightness: p.brightness.clamp(0.5, 1.5),
+        speed: p.speed.clamp(0.25, 3.0),
+        rotation: p.rotation.clamp(0.0, 5.0),
+        glow: p.glow,
+        points: DETAIL[p.detail.clamp(0, 2) as usize],
+    }
+}
+
+fn rgb(c: slint::Color) -> Rgb {
+    Rgb(c.red() as f32 / 255.0, c.green() as f32 / 255.0, c.blue() as f32 / 255.0)
+}
+
+/// The saved settings, as the scene takes them.
+fn settings(app: &App) -> (Settings, Duration) {
+    use slint::Model;
+    let p = app.cfg.borrow().orbits.clone();
+    let accent = app.ui.global::<crate::Theme>().get_accents().row_data(p.color.max(0) as usize).map(rgb);
+    (scene_settings(&p, accent), frame_time(p.frame_rate))
+}
+
+/// Settings changed: the running picture takes them up at once.
+pub fn apply(app: &App) {
+    let (set, frame) = settings(app);
+    RUN.with(|r| {
+        if let Some(run) = r.borrow_mut().as_mut() {
+            run.scene.set_settings(set);
+            if run.frame != frame {
+                run.frame = frame;
+                if run.timer.interval() != Duration::from_secs(1) {
+                    run.timer.set_interval(frame);
+                }
+            }
+        }
+    });
 }
 
 /// The size it draws at for a view of `w` × `h` physical pixels.
@@ -64,12 +121,14 @@ pub fn sync(app: &App) {
         match (want, r.is_some()) {
             (true, false) => {
                 app.engine.tap().set_on(true);
+                let (set, frame_len) = settings(app);
                 let timer = Timer::default();
-                timer.start(TimerMode::Repeated, FRAME, || with_app(|app| frame(app)));
+                timer.start(TimerMode::Repeated, frame_len, || with_app(|app| frame(app)));
                 let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
                 *r = Some(Runner {
                     timer,
-                    scene: Scene::new(seed),
+                    frame: frame_len,
+                    scene: Scene::with(seed, set),
                     last: Instant::now(),
                     seen: 0,
                     samples: vec![0.0; spectrum::N],
@@ -106,8 +165,8 @@ fn frame(app: &App) {
             run.last = Instant::now();
             return;
         }
-        if run.timer.interval() != FRAME {
-            run.timer.set_interval(FRAME);
+        if run.timer.interval() != run.frame {
+            run.timer.set_interval(run.frame);
             app.engine.tap().set_on(true);
         }
         let start = Instant::now();
@@ -118,7 +177,6 @@ fn frame(app: &App) {
         let fresh = written != run.seen;
         run.seen = written;
         let p = app.mini.global::<crate::Player>();
-        let rgb = |c: slint::Color| Rgb(c.red() as f32 / 255.0, c.green() as f32 / 255.0, c.blue() as f32 / 255.0);
         let input = Input {
             playing: p.get_playing(),
             samples: fresh.then_some((&run.samples[..], app.engine.output_rate())),
@@ -147,6 +205,19 @@ fn frame(app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_saved_defaults_are_the_usual_look() {
+        assert_eq!(scene_settings(&OrbitsPrefs::default(), Some(Rgb(1.0, 0.0, 0.0))), Settings::default());
+        assert_eq!(frame_time(OrbitsPrefs::default().frame_rate), Duration::from_micros(16_667));
+        // Out-of-range values in an edited file are held to what Settings offers.
+        let wild = OrbitsPrefs { colors: 9, reaction: 50.0, brightness: -1.0, speed: 0.0, rotation: -3.0, detail: 7, frame_rate: 5, ..OrbitsPrefs::default() };
+        let s = scene_settings(&wild, None);
+        assert_eq!((s.colors, s.reaction, s.brightness, s.speed, s.rotation, s.points), (Colors::Cover, 2.0, 0.5, 0.25, 0.0, 2048));
+        assert_eq!(frame_time(0), Duration::from_micros(33_333));
+        assert_eq!(frame_time(2), Duration::from_micros(8_333));
+        assert_eq!(scene_settings(&OrbitsPrefs { colors: 2, ..OrbitsPrefs::default() }, Some(Rgb(0.0, 0.0, 1.0))).colors, Colors::One(Rgb(0.0, 0.0, 1.0)));
+    }
 
     #[test]
     fn large_views_are_drawn_smaller_and_keep_their_shape() {
