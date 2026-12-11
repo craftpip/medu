@@ -63,8 +63,9 @@ fn main() -> Result<(), slint::PlatformError> {
             .select()?;
     }
     #[cfg(target_os = "linux")]
-    // The app ID: Wayland matches it to pe.boniface.medu.desktop for the window's icon and name.
-    slint::set_xdg_app_id("pe.boniface.medu")?;
+    // The app ID: Wayland matches it to pe.boniface.medu.desktop for the window's icon and name
+    // (a second copy's to its own, pe.boniface.medu.side.desktop, say).
+    slint::set_xdg_app_id(config::app_id())?;
 
     jellyfin::set_device_name(&cfg.device_name);
     config::trim_stream_cache(&paths, 600 * 1024 * 1024);
@@ -1282,7 +1283,9 @@ fn setup_media_controls(app: &Rc<App>) {
     if hwnd.is_none() {
         return;
     }
-    let config = souvlaki::PlatformConfig { dbus_name: "medu", display_name: jellyfin::CLIENT_NAME, hwnd };
+    // A second copy has media controls of its own (see config::instance).
+    let dbus_name = match config::instance() { Some(i) => format!("medu.{i}"), None => "medu".into() };
+    let config = souvlaki::PlatformConfig { dbus_name: &dbus_name, display_name: jellyfin::CLIENT_NAME, hwnd };
     match souvlaki::MediaControls::new(config) {
         Ok(mut controls) => {
             let attached = controls.attach(|ev| {

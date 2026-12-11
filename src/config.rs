@@ -23,6 +23,22 @@ pub struct DashboardSectionConfig {
     pub shown: bool,
 }
 
+/// A second copy beside the usual one (MEDU_INSTANCE=side, say), to try another server at the
+/// same time: its own settings, sign-in, window, media controls and single-instance name. Letters
+/// and digits only; None for the usual copy.
+pub fn instance() -> Option<String> {
+    let name: String = std::env::var("MEDU_INSTANCE").ok()?.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    (!name.is_empty()).then(|| name.to_ascii_lowercase())
+}
+
+/// The app ID, with the copy's name after it for a second copy.
+pub fn app_id() -> String {
+    match instance() {
+        Some(i) => format!("pe.boniface.medu.{i}"),
+        None => "pe.boniface.medu".into(),
+    }
+}
+
 pub fn default_dashboard() -> Vec<DashboardSectionConfig> {
     DASHBOARD_SECTIONS.iter().map(|(id, _)| DashboardSectionConfig { id: (*id).into(), shown: true }).collect()
 }
@@ -325,11 +341,12 @@ impl Paths {
                 (home.join("config"), home.join("cache"), home.join("data"))
             }
             None => {
-                let dirs = directories::ProjectDirs::from("", "", "medu").expect("home directory");
+                let folder = match instance() { Some(i) => format!("medu-{i}"), None => "medu".into() };
+                let dirs = directories::ProjectDirs::from("", "", &folder).expect("home directory");
                 let (config, cache, data) =
                     (dirs.config_dir().to_path_buf(), dirs.cache_dir().to_path_buf(), dirs.data_dir().to_path_buf());
                 // The app was called "cadenza" before; move its folders over once.
-                if let Some(old) = directories::ProjectDirs::from("", "", "cadenza") {
+                if let Some(old) = directories::ProjectDirs::from("", "", "cadenza").filter(|_| instance().is_none()) {
                     for (from, to) in [(old.config_dir(), &config), (old.cache_dir(), &cache), (old.data_dir(), &data)] {
                         if from != to.as_path() && from.exists() && !to.exists() {
                             if let Some(parent) = to.parent() {

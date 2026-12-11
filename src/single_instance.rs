@@ -98,7 +98,9 @@ impl Instance {
 }
 
 pub fn start() -> zbus::Result<Option<Instance>> {
-    start_with_token(NAME, std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default())
+    // A second copy (see config::instance) is its own instance, under its own name.
+    let name = match crate::config::instance() { Some(i) => format!("{NAME}.{i}"), None => NAME.to_owned() };
+    start_with_token(&name, std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default())
 }
 
 fn start_with_token(name: &str, token: String) -> zbus::Result<Option<Instance>> {
