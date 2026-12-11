@@ -1044,7 +1044,7 @@ impl App {
     }
 
     fn radio_changed(&self) {
-        // The queue header is narrow: the seed's title would push out the time left ("Radio",
+        // The queue header is narrow: the seed's title would push out the time left ("Mix",
         // or the FM station's name).
         self.fm_changed();
     }

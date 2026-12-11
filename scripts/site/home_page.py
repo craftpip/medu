@@ -30,7 +30,7 @@ def gpanel(n, title, text, light, dark):
 
 
 page("index.html", "Home",
-     "MĒDU is a native Jellyfin music player for Linux, Windows, macOS and Android, made with love. Live sound sharing with MĒDU Echo, device hand-off with Party, and an optional server for vibe search and smart radio.",
+     "MĒDU is a native Jellyfin music player for Linux, Windows, macOS and Android, made with love. Live sound sharing with MĒDU Echo, device hand-off with Party, and an optional server for vibe search and smart mixes.",
      f"""
 <header class="hero" id="top">
   {AURORA}
@@ -88,7 +88,7 @@ page("index.html", "Home",
         <h2>Take the <em>tour.</em></h2>
         <p class="lede left">Keep scrolling. Every screen is the real app, with a real library.</p>
       </div>
-      {gpanel("01", "Home", "For you, your radios, recently played and new music, all at a glance.", "desktop-d-home", "desktop-d-home")}
+      {gpanel("01", "Home", "For you, your mixes, recently played and new music, all at a glance.", "desktop-d-home", "desktop-d-home")}
       {gpanel("02", "Albums", "Thousands of covers that scroll like butter, sorted however you like.", "desktop-d-albums", "desktop-d-albums")}
       {gpanel("03", "Album", "Every track, every detail, and the queue right beside it.", "desktop-d-album", "desktop-d-album")}
       {gpanel("04", "In the light", "Every screen in light too, with eleven accent colours to make it yours.", "desktop-l-home", "desktop-l-home")}
@@ -112,7 +112,7 @@ page("index.html", "Home",
     <div class="grid" style="margin-top:16px">
       {feature("i-lines", "Gapless and normalised", "Live albums flow without a click between tracks, and loud songs are evened out with Jellyfin's own gain data.")}
       {feature("i-cloud-off", "Offline, properly", "Save music to your device and play it without an internet connection.")}
-      {feature("i-radio", "Radio that keeps going", "Start a radio from any song, artist or search, and it keeps finding music that fits. <a class='needs' href='server.html'><svg><use href='#i-server'/></svg>With MĒDU Server</a>")}
+      {feature("i-radio", "A mix that keeps going", "Start a mix from any song, artist or search, and it keeps finding music that fits. <a class='needs' href='server.html'><svg><use href='#i-server'/></svg>With MĒDU Server</a>")}
     </div>
   </div>
 </section>
@@ -171,7 +171,7 @@ page("index.html", "Home",
     <div class="head center">
       <span class="eyebrow reveal"><svg><use href="#i-server"/></svg>MĒDU Server · optional</span>
       <h2 data-split>Describe a feeling. <em>Hear it.</em></h2>
-      <p class="reveal">MĒDU plays your Jellyfin library on its own. Add the optional MĒDU Server for rich suggestions, radio, MĒDU Echo and MĒDU Party. With it, your own library learns to understand sound. Search by vibe, steer it, and let MĒDU learn what you love, privately, on your own hardware.</p>
+      <p class="reveal">MĒDU plays your Jellyfin library on its own. Add the optional MĒDU Server for rich suggestions, mixes, MĒDU Echo and MĒDU Party. With it, your own library learns to understand sound. Search by vibe, steer it, and let MĒDU learn what you love, privately, on your own hardware.</p>
     </div>
     <div class="reveal" style="max-width:860px;margin:0 auto">
       <div class="vibe-box"><svg><use href="#i-search"/></svg><span id="vibe-text" data-queries="warm acoustic music for a quiet evening|late night drive through the city|rainy sunday, slow and soft"></span><span class="caret"></span></div>
@@ -180,13 +180,13 @@ page("index.html", "Home",
     <div class="tilt reveal" style="margin-top:64px">{shot("", "MĒDU Server dashboard: vibe search and taste pills", "server-l-discover", "server-d-discover", w=1800, h=1438)}</div>
     <div class="grid" style="margin-top:40px">
       {feature("i-sparkles", "Smart Instant Mix", "Similar songs from a neural model that actually listened to your music, with sensible fallbacks.")}
-      {feature("i-radio", "Radio that never loops", "Stations remember what they've played and keep moving forward.")}
+      {feature("i-radio", "Mixes that never loop", "Mixes remember what they've played and keep moving forward.")}
       {feature("i-shield", "Yours alone", "Runs on your hardware, signed in as you. Nothing leaves your network.")}
     </div>
     
     <div class="needs-table reveal">
       <div><b>Works with plain Jellyfin</b><span>Playing your library · gapless and normalised · equaliser · offline downloads · playlists and favourites · the player window · themes</span></div>
-      <div class="hot"><b>Add MĒDU Server for</b><span>Rich suggestions and vibe search · radio · MĒDU Echo · MĒDU Party</span></div>
+      <div class="hot"><b>Add MĒDU Server for</b><span>Rich suggestions and vibe search · mixes · MĒDU Echo · MĒDU Party</span></div>
     </div>
     <div class="cta reveal" style="margin-top:48px"><a class="btn ghost" href="server.html">Explore MĒDU Server <svg><use href="#i-arrow"/></svg></a></div>
   </div>
@@ -200,7 +200,7 @@ page("index.html", "Home",
       {card("android.html", "i-phone", "Android", "The same player in your pocket, made for slow networks, offline listening and the lock screen.", "Android")}
       {card("echo.html", "i-speaker", "MĒDU Echo", "Send your computer's sound to your phone, live, mixed over your music.", "Hear it live")}
       {card("party.html", "i-cast", "MĒDU Party", "Every device you're on, in one list. Control any of them, or move the music to the one in your hand.", "Hand it off")}
-      {card("server.html", "i-server", "MĒDU Server", "Vibe search, neural mixes, endless radio and taste that learns, self-hosted.", "Discovery")}
+      {card("server.html", "i-server", "MĒDU Server", "Vibe search, neural mixes, endless mixes and taste that learns, self-hosted.", "Discovery")}
       {card("download.html", "i-download", "Download", "Linux, Windows, macOS, Android, and Docker for the server. Bring your own Jellyfin.", "Get MĒDU")}
     </div>
   </div>

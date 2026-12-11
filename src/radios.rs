@@ -191,9 +191,9 @@ pub fn remember(list: &mut Vec<SavedStation>, mut station: SavedStation, now: u6
 
 pub fn subtitle(s: &SavedStation) -> &'static str {
     match (s.kind.as_str(), s.mine) {
-        ("artist", _) => "Artist radio",
-        (_, true) => "Radio from your search",
-        _ => "Sound radio",
+        ("artist", _) => "Artist mix",
+        (_, true) => "Mix from your search",
+        _ => "Sound mix",
     }
 }
 

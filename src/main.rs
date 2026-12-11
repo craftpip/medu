@@ -198,6 +198,7 @@ fn signed_in(app: &Rc<App>) {
     auth.set_signed_in(true);
     auth.set_error("".into());
     prefs.set_medu_server(false);
+    app.sync_dashboard();
     app.probe_medu();
     app.remote_start();
     app.reset_library();
@@ -524,10 +525,12 @@ fn create_playlist(app: &Rc<App>, name: String, ids: Vec<String>) {
     });
 }
 
-/// "Rainy evening" → "Rainy evening radio"; a title already ending in "radio" stays.
-fn radio_name(title: &str) -> String {
+/// "Rainy evening" → "Rainy evening mix"; a title already ending in "mix" (or a station
+/// name ending in "radio") stays.
+fn mix_name(title: &str) -> String {
     let t = title.trim();
-    if t.to_lowercase().ends_with("radio") { t.to_string() } else { format!("{t} radio") }
+    let lower = t.to_lowercase();
+    if lower.ends_with("mix") || lower.ends_with("radio") { t.to_string() } else { format!("{t} mix") }
 }
 
 /// "Play Station": an endless radio on a MĒDU Server, else Jellyfin's Instant Mix.
@@ -539,8 +542,8 @@ fn start_mix(app: &Rc<App>, id: String, seed: Option<Track>, title: String) {
 
 /// As `start_mix`, with `c` limited to the library the radio plays from.
 fn start_mix_in(app: &Rc<App>, c: Client, id: String, seed: Option<Track>, title: String) {
-    let name = radio_name(&title);
-    app.toast_busy("Starting radio…", name.clone());
+    let name = mix_name(&title);
+    app.toast_busy("Starting mix…", name.clone());
     let generation = app.library_gen.get();
     app.task(|app| async move {
         // Another library was picked while it started: drop it, that library's queue stays.
@@ -619,7 +622,7 @@ fn start_mix_in(app: &Rc<App>, c: Client, id: String, seed: Option<Track>, title
                 app.play_tracks(tracks, 0, false);
                 app.toast(name);
             }
-            Some(_) => app.toast("Couldn't start the radio"),
+            Some(_) => app.toast("Couldn't start the mix"),
             // `fetch` already said why.
             None => app.toast_clear_busy(),
         }
@@ -637,9 +640,9 @@ fn start_station(app: &Rc<App>, station: config::SavedStation) {
     if station.kind == "artist" {
         return start_mix_in(app, c, station.query.clone(), None, station.title.clone());
     }
-    let name = radio_name(&station.title);
+    let name = mix_name(&station.title);
     let library = c.library.clone();
-    app.toast_busy("Starting radio…", name.clone());
+    app.toast_busy("Starting mix…", name.clone());
     let generation = app.library_gen.get();
     app.task(|app| async move {
         let (query, steering) = (station.query.clone(), station.steering.clone());
@@ -677,7 +680,7 @@ fn start_station(app: &Rc<App>, station: config::SavedStation) {
             Some(Ok(_)) => app.toast(format!("Nothing sounds like “{}” yet", station.title)),
             Some(Err(e)) => {
                 eprintln!("MĒDU Server: radio failed: {e:#}");
-                app.toast("Couldn't start the radio");
+                app.toast("Couldn't start the mix");
             }
             None => app.toast_clear_busy(),
         }
@@ -883,6 +886,7 @@ fn wire_settings(app: &Rc<App>) {
             *app.client.borrow_mut() = None;
             app.party_schedule();
             app.ui.global::<Prefs>().set_medu_server(false);
+            app.sync_dashboard();
             app.cfg.borrow_mut().session = None;
             app.cfg.borrow_mut().library = None;
             app.cfg.borrow_mut().library_name.clear();
@@ -1457,7 +1461,7 @@ fn run_script(app: &Rc<App>, script: String) {
                         app.play_station(&k);
                     }
                 }
-                // "busy-toast:Starting radio|Rainy evening radio" shows the radio's spinner toast.
+                // "busy-toast:Starting mix|Rainy evening mix" shows the mix's spinner toast.
                 "busy-toast" => {
                     let (t, d) = arg.split_once('|').unwrap_or((arg, ""));
                     app.toast_busy(t.to_string(), d.to_string());
@@ -1811,4 +1815,15 @@ fn load_libraries(app: &Rc<App>) {
         prefs.set_library_names(ModelRc::from(Rc::new(VecModel::from(names))));
         prefs.set_library_index(index as i32);
     });
+}
+
+#[cfg(test)]
+mod mix_name_tests {
+    #[test]
+    fn a_mix_is_named_after_what_it_started_from() {
+        assert_eq!(super::mix_name(" Rainy evening "), "Rainy evening mix");
+        assert_eq!(super::mix_name("Party Mix"), "Party Mix");
+        // A saved station's own name, from the server, is left as it is.
+        assert_eq!(super::mix_name("Jazz Radio"), "Jazz Radio");
+    }
 }

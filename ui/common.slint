@@ -303,7 +303,7 @@ export struct NamedId {
 export struct Station {
     key: string,
     title: string,
-    // "Vibe radio", "Artist radio", "From your search"
+    // "Sound mix", "Artist mix", "Mix from your search"
     subtitle: string,
     // Taste words shown as pills on the block.
     tags: [string],
@@ -512,7 +512,7 @@ export global Player {
     in property <int> queue-index: -1;
     in property <string> sleep-text;
     in property <string> queue-remaining;
-    // "Radio" while a MĒDU Server radio keeps the queue going.
+    // "Mix" while a MĒDU Server mix keeps the queue going.
     in property <string> radio;
     // Tuned to a MĒDU FM station: no skipping, seeking, shuffle or repeat.
     in property <bool> live;
@@ -757,7 +757,7 @@ export global Auth {
 
 export global Toast {
     in property <string> text;
-    // A second, quieter line (e.g. the radio's name under "Starting radio").
+    // A second, quieter line (e.g. the mix's name under "Starting mix").
     in property <string> detail;
     // Something is under way: a spinner leads the text and the toast stays up.
     in property <bool> busy;

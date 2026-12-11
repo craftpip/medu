@@ -357,9 +357,9 @@ component Sidebar inherits Rectangle {
                 }
             }
 
-            // The Radio page is a MĒDU Server feature: hidden on plain Jellyfin.
+            // The Mix page is a MĒDU Server feature: hidden on plain Jellyfin.
             if Prefs.medu-server: NavItem {
-                text: "Radio";
+                text: "Mix";
                 icon: Icons.radio;
                 selected: Nav.page == 15;
                 clicked => {
@@ -758,7 +758,7 @@ component Toolbar inherits Rectangle {
     callback search-done();
     callback search-cancelled();
     height: 52px;
-    property <[string]> titles: ["Home", "Albums", "Artists", "Tracks", "Playlists", "Favorites", "History", "Downloaded", "Search", "", "", "", "Settings", "Downloading", "Similar Tracks", "Radio"];
+    property <[string]> titles: ["Home", "Albums", "Artists", "Tracks", "Playlists", "Favorites", "History", "Downloaded", "Search", "", "", "", "Settings", "Downloading", "Similar Tracks", "Mix"];
     property <bool> detail: Nav.page == 9 || Nav.page == 10 || Nav.page == 11;
     HorizontalLayout {
         // Positioned by hand so the toolbar never dictates the window's width.
@@ -1377,7 +1377,7 @@ component Inspector inherits Rectangle {
 
             Text {
                 horizontal-stretch: 1;
-                // An endless radio has no meaningful time left, so it says "Radio" instead.
+                // An endless mix has no meaningful time left, so it says "Mix" instead.
                 text: Player.show-history || Player.live ? "" : Player.radio != "" ? Player.radio : Player.queue-remaining;
                 overflow: elide;
                 color: Theme.text-dim;
@@ -1621,7 +1621,7 @@ component SettingsPage inherits Rectangle {
                 if root.tab == 0: Group {
                     title: "Library";
                     footer: Prefs.medu-server
-                        ? "Each library keeps its own queue, radios and playlists. Switching library hides them, never deletes them. All Libraries shows everything. Downloads always show."
+                        ? "Each library keeps its own queue, mixes and playlists. Switching library hides them, never deletes them. All Libraries shows everything. Downloads always show."
                         : "Each library keeps its own queue. Switching library hides it, never deletes it. Playlists and downloads always show.";
                     SettingRow {
                         title: "Music Library";

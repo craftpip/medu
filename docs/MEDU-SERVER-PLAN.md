@@ -1,9 +1,9 @@
 # MĒDU Server support: plan
 
-Status: implemented (`src/medu.rs`). Radio, Similar, Like/Not for me and For you
+Status: implemented (`src/medu.rs`). Mix (once called Radio), Similar, Like/Not for me and For you
 were tested against the real gateway. Vibe search is wired but untested until
 AudioMuse is configured on the server (it answers 503 now, so the section stays
-hidden). Differences from the plan below: the queue header shows just "Radio"
+hidden). Differences from the plan below: the queue header shows just "Mix"
 (the seed title did not fit), and "Play all" on the For you shelf was not added.
 
 ## Connection: no new setting
@@ -36,7 +36,7 @@ Instant Mix, **Similar Tracks** and **Play Station** (the gateway answers
 
 ## Features and where they appear
 
-### 1. Radio (endless "Play Station")
+### 1. Mix (endless "Play Station"; called Radio in this plan's first draft)
 - Where: existing **Play Station** item in the track and card menus — no new UI.
 - With MĒDU Server: `radio_start(seed)` → play first batch (20). When the queue
   has ≤ 3 tracks left after the current one, fetch `radio_next` and append.

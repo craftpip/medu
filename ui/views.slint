@@ -1159,7 +1159,7 @@ export component HomePage inherits Rectangle {
                 ShelfTitle {
                     text: Lib.suggestions-title;
                     clicked => {
-                        // For you comes from a MĒDU Server: its Radio page; plain Jellyfin: Tracks.
+                        // For you comes from a MĒDU Server: its Mix page; plain Jellyfin: Tracks.
                         Nav.go(Prefs.medu-server ? 15 : 3);
                     }
                 }
@@ -1349,7 +1349,7 @@ export component RadioPage inherits Rectangle {
                 spacing: 12px;
                 Text {
                     horizontal-stretch: 1;
-                    text: Prefs.medu-server ? "Radios keep going as long as you listen. Double-click a song to start one from it." : "Double-click a song to start a mix from it.";
+                    text: Prefs.medu-server ? "Mixes keep going as long as you listen. Double-click a song to start one from it." : "Double-click a song to start a mix from it.";
                     color: Theme.text-dim;
                     font-size: 12px;
                     vertical-alignment: center;
@@ -1369,7 +1369,7 @@ export component RadioPage inherits Rectangle {
                 spacing: 10px;
                 padding-bottom: 24px;
                 ShelfTitle {
-                    text: "My radios";
+                    text: "My mixes";
                     arrow: false;
                 }
                 RadioGrid {
@@ -1381,7 +1381,7 @@ export component RadioPage inherits Rectangle {
                 spacing: 10px;
                 padding-bottom: 24px;
                 ShelfTitle {
-                    text: "Radios you'd like";
+                    text: "Mixes you'd like";
                     arrow: false;
                 }
                 if Lib.taste-radios.length > 0: RadioGrid {
@@ -1390,7 +1390,7 @@ export component RadioPage inherits Rectangle {
                 if Lib.taste-radios.length == 0: HorizontalLayout {
                     padding-left: 20px;
                     Text {
-                    text: Nav.loading ? "Finding what you're into…" : "Listen to and like some songs, and radios for what you're into appear here.";
+                    text: Nav.loading ? "Finding what you're into…" : "Listen to and like some songs, and mixes for what you're into appear here.";
                     color: Theme.text-faint;
                     font-size: 12px;
                     }
@@ -1409,7 +1409,7 @@ export component RadioPage inherits Rectangle {
             if Lib.radio-tracks.length == 0 && Lib.taste-radios.length == 0 && Lib.my-radios.length == 0: Empty {
                 height: 240px;
                 icon: Icons.radio;
-                text: Nav.loading ? "Loading…" : "No stations yet: play or favourite some songs";
+                text: Nav.loading ? "Loading…" : "No mixes yet: play or favourite some songs";
             }
         }
     }
@@ -1787,7 +1787,7 @@ export component SearchPage inherits Rectangle {
                         spacing: 10px;
                         padding-bottom: 16px;
                         ShelfTitle {
-                            text: "Radios";
+                            text: "Mixes";
                             arrow: false;
                         }
                         RadioGrid {

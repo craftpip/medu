@@ -10,7 +10,7 @@ JELLYFIN = ('<symbol id="i-jellyfin" viewBox="0 0 512 512"><defs><linearGradient
             'c-19.59,39.33-281.08,39.77-300.89,0S215.71,115.48,256.06,115.48,426.1,351.42,406.51,390.76Z" fill="url(#jf-grad)"/></symbol>')
 FOLDER = raw("i-folder", '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M8 13h8"/>')
 
-CHIPS = ["Vibe search", "Taste", "Smart mixes", "Radio", "Party", "Echo"]
+CHIPS = ["Vibe search", "Taste", "Smart mixes", "Endless mix", "Party", "Echo"]
 
 
 def _node(cx, cy, icon, r=40, size=34, brand=False):
@@ -76,7 +76,7 @@ def _wide():
         s.append(_pill(850, (ty + y) / 2, label, 168 if i == 0 else 158 if i == 1 else 96))
     return ('<svg class="map wide" viewBox="0 0 1280 580" role="img" aria-labelledby="map-t">'
             '<title id="map-t">Your MĒDU apps and other Jellyfin apps sign in to MĒDU Server. It answers mixes, '
-            'search, radio, Party and Echo itself, asks AudioMuse-AI and your music files for similar songs, '
+            'search, mixes, Party and Echo itself, asks AudioMuse-AI and your music files for similar songs, '
             'and passes everything else through to Jellyfin.</title>' + "".join(s) + "</svg>")
 
 
@@ -127,9 +127,9 @@ SERVER_LANES = f"""
       "Your library, artwork and lyrics", "Your account and what you're allowed to see",
       "Streaming the audio, and offline downloads", "Playlists, favourites and play counts"], brand=True)}
   {_lane("wave", "MĒDU Server", "Makes it personal.", [
-      "Vibe search and your taste, in words", "Instant Mix and radio that never loops",
+      "Vibe search and your taste, in words", "Instant Mix and mixes that never loop",
       "Party: one device plays, hand off in a tap", "Echo: introduces your devices, relays the sound",
-      "Radios and recent playlists on every device", "A dashboard at <code>/backend/</code>"])}
+      "Mixes and recent playlists on every device", "A dashboard at <code>/backend/</code>"])}
   {_lane("i-lines", "AudioMuse-AI", "Listens to it.", [
       "Runs a neural model over every song", "Finds songs that really sound alike",
       "Matches words to sounds, for vibe search", "Runs next to Jellyfin, on a GPU or the CPU"], note="optional")}

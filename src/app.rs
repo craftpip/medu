@@ -298,9 +298,25 @@ fn playlist_shelf_items(items: &[Item], activity: &HashMap<String, config::Playl
      updated.into_iter().take(24).map(|(_, item)| item).collect())
 }
 
+/// The Home sections Settings lists, as indices into `sections`: Recent Mixes only with a
+/// MĒDU Server (without one it never shows, so it gets no row).
+fn dashboard_listed(sections: &[config::DashboardSectionConfig], medu: bool) -> Vec<usize> {
+    (0..sections.len()).filter(|&i| medu || sections[i].id != "recent-radios").collect()
+}
+
 #[cfg(test)]
 mod dashboard_tests {
     use super::*;
+
+    #[test]
+    fn settings_lists_recent_mixes_only_with_a_medu_server() {
+        let sections = config::default_dashboard();
+        assert_eq!(sections[1].id, "recent-radios");
+        assert_eq!(dashboard_listed(&sections, true), (0..sections.len()).collect::<Vec<_>>());
+        let listed = dashboard_listed(&sections, false);
+        assert_eq!(listed.len(), sections.len() - 1);
+        assert!(!listed.contains(&1));
+    }
 
     #[test]
     fn dashboard_playlist_shelves_merge_server_dates_and_local_activity() {
@@ -1599,6 +1615,10 @@ impl App {
             let prefs = app.ui.global::<Prefs>();
             let changed = prefs.get_medu_server() != found;
             prefs.set_medu_server(found);
+            if changed {
+                // Settings lists Recent Mixes only with a MĒDU Server.
+                app.sync_dashboard();
+            }
             app.party_schedule();
             if found {
                 app.party_refresh();
@@ -2212,23 +2232,22 @@ impl App {
         }).collect();
         let visible: Vec<_> = sections.iter().filter(|section| section.shown).cloned().collect();
         let prefs = self.ui.global::<Prefs>();
-        prefs.set_dashboard_sections(ModelRc::from(Rc::new(VecModel::from(sections))));
+        let listed: Vec<_> = dashboard_listed(&cfg.dashboard_sections, prefs.get_medu_server()).into_iter().map(|i| sections[i].clone()).collect();
+        prefs.set_dashboard_sections(ModelRc::from(Rc::new(VecModel::from(listed))));
         prefs.set_dashboard_visible(ModelRc::from(Rc::new(VecModel::from(visible))));
     }
 
     pub fn change_dashboard(&self, index: i32, direction: Option<i32>) {
         {
             let mut cfg = self.cfg.borrow_mut();
-            let index = index.max(0) as usize;
-            if index >= cfg.dashboard_sections.len() {
-                return;
-            }
+            // `index` is a row in Settings, which lists Recent Mixes only with a MĒDU Server.
+            let listed = dashboard_listed(&cfg.dashboard_sections, self.ui.global::<Prefs>().get_medu_server());
+            let Some(&index) = listed.get(index.max(0) as usize) else { return };
             if let Some(direction) = direction {
-                let target = index as i32 + direction;
-                if target < 0 || target as usize >= cfg.dashboard_sections.len() {
-                    return;
-                }
-                cfg.dashboard_sections.swap(index, target as usize);
+                let row = listed.iter().position(|&i| i == index).unwrap() as i32 + direction;
+                let Some(&target) = usize::try_from(row).ok().and_then(|r| listed.get(r)) else { return };
+                let section = cfg.dashboard_sections.remove(index);
+                cfg.dashboard_sections.insert(target, section);
             } else {
                 cfg.dashboard_sections[index].shown = !cfg.dashboard_sections[index].shown;
             }

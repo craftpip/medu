@@ -257,7 +257,7 @@ page("desktop.html", "Desktop",
       {feature("i-lines", "Gapless, normalised", "Live albums and DJ mixes flow without a click between tracks, and loudness is evened out using the gain data Jellyfin already has.")}
       {feature("i-sliders", "10-band equaliser", "Presets or your own curve, with a preamp. FLAC, MP3, AAC, ALAC, Vorbis, WAV and AIFF are all decoded locally.")}
       {feature("i-cloud-off", "Offline when you need it", "Save tracks, albums and playlists to your computer and play them without an internet connection.")}
-      {feature("i-radio", "Radio that keeps going", "Start a radio from any song, artist or search. It keeps finding music that fits, and follows you to your other devices. <a class='needs' href='server.html'><svg><use href='#i-server'/></svg>With MĒDU Server</a>")}
+      {feature("i-radio", "A mix that keeps going", "Start a mix from any song, artist or search. It keeps finding music that fits, and follows you to your other devices. <a class='needs' href='server.html'><svg><use href='#i-server'/></svg>With MĒDU Server</a>")}
       {feature("i-timer", "Sleep timer", "Fall asleep to an album. The music stops when you asked it to, not three songs later.")}
       {feature("i-history", "A queue that remembers", "History, Now Playing and Next Up, restored exactly where you left them, even after a restart.")}
     </div>
@@ -363,7 +363,7 @@ page("android.html", "Android",
       {feature("i-volume", "Plays in the background", "Notification, lock-screen and headset controls, like any music app should have.")}
       {feature("i-history", "A queue that remembers", "History, Now Playing and Next Up come back exactly as you left them.")}
       {feature("i-palette", "Painted by the cover", "The player and the mini player take their colours from the album art, and a calm grey when there's none.")}
-      {feature("i-timer", "Sleep timer", "Plus shuffle, repeat, playlists, favourites, radios and similar tracks.")}
+      {feature("i-timer", "Sleep timer", "Plus shuffle, repeat, playlists, favourites, mixes and similar tracks.")}
     </div>
   </div>
 </section>
@@ -518,14 +518,14 @@ page("party.html", "MĒDU Party",
 
 # ---------------------------------------------------------------- Server
 page("server.html", "MĒDU Server",
-     "MĒDU Server is an optional, self-hosted gateway in front of Jellyfin: vibe search, neural Instant Mix, endless radio, taste that learns, and the hub for MĒDU Party and Echo.",
+     "MĒDU Server is an optional, self-hosted gateway in front of Jellyfin: vibe search, neural Instant Mix, endless mixes, taste that learns, and the hub for MĒDU Party and Echo.",
      f"""
 <header class="page-hero">
   <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
   <div class="wrap">
     <span class="eyebrow"><svg width="18" height="18"><use href="#i-server"/></svg>MĒDU Server · for Jellyfin · optional</span>
     <h1 data-split>Discovery for your <em>Jellyfin library.</em></h1>
-    <p class="lede"><b style="color:var(--text)">Optional.</b> MĒDU plays your Jellyfin library without it. Add it for rich suggestions, radio, MĒDU Echo and MĒDU Party. It's a gateway that sits in front of your Jellyfin server. Point any MĒDU app at it, sign in with your usual Jellyfin account, and your library starts to understand what you like. It all runs on your own hardware.</p>
+    <p class="lede"><b style="color:var(--text)">Optional.</b> MĒDU plays your Jellyfin library without it. Add it for rich suggestions, mixes, MĒDU Echo and MĒDU Party. It's a gateway that sits in front of your Jellyfin server. Point any MĒDU app at it, sign in with your usual Jellyfin account, and your library starts to understand what you like. It all runs on your own hardware.</p>
     <div class="cta">
       <a class="btn primary" href="#setup"><svg><use href="#i-terminal"/></svg>Set it up</a>
       <a class="btn ghost" href="{GH}/medu-server"><svg><use href="#i-github"/></svg>Source &amp; docs</a>
@@ -565,12 +565,12 @@ page("server.html", "MĒDU Server",
       {feature("i-search", "Vibe search", "Describe a sound, like “warm acoustic music for a quiet evening”, and get songs that sound like it. Steer it with “more piano” or “less vocals”. Weak matches are dropped, and songs you love rise to the top.")}
       {feature("i-sparkles", "Taste, in words", "MĒDU describes what you're into (“relaxed jazz”, “indie”, an artist) from your favourites, plays, likes and recent listening. Tap one and it plays.")}
       {feature("i-lines", "Smart Instant Mix", "Similar tracks from a neural model that listened to your music, then a local acoustic analysis, then Jellyfin's own mix as a last resort. Works for other Jellyfin apps too.")}
-      {feature("i-radio", "Radio that never loops", "Radio sessions remember what they've already played, so a station keeps moving forward instead of circling back.")}
+      {feature("i-radio", "Mixes that never loop", "Mix sessions remember what they've already played, so a mix keeps moving forward instead of circling back.")}
       {feature("i-heart", "Learns as you listen", "Suggestions grow from favourites, likes, what you queue and what you play. Skips count for a while; a dislike means never.")}
-      {feature("i-history", "Follows you everywhere", "Your radios and your recently played and updated playlists stay in step across every device.")}
+      {feature("i-history", "Follows you everywhere", "Your mixes and your recently played and updated playlists stay in step across every device.")}
       {feature("i-cast", "The hub for MĒDU Party", "Knows every device you're on, remembers the ones that are off, moves playback between them in one step, and keeps one playing at a time.")}
       {feature("i-speaker", "The hub for MĒDU Echo", "Introduces your devices to each other so they can stream directly, and relays the sound when a direct path isn't possible.")}
-      {feature("i-globe", "A dashboard in your browser", "Search, taste, radio previews and your devices at <code>/backend/</code>. Admins also get server status and analysis controls, and every endpoint is documented at <code>/backend/docs</code>.")}
+      {feature("i-globe", "A dashboard in your browser", "Search, taste, mix previews and your devices at <code>/backend/</code>. Admins also get server status and analysis controls, and every endpoint is documented at <code>/backend/docs</code>.")}
     </div>
   </div>
 </section>
@@ -586,7 +586,7 @@ page("server.html", "MĒDU Server",
       <div class="reveal">
         <span class="eyebrow">Discover</span>
         <h3 class="dash-h">Describe it. Hear it.</h3>
-        <p>Type a feeling, like “playful chiptune adventure”, and get songs from your own library that sound like it. Shape the sound with more or less of anything, start a radio from it, or save it as a playlist.</p>
+        <p>Type a feeling, like “playful chiptune adventure”, and get songs from your own library that sound like it. Shape the sound with more or less of anything, start a mix from it, or save it as a playlist.</p>
         <ul class="list">
           {item("i-sparkles", "You're into:", "your taste in a few words. Tap one and it plays.")}
           {item("i-radio", "Mix for me:", "a fresh mix from what you've been playing.")}
@@ -618,7 +618,7 @@ page("server.html", "MĒDU Server",
       <div class="reveal">
         <span class="eyebrow">Your data</span>
         <h3 class="dash-h">Yours to see, yours to delete.</h3>
-        <p>Your likes, history and radio sessions belong only to your account. Delete them all in one step, and Jellyfin's own history stays untouched.</p>
+        <p>Your likes, history and mix sessions belong only to your account. Delete them all in one step, and Jellyfin's own history stays untouched.</p>
       </div>
     </div>
   </div>
@@ -682,7 +682,7 @@ python -m medu_server doctor --live</pre>
 <section>
   <div class="wrap" style="max-width:820px">
     <div class="head reveal"><h2 style="font-size:clamp(26px,3.4vw,38px)">Questions</h2></div>
-    <details class="faq reveal"><summary>Do I need MĒDU Server to use MĒDU?</summary><p>No, it's optional. The desktop and Android apps play straight from Jellyfin. Add the server for rich suggestions (vibe search, taste, smart mixes), radio, MĒDU Echo and MĒDU Party.</p></details>
+    <details class="faq reveal"><summary>Do I need MĒDU Server to use MĒDU?</summary><p>No, it's optional. The desktop and Android apps play straight from Jellyfin. Add the server for rich suggestions (vibe search, taste, smart mixes, endless mixes), MĒDU Echo and MĒDU Party.</p></details>
     <details class="faq reveal"><summary>Does it change my Jellyfin server?</summary><p>No. It's a gateway in front of Jellyfin. It answers the requests it improves, such as Instant Mix and suggestions, and passes everything else through as it is.</p></details>
     <details class="faq reveal"><summary>Can other Jellyfin apps use it?</summary><p>Yes. Point any Jellyfin client at it and its Instant Mix gets the smarter mixes. The MĒDU apps get everything else too.</p></details>
     <details class="faq reveal"><summary>Is my music or listening sent anywhere?</summary><p>No. The server, the analysis and your listening history all stay on your own machines.</p></details>
@@ -733,7 +733,7 @@ page("download.html", "Download",
           [("Download", rel("medu", D, f"medu-{D}-macos-universal.zip"))], "medu", f"{GH}/medu/releases/tag/v{D}")}
       {dl("Android", "Install the APK directly. Background playback, downloads and Echo included.", f"Version {A} · Android 8.0+",
           [("Download APK", rel("medu-android", A, f"medu-android-{A}.apk"))], "medu-android", f"{GH}/medu-android/releases/tag/v{A}")}
-      {dl("MĒDU Server", "Optional. Adds rich suggestions, radio, MĒDU Echo and MĒDU Party. Docker image <code>ghcr.io/craftpip/medu-server</code>, or Python 3.11+.", f"Version {S} · Docker · Python",
+      {dl("MĒDU Server", "Optional. Adds rich suggestions, mixes, MĒDU Echo and MĒDU Party. Docker image <code>ghcr.io/craftpip/medu-server</code>, or Python 3.11+.", f"Version {S} · Docker · Python",
           [("Setup guide", "server.html#setup")], "medu-server", f"{GH}/medu-server/releases/tag/v{S}", icon="i-server")}
     </div>
   </div>
@@ -745,7 +745,7 @@ page("download.html", "Download",
     <div class="head reveal"><h2 style="font-size:clamp(26px,3.4vw,38px)">Before you start</h2></div>
     <details class="faq reveal"><summary>What do I need?</summary><p>A Jellyfin server with your music on it, and an account on that server. Sign in to MĒDU with the same address, username and password you use for Jellyfin.</p></details>
     <details class="faq reveal"><summary>Is there a version for iPhone?</summary><p>Not yet. MĒDU runs on Linux, Windows, macOS and Android today.</p></details>
-    <details class="faq reveal"><summary>Should I install MĒDU Server too?</summary><p>It's optional. Install it if you want rich suggestions, radio, MĒDU Echo or MĒDU Party. Install it once on the machine that runs Jellyfin (or next to it), then sign in to the server's address instead of Jellyfin's. <a href="server.html">Read more →</a></p></details>
+    <details class="faq reveal"><summary>Should I install MĒDU Server too?</summary><p>It's optional. Install it if you want rich suggestions, mixes, MĒDU Echo or MĒDU Party. Install it once on the machine that runs Jellyfin (or next to it), then sign in to the server's address instead of Jellyfin's. <a href="server.html">Read more →</a></p></details>
   </div>
 </section>
 """)

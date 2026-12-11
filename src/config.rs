@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 pub const DASHBOARD_SECTIONS: [(&str, &str); 8] = [
     ("suggestions", "Suggestions"),
-    ("recent-radios", "Recent Radios"),
+    ("recent-radios", "Recent Mixes"),
     ("played-playlists", "Recently Played Playlists"),
     ("updated-playlists", "Recently Updated / Added Playlists"),
     ("new-releases", "New Releases"),

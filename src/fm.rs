@@ -522,7 +522,7 @@ impl App {
         // The queue header is narrow: the station's name is on its tile and in the toast.
         let label = match &live {
             Some(_) => "Live",
-            None if self.radio_active() => "Radio",
+            None if self.radio_active() => "Mix",
             None => "",
         };
         self.each_player(|p| {

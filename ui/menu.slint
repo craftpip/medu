@@ -394,7 +394,7 @@ export component MenuOverlay inherits Rectangle {
                 // Listening controls first: radio, similar, like / dislike. On a MĒDU
                 // Server they shape recommendations; on Jellyfin, radio is an Instant Mix.
                 if Ctx.kind == 1 && Ctx.page == 0: MenuRow {
-                    text: "Start Radio";
+                    text: "Start Mix";
                     clicked => {
                         Lib.track-action(Ctx.list, Ctx.index, "mix");
                         Ctx.close();
@@ -563,7 +563,7 @@ export component MenuOverlay inherits Rectangle {
                     }
                 }
                 if Ctx.kind == 2: MenuRow {
-                    text: "Start Radio";
+                    text: "Start Mix";
                     clicked => {
                         Lib.card-action(Ctx.card, "mix");
                         Ctx.close();
