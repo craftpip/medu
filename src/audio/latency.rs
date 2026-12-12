@@ -70,6 +70,7 @@ pub fn extra_output_latency() -> Duration {
 }
 
 /// `frames` at `rate` Hz, held to a sane range (nothing reports more than a second).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn frames_to_duration(frames: u32, rate: f64) -> Duration {
     if !(rate > 0.0) {
         return Duration::ZERO;

@@ -204,7 +204,12 @@ fn frame(app: &App) {
         run.frames += 1;
         if run.frames == 300 {
             if std::env::var_os("MEDU_ORBITS_STATS").is_some() {
-                eprintln!("Orbits: {w}x{h}, {:.2} ms a frame", run.cost.as_secs_f64() * 1000.0 / run.frames as f64);
+                let lead = app.engine.tap().lead(app.engine.output_rate()).unwrap_or_default();
+                eprintln!(
+                    "Orbits: {w}x{h}, {:.2} ms a frame; the newest tapped sample is heard in {:.0} ms",
+                    run.cost.as_secs_f64() * 1000.0 / run.frames as f64,
+                    lead.as_secs_f64() * 1000.0
+                );
             }
             run.cost = Duration::ZERO;
             run.frames = 0;
