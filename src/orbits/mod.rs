@@ -395,15 +395,20 @@ fn frame(app: &App) {
             run.told = None;
             SONGS.with(|s| s.borrow().as_ref().map(|l| l.want(&[])));
         }
-        let guards = known.as_ref().map(|k| (k.song.lock().unwrap(), k.next.as_ref().and_then(|n| n.0.as_ref()).map(|s| s.lock().unwrap())));
+        // The next song may be this one again (repeat, the same file queued): lock it once.
+        let guards = known.as_ref().map(|k| {
+            let next = k.next.as_ref().and_then(|n| n.0.as_ref());
+            let same = next.is_some_and(|n| std::sync::Arc::ptr_eq(n, &k.song));
+            (k.song.lock().unwrap(), next.filter(|_| !same).map(|s| s.lock().unwrap()), same)
+        });
         let ahead = match (&known, &guards) {
-            (Some(k), Some((song, next))) if song.at(k.now).is_some() => Some(path::Ahead {
+            (Some(k), Some((song, next, same))) if song.at(k.now).is_some() => Some(path::Ahead {
                 now: k.now,
                 song,
                 next: k.next.as_ref().and_then(|n| {
                     // Queued, not yet decoded: after this one ends, if its end is known.
                     let after = n.1.or_else(|| song.ended.then(|| song.duration() - k.now))?;
-                    Some(path::Next { after, song: next.as_deref(), base: n.2 })
+                    Some(path::Next { after, song: if *same { Some(&**song) } else { next.as_deref() }, base: n.2 })
                 }),
             }),
             _ => None,
