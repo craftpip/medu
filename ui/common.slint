@@ -645,6 +645,8 @@ export global Prefs {
     // Settings → Interface → Orbits (the show's Orbits style; Config.orbits).
     // 0: Classic, 1: Song Ahead (the path ahead laid out from the song still to come).
     in-out property <int> orbits-mode;
+    // When nothing plays: 0 Active (it glows on), 1 Sleep (it dims to near dark and calms).
+    in-out property <int> orbits-idle;
     in-out property <int> orbits-colors;
     in-out property <int> orbits-color: 5;
     in-out property <float> orbits-reaction: 1;

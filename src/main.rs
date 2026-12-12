@@ -164,6 +164,7 @@ fn apply_settings_to_ui(app: &Rc<App>) {
     prefs.set_cover_tap(cfg.cover_tap);
     let o = &cfg.orbits;
     prefs.set_orbits_mode(o.mode.clamp(0, 1));
+    prefs.set_orbits_idle(o.idle.clamp(0, 1));
     prefs.set_orbits_colors(o.colors.clamp(0, 2));
     prefs.set_orbits_color(o.color.clamp(0, 10));
     prefs.set_orbits_reaction(o.reaction.clamp(0.25, 2.0));
@@ -1010,6 +1011,7 @@ fn settings_changed(app: &Rc<App>) {
         cfg.cover_tap = prefs.get_cover_tap();
         cfg.orbits = config::OrbitsPrefs {
             mode: prefs.get_orbits_mode(),
+            idle: prefs.get_orbits_idle(),
             colors: prefs.get_orbits_colors(),
             color: prefs.get_orbits_color(),
             reaction: prefs.get_orbits_reaction(),

@@ -1859,6 +1859,19 @@ component SettingsPage inherits Rectangle {
                     }
 
                     SettingRow {
+                        title: "Idle state";
+                        note: Prefs.orbits-idle == 1 ? "When nothing is playing it dims to near dark and calms, and wakes when the music starts." : "When nothing is playing it keeps glowing, drifting slowly.";
+                        Select {
+                            width: 150px;
+                            model: ["Active", "Sleep"];
+                            current-index <=> Prefs.orbits-idle;
+                            selected => {
+                                Prefs.changed();
+                            }
+                        }
+                    }
+
+                    SettingRow {
                         title: "Colors";
                         Select {
                             width: 150px;

@@ -103,6 +103,7 @@ pub fn scene_settings(p: &OrbitsPrefs, accent: Option<Rgb>) -> Settings {
         glow: p.glow,
         points: DETAIL[p.detail.clamp(0, 2) as usize],
         song: p.mode == 1,
+        sleep: p.idle == 1,
     }
 }
 

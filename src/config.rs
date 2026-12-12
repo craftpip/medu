@@ -116,13 +116,13 @@ mod dashboard_tests {
         let old: Config = serde_json::from_str("{}").unwrap();
         assert_eq!(old.orbits, OrbitsPrefs::default());
         let d = OrbitsPrefs::default();
-        assert_eq!((d.colors, d.detail, d.frame_rate, d.glow), (0, 1, 1, true));
+        assert_eq!((d.mode, d.idle, d.colors, d.detail, d.frame_rate, d.glow), (0, 0, 0, 1, 1, true));
         assert_eq!((d.reaction, d.brightness, d.speed, d.rotation), (1.0, 1.0, 1.0, 1.0));
         // Only some of them saved: the rest take their defaults.
         let part: Config = serde_json::from_str(r#"{"orbits": {"speed": 2.5, "glow": false}}"#).unwrap();
         assert_eq!(part.orbits, OrbitsPrefs { speed: 2.5, glow: false, ..OrbitsPrefs::default() });
         let mut c = Config::default();
-        c.orbits = OrbitsPrefs { mode: 1, colors: 2, color: 7, reaction: 0.5, brightness: 1.25, speed: 0.25, rotation: 0.0, glow: false, detail: 2, frame_rate: 2 };
+        c.orbits = OrbitsPrefs { mode: 1, idle: 1, colors: 2, color: 7, reaction: 0.5, brightness: 1.25, speed: 0.25, rotation: 0.0, glow: false, detail: 2, frame_rate: 2 };
         let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
         assert_eq!(back.orbits, c.orbits);
     }
@@ -144,6 +144,9 @@ mod dashboard_tests {
 pub struct OrbitsPrefs {
     /// 0 = Classic, 1 = Song Ahead (the path ahead laid out from the song still to come)
     pub mode: i32,
+    /// When nothing plays (paused or stopped): 0 = Active (it glows on), 1 = Sleep (it dims to
+    /// near dark and calms down, and wakes when playback starts)
+    pub idle: i32,
     /// 0 = from the cover, 1 = rainbow, 2 = one colour
     pub colors: i32,
     /// The one colour: an index into the Theme's accents.
@@ -165,7 +168,7 @@ pub struct OrbitsPrefs {
 
 impl Default for OrbitsPrefs {
     fn default() -> Self {
-        OrbitsPrefs { mode: 0, colors: 0, color: 5, reaction: 1.0, brightness: 1.0, speed: 1.0, rotation: 1.0, glow: true, detail: 1, frame_rate: 1 }
+        OrbitsPrefs { mode: 0, idle: 0, colors: 0, color: 5, reaction: 1.0, brightness: 1.0, speed: 1.0, rotation: 1.0, glow: true, detail: 1, frame_rate: 1 }
     }
 }
 

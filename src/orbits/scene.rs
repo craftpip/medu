@@ -73,6 +73,13 @@ const CALM_BRI: f32 = 0.22;
 const CALM_SAT: f32 = 0.55;
 /// How fast its speed goes calm, or back, a second.
 const CALM_RATE: f32 = 1.0;
+/// Idle state Sleep: how far it dims (light, backdrop) and slows when asleep, and how fast it
+/// falls asleep and wakes, a second (the light then changes no faster than MAX_LIGHT_RATE).
+const SLEEP_DIM: f32 = 0.92;
+const SLEEP_BACKDROP: f32 = 0.75;
+const SLEEP_SLOW: f32 = 0.85;
+const SLEEP_RATE: f32 = 0.5;
+const WAKE_RATE: f32 = 0.9;
 /// A hit's shape whose hit is gone (another song, a seek) flies on, fading by this much of its
 /// light a second.
 const GHOST_FADE: f32 = 0.5;
@@ -112,11 +119,13 @@ pub struct Settings {
     pub points: usize,
     /// Song Ahead: the path ahead is the song still to come (else Classic).
     pub song: bool,
+    /// Idle state Sleep: when nothing plays it dims to near dark and calms (else it glows on).
+    pub sleep: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { colors: Colors::Cover, reaction: 1.0, brightness: 1.0, speed: 1.0, rotation: 1.0, glow: true, points: POINTS, song: false }
+        Settings { colors: Colors::Cover, reaction: 1.0, brightness: 1.0, speed: 1.0, rotation: 1.0, glow: true, points: POINTS, song: false, sleep: false }
     }
 }
 
@@ -195,6 +204,8 @@ pub struct Scene {
     slots: [Option<u64>; EVENTS],
     /// Song Ahead's flight speed last worked out, units a second.
     v_song: f32,
+    /// How far asleep it is (Idle state Sleep, nothing playing): 0 awake, 1 asleep.
+    sleep: f32,
     /// After a change of song (or a seek), the tunnel shown before it carries on to this depth:
     /// the new song's comes in beyond it, from the far end, as it flies in.
     seam: Option<f32>,
@@ -331,6 +342,7 @@ impl Scene {
             shown: None,
             slots: [None; EVENTS],
             v_song: SONG_SPEED,
+            sleep: 0.0,
             seam: None,
             ghosts: [None; EVENTS],
             next_was: None,
@@ -354,6 +366,7 @@ impl Scene {
             fresh.hues = self.hues;
             fresh.top = self.top;
             fresh.bottom = self.bottom;
+            fresh.sleep = self.sleep;
             fresh.spectrum = std::mem::replace(&mut self.spectrum, Spectrum::new(48_000));
             *self = fresh;
         } else {
@@ -386,7 +399,11 @@ impl Scene {
         let keep = SPEED_SMOOTHING.powf(delta);
         self.speed = v - (v - self.speed) * keep;
         let travel = self.speed * delta;
-        self.turn -= TURN * set.rotation.clamp(0.0, 10.0) * dt;
+        // Idle state Sleep: nothing playing, it falls asleep slowly; playing, it wakes.
+        let asleep = set.sleep && !input.playing;
+        self.sleep = towards(self.sleep, asleep as u8 as f32, if asleep { SLEEP_RATE } else { WAKE_RATE } * dt);
+        let slow = 1.0 - SLEEP_SLOW * self.sleep;
+        self.turn -= TURN * set.rotation.clamp(0.0, 10.0) * dt * slow;
         let bright = set.brightness.clamp(0.0, 2.0);
         let points = set.points;
 
@@ -476,7 +493,7 @@ impl Scene {
         };
         // Calm, it drifts as when nothing plays; with the song, at the song's pace.
         let travel = travel + ((ZOOM / 1.5) * set.speed.clamp(0.0, 5.0) * delta - travel) * calm;
-        let travel = if input.playing { travel + (v_song * dt - travel) * follow } else { travel };
+        let travel = if input.playing { travel + (v_song * dt - travel) * follow } else { travel } * slow;
         #[cfg(test)]
         {
             self.last_travel = travel / dt;
@@ -747,7 +764,7 @@ impl Scene {
             let radius = (radius_ref * scale).min(max_radius);
             let total = total_ref * scale * scale;
             let small = radius <= 1.0;
-            let light = if small { total } else { total / kernel_area(radius) } * self.exposure;
+            let light = if small { total } else { total / kernel_area(radius) } * self.exposure * self.awake();
             let rgb = hsl_to_rgb(c.hue, c.sat, c.light);
             let k = focal / d * c.width;
             out.push(Layer { child: i, count: c.count.min(c.points.len()), kc: k * cos, ks: k * sin, radius, small, col: [rgb.0 * light, rgb.1 * light, rgb.2 * light] });
@@ -771,7 +788,13 @@ impl Scene {
 
     /// The backdrop's colours, top and bottom.
     pub fn backdrop(&self) -> (Rgb, Rgb) {
-        (self.top, self.bottom)
+        let k = 1.0 - SLEEP_BACKDROP * self.sleep;
+        (scale(self.top, k), scale(self.bottom, k))
+    }
+
+    /// How much of its light it shows: all of it awake, little asleep.
+    fn awake(&self) -> f32 {
+        1.0 - SLEEP_DIM * self.sleep
     }
 
     /// How fast it flies now, units a second (tests).
@@ -867,12 +890,13 @@ impl Scene {
         // The glow row `up0` holds (`up1` the next), none yet.
         let mut have: Option<usize> = None;
         // The backdrop, top to bottom, with the light and its glow added on.
+        let (top, bottom) = self.backdrop();
         for y in 0..h {
             let t = y as f32 / hf;
             let bg = [
-                ((self.top.0 + (self.bottom.0 - self.top.0) * t) * 255.0 + 0.5) as u16,
-                ((self.top.1 + (self.bottom.1 - self.top.1) * t) * 255.0 + 0.5) as u16,
-                ((self.top.2 + (self.bottom.2 - self.top.2) * t) * 255.0 + 0.5) as u16,
+                ((top.0 + (bottom.0 - top.0) * t) * 255.0 + 0.5) as u16,
+                ((top.1 + (bottom.1 - top.1) * t) * 255.0 + 0.5) as u16,
+                ((top.2 + (bottom.2 - top.2) * t) * 255.0 + 0.5) as u16,
             ];
             let gy = ((y as f32 + 0.5) / g - 0.5).max(0.0);
             let (g0, fy) = (gy as usize, (gy.fract() * 256.0) as i32);
@@ -1511,6 +1535,55 @@ mod song_tests {
             for (i, g) in s.ghosts.iter().enumerate() {
                 assert!(g.is_none() || CAM_Z - s.children[MAIN + i].z < RING_HIT + 300.0, "shape {i} let go");
             }
+        }
+    }
+
+    /// The picture's mean brightness, 0..255.
+    fn mean(s: &mut Scene) -> f32 {
+        let mut out = vec![0u8; 160 * 100 * 4];
+        s.draw(&mut out, 160, 100);
+        out.chunks(4).map(|p| (p[0] as u32 + p[1] as u32 + p[2] as u32) as f32 / 3.0).sum::<f32>() / (160 * 100) as f32
+    }
+
+    #[test]
+    fn asleep_it_dims_and_calms_when_nothing_plays_and_wakes_with_the_music() {
+        let tl = song();
+        for song_ahead in [false, true] {
+            let mut active = Scene::with(5, Settings { song: song_ahead, ..Settings::default() });
+            let mut sleepy = Scene::with(5, Settings { song: song_ahead, sleep: true, ..Settings::default() });
+            let dt = 1.0 / 60.0;
+            let mut now = 0.0;
+            while now < 3.0 {
+                active.step(dt as f32, &input(&tl, now));
+                sleepy.step(dt as f32, &input(&tl, now));
+                now += dt;
+            }
+            // Playing, Sleep looks as Active does.
+            assert_eq!(mean(&mut active), mean(&mut sleepy));
+            // Paused: Active glows on; Sleep fades, never by more than the limits allow.
+            let paused = |now| Input { playing: false, ..input(&tl, now) };
+            let mut last = mean(&mut sleepy);
+            for _ in 0..(6 * 60) {
+                active.step(dt as f32, &paused(now));
+                sleepy.step(dt as f32, &paused(now));
+                let m = mean(&mut sleepy);
+                assert!((m - last).abs() <= 255.0 * MAX_LIGHT_RATE * dt as f32 + 1.0, "{last} to {m} in a frame");
+                last = m;
+            }
+            let (a, z) = (mean(&mut active), mean(&mut sleepy));
+            assert!(z < a * 0.25, "asleep {z:.1}, active {a:.1} (Song Ahead {song_ahead})");
+            assert!(sleepy.speed_now() < active.speed_now() * 0.3, "asleep it drifts: {} vs {}", sleepy.speed_now(), active.speed_now());
+            // Playing again: it wakes smoothly.
+            let mut last = z;
+            for _ in 0..(3 * 60) {
+                sleepy.step(dt as f32, &input(&tl, now));
+                let m = mean(&mut sleepy);
+                assert!((m - last).abs() <= 255.0 * MAX_LIGHT_RATE * dt as f32 + 1.0, "{last} to {m} in a frame");
+                last = m;
+                now += dt;
+            }
+            assert_eq!(sleepy.sleep, 0.0);
+            assert!(last > z * 2.0, "awake again: {last:.1} from {z:.1}");
         }
     }
 
