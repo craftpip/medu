@@ -33,6 +33,8 @@ struct Runner {
     scene: Scene,
     last: Instant,
     seen: usize,
+    /// When the device's extra output latency was last read (macOS: Bluetooth, AirPlay).
+    latency_checked: Option<Instant>,
     samples: Vec<f32>,
     /// Frame cost, for MEDU_ORBITS_STATS.
     cost: Duration,
@@ -131,6 +133,7 @@ pub fn sync(app: &App) {
                     scene: Scene::with(seed, set),
                     last: Instant::now(),
                     seen: 0,
+                    latency_checked: None,
                     samples: vec![0.0; spectrum::N],
                     cost: Duration::ZERO,
                     frames: 0,
@@ -173,7 +176,14 @@ fn frame(app: &App) {
         let dt = start.duration_since(run.last).as_secs_f32();
         run.last = start;
         let tap = app.engine.tap();
-        let written = tap.read(&mut run.samples);
+        // Follow the output device (headphones come and go): its latency, now and then.
+        if run.latency_checked.is_none_or(|t| start.duration_since(t) > Duration::from_secs(2)) {
+            tap.set_extra_latency(crate::audio::latency::extra_output_latency());
+            run.latency_checked = Some(start);
+        }
+        // The samples being heard when this picture shows (a frame from now), not the newest:
+        // those are still in the sound card's buffer.
+        let written = tap.read_heard(&mut run.samples, start + run.frame, app.engine.output_rate());
         let fresh = written != run.seen;
         run.seen = written;
         let p = app.mini.global::<crate::Player>();

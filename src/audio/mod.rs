@@ -5,6 +5,7 @@
 
 pub mod crossfade;
 pub mod dsp;
+pub mod latency;
 pub mod noise;
 pub mod over;
 pub mod stream;
@@ -259,6 +260,10 @@ struct Callback {
     rate: u32,
     /// The music's level under what is played over it, and that voice itself.
     over: over::Mixer,
+    /// When the next buffer's first frame will be heard (from the device's timestamps).
+    heard_at: Option<std::time::Instant>,
+    /// The device buffer asked for, in frames (0: the backend's default, size unknown).
+    device_buffer: u32,
 }
 
 impl Callback {
@@ -289,8 +294,14 @@ impl Callback {
         // The show's pictures: a store per frame into a fixed ring, only while they look.
         let tapping = self.out.tap.on();
         let mut tapped = if tapping { self.out.tap.start() } else { 0 };
+        if tapping {
+            // When this buffer's first frame will be heard, as the device says.
+            self.out.tap.stamp(tapped, self.heard_at.take().unwrap_or_else(std::time::Instant::now));
+        }
         for frame in data.chunks_mut(ch) {
             let (mut l, mut r) = (0.0f32, 0.0f32);
+            // Every frame goes in, silent or not, so a sample's place keeps to its time.
+            let mut tap_sample = 0.0f32;
             let turned = self.music.next(music);
             // Multiplied in with everything else that sets the music's level: never instead of it.
             let (ducked, ol, or) = self.over.next(voice.as_deref_mut(), self.rate);
@@ -311,10 +322,7 @@ impl Callback {
                 } else if self.volume_gain > volume {
                     self.volume_gain = (self.volume_gain - self.volume_step).max(volume);
                 }
-                if tapping {
-                    self.out.tap.put(tapped, (l + r) * 0.5 * self.gain);
-                    tapped = tapped.wrapping_add(1);
-                }
+                tap_sample = (l + r) * 0.5 * self.gain;
                 l *= self.gain * self.volume_gain * turned * ducked;
                 r *= self.gain * self.volume_gain * turned * ducked;
                 self.last_l = l;
@@ -358,6 +366,10 @@ impl Callback {
                 l = (l + nl * audible).clamp(-1.0, 1.0);
                 r = (r + nr * audible).clamp(-1.0, 1.0);
             }
+            if tapping {
+                self.out.tap.put(tapped, tap_sample);
+                tapped = tapped.wrapping_add(1);
+            }
             if ch == 1 {
                 frame[0] = T::from_sample((l + r) * 0.5);
             } else {
@@ -387,7 +399,7 @@ impl Callback {
             volume_gain: 1.0, volume_step: 1.0 / (0.02 * rate as f32),
             last_l: 0.0, last_r: 0.0, underrun_fade: 0.0,
             music: noise::Ramp::new(1.0, rate), hiss: noise::Static::new(rate),
-            rate, over: over::Mixer::new(rate),
+            rate, over: over::Mixer::new(rate), heard_at: None, device_buffer: 0,
         }
     }
 }
@@ -424,17 +436,19 @@ fn build_output(out: &Arc<Out>) -> Result<Output> {
     let mut config: cpal::StreamConfig = supported.config();
     // Two seconds of stereo audio gives the decoder room to absorb CPU stalls.
     let (prod, cons) = rtrb::RingBuffer::<f32>::new(rate as usize * 4);
-    let cb = Callback::new(cons, out.clone(), rate);
+    let mut cb = Callback::new(cons, out.clone(), rate);
     // The device's own buffer is what a stalled callback thread drains; the default
     // (~100 ms) is too short to ride out a saturated CPU, so ask for 200 ms.
     let wanted = output_buffer_frames(rate, supported.buffer_size());
     if let Some(frames) = wanted {
         config.buffer_size = cpal::BufferSize::Fixed(frames);
+        cb.device_buffer = frames;
     }
     let stream = match open_stream(&device, &config, supported.sample_format(), ch, cb, out) {
         Ok(stream) => stream,
-        Err((error, cb)) if wanted.is_some() => {
+        Err((error, mut cb)) if wanted.is_some() => {
             eprintln!("audio: {error}; retrying with the default buffer size");
+            cb.device_buffer = 0;
             config.buffer_size = cpal::BufferSize::Default;
             open_stream(&device, &config, supported.sample_format(), ch, cb, out).map_err(|(e, _)| e)?
         }
@@ -477,13 +491,22 @@ fn open_stream(
             let o = out.clone();
             device.build_output_stream(
                 config,
-                move |d: &mut [$t], _| {
+                move |d: &mut [$t], info: &cpal::OutputCallbackInfo| {
                     #[cfg(target_os = "linux")]
                     rt.mark();
                     if cb.is_none() {
                         cb = shared.lock().unwrap().take();
                     }
                     if let Some(cb) = cb.as_mut() {
+                        if cb.out.tap.on() {
+                            // The device's own estimate of when this buffer plays (its buffer, and
+                            // the latency the backend knows of); a clock read, nothing that waits.
+                            let t = info.timestamp();
+                            let told = t.playback.duration_since(&t.callback).unwrap_or_default();
+                            let frames = (d.len() / ch.max(1)) as u32;
+                            let lead = tap::callback_lead(told, cb.device_buffer, frames, cb.rate);
+                            cb.heard_at = Some(std::time::Instant::now() + lead);
+                        }
                         cb.fill(d, ch);
                     }
                 },
@@ -1406,7 +1429,7 @@ mod tests {
         let (mut producer, cons) = rtrb::RingBuffer::new(16);
         producer.push(1.0).unwrap();
         producer.push(-1.0).unwrap();
-        let mut callback = Callback { cons, out: out.clone(), gain: 1.0, step: 0.25, volume_gain: 1.0, volume_step: 0.25, last_l: 0.0, last_r: 0.0, underrun_fade: 0.0, music: noise::Ramp::new(1.0, 1000), hiss: noise::Static::new(1000), rate: 1000, over: over::Mixer::new(1000) };
+        let mut callback = Callback { cons, out: out.clone(), gain: 1.0, step: 0.25, volume_gain: 1.0, volume_step: 0.25, last_l: 0.0, last_r: 0.0, underrun_fade: 0.0, music: noise::Ramp::new(1.0, 1000), hiss: noise::Static::new(1000), rate: 1000, over: over::Mixer::new(1000), heard_at: None, device_buffer: 0 };
         let mut samples = [0.0f32; 12];
         callback.fill(&mut samples, 2);
         assert_eq!(samples, [1.0, -1.0, 1.0, -1.0, 0.75, -0.75, 0.5, -0.5, 0.25, -0.25, 0.0, 0.0]);
