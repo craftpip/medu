@@ -99,12 +99,16 @@ struct Child {
     subset: usize,
     z: f32,
     points: Vec<[f32; 2]>,
+    /// Bumped whenever `points` change (for the GPU's copy of them).
+    gen: u64,
     hue: f32,
     sat: f32,
     light: f32,
 }
 
 pub struct Scene {
+    /// Different for every scene made, so a copy of its points knows when it is another's.
+    epoch: u64,
     settings: Settings,
     rng: Rng,
     children: Vec<Child>,
@@ -128,17 +132,41 @@ pub struct Scene {
     scratch: Vec<f32>,
     up0: Vec<i32>,
     up1: Vec<i32>,
+    layers: Vec<Layer>,
 }
 
-/// The glow is worked out at 1/GLOW of the size, and this strong.
-const GLOW: usize = 4;
-const BLOOM: f32 = 2.5;
+/// The glow's strength. It is worked out on a grid of cells `glow_cell` pixels wide (4 at the
+/// reference height), so it spreads as far across the picture at any size.
+pub const BLOOM: f32 = 2.5;
+/// The height the look was set at; at other sizes points and glow scale with it, keeping the
+/// same light per area of the picture (only sharper when larger).
+pub const H_REF: f32 = 600.0;
+/// Soft clip: shown = 1 - exp(-SOFT_CLIP * light).
+pub const SOFT_CLIP: f32 = 1.1;
+
+/// The glow's cell size for a picture `h` pixels high.
+pub fn glow_cell(h: usize) -> usize {
+    ((4.0 * h as f32 / H_REF).round() as usize).max(2)
+}
+
+/// One subset as it is drawn: how its points are turned and projected, and how each lights the
+/// picture. `col` is in accumulation units (`ONE` is white): a small dot's whole light, spread
+/// over the four pixels it falls between, or a round dot's light at its middle.
+#[derive(Clone, Copy, Debug)]
+pub struct Layer {
+    pub child: usize,
+    pub kc: f32,
+    pub ks: f32,
+    pub radius: f32,
+    pub small: bool,
+    pub col: [f32; 3],
+}
 
 /// Entries in the soft-clip table: one for every 16 steps of the accumulation buffer.
 const LUT: usize = 4096;
 
 /// Fixed point in the accumulation buffer: this much is full brightness.
-const ONE: f32 = 1024.0;
+pub const ONE: f32 = 1024.0;
 
 impl Scene {
     #[cfg(test)]
@@ -161,7 +189,7 @@ impl Scene {
                 if k % 2 == 1 {
                     z -= SUBSET_DIST;
                 }
-                children.push(Child { level: k, subset: s, z, points: level[s * points..(s + 1) * points].to_vec(), hue: 0.0, sat: DEF_SAT, light: 0.0 });
+                children.push(Child { level: k, subset: s, z, gen: 0, points: level[s * points..(s + 1) * points].to_vec(), hue: 0.0, sat: DEF_SAT, light: 0.0 });
             }
             let mut pending = Vec::new();
             gen::level(&mut rng, SUBSETS, points, &mut pending);
@@ -171,13 +199,15 @@ impl Scene {
         let mut lut = Box::new([0u8; LUT]);
         for (i, l) in lut.iter_mut().enumerate() {
             let v = (i << 4) as f32 / ONE;
-            *l = (255.0 * (1.0 - (-1.1 * v).exp())).round() as u8;
+            *l = (255.0 * (1.0 - (-SOFT_CLIP * v).exp())).round() as u8;
         }
         let mut hues = [0.0; SUBSETS];
         for (s, h) in hues.iter_mut().enumerate() {
             *h = rng.next() * 0.1 + s as f32 / SUBSETS as f32 * 0.2;
         }
+        static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Scene {
+            epoch: EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             settings,
             rng,
             children,
@@ -198,6 +228,7 @@ impl Scene {
             scratch: Vec::new(),
             up0: Vec::new(),
             up1: Vec::new(),
+            layers: Vec::new(),
         }
     }
 
@@ -261,6 +292,7 @@ impl Scene {
                 c.z -= LEVELS as f32 * LEVEL_DEPTH;
                 let (k, s) = (c.level, c.subset);
                 c.points.copy_from_slice(&next[k][s * points..(s + 1) * points]);
+                c.gen += 1;
                 move_backs[k] += 1;
                 if move_backs[k] == SUBSETS {
                     move_backs[k] = 0;
@@ -323,6 +355,64 @@ impl Scene {
         self.bottom = mix(self.bottom, scale(input.deep, 0.45));
     }
 
+    /// The subsets to draw on a picture `h` pixels high, nearest last.
+    pub fn layers_into(&self, h: usize, out: &mut Vec<Layer>) {
+        out.clear();
+        let scale = h as f32 / H_REF;
+        let half_h = h as f32 / 2.0;
+        let focal = half_h / (FOV.to_radians() / 2.0).tan();
+        let max_radius = (h as f32 * 0.012).max(2.0 * scale);
+        let (sin, cos) = self.turn.sin_cos();
+        for (i, c) in self.children.iter().enumerate() {
+            let d = CAM_Z - c.z;
+            if !(1.0..FAR).contains(&d) {
+                continue;
+            }
+            let fog = (-(FOG * d) * (FOG * d)).exp();
+            // Sized and lit as at the reference height...
+            let size_ref = POINT_SIZE * (H_REF / 2.0) / d;
+            let radius_ref = (size_ref * 0.5).min(H_REF * 0.012);
+            // Far points are smaller than a pixel: they give less light.
+            let energy = fog * POINT_GAIN * size_ref.min(1.5) / 1.5 * ONE;
+            if energy < 1.0 {
+                continue;
+            }
+            let total_ref = if radius_ref <= 1.0 { energy } else { energy * kernel_area(radius_ref) };
+            // ...then drawn at this size with the same light per area of the picture.
+            let radius = (radius_ref * scale).min(max_radius);
+            let total = total_ref * scale * scale;
+            let small = radius <= 1.0;
+            let light = if small { total } else { total / kernel_area(radius) };
+            let rgb = hsl_to_rgb(c.hue, c.sat, c.light);
+            let k = focal / d;
+            out.push(Layer { child: i, kc: k * cos, ks: k * sin, radius, small, col: [rgb.0 * light, rgb.1 * light, rgb.2 * light] });
+        }
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// How many subsets there are, and points in each.
+    pub fn shape(&self) -> (usize, usize) {
+        (self.children.len(), self.settings.points)
+    }
+
+    /// Subset `i`'s points, and their version.
+    pub fn points(&self, i: usize) -> (&[[f32; 2]], u64) {
+        let c = &self.children[i];
+        (&c.points, c.gen)
+    }
+
+    /// The backdrop's colours, top and bottom.
+    pub fn backdrop(&self) -> (Rgb, Rgb) {
+        (self.top, self.bottom)
+    }
+
+    pub fn glow(&self) -> bool {
+        self.settings.glow
+    }
+
     /// Draw into `out`, RGBA, `w` × `h`.
     pub fn draw(&mut self, out: &mut [u8], w: usize, h: usize) {
         if w < 2 || h < 2 || out.len() < w * h * 4 {
@@ -330,30 +420,14 @@ impl Scene {
         }
         self.acc.clear();
         self.acc.resize(w * h * 3, 0);
-        let half_h = h as f32 / 2.0;
-        let focal = half_h / (FOV.to_radians() / 2.0).tan();
-        let (cx, cy) = (w as f32 / 2.0, half_h);
+        let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
         let (wf, hf) = (w as f32 - 1.0, h as f32 - 1.0);
-        let max_radius = (h as f32 * 0.012).max(2.0);
-        let (sin, cos) = self.turn.sin_cos();
-        for c in &self.children {
-            let d = CAM_Z - c.z;
-            if !(1.0..FAR).contains(&d) {
-                continue;
-            }
-            let fog = (-(FOG * d) * (FOG * d)).exp();
-            let size = POINT_SIZE * half_h / d;
-            let rgb = hsl_to_rgb(c.hue, c.sat, c.light);
-            // Far points are smaller than a pixel: they give less light.
-            let energy = fog * POINT_GAIN * size.min(1.5) / 1.5 * ONE;
-            if energy < 1.0 {
-                continue;
-            }
-            let col = [rgb.0 * energy, rgb.1 * energy, rgb.2 * energy];
-            let k = focal / d;
-            let (kc, ks) = (k * cos, k * sin);
-            let radius = (size * 0.5).min(max_radius);
-            if radius <= 1.0 {
+        let mut layers = std::mem::take(&mut self.layers);
+        self.layers_into(h, &mut layers);
+        for layer in &layers {
+            let c = &self.children[layer.child];
+            let (col, kc, ks, radius) = (layer.col, layer.kc, layer.ks, layer.radius);
+            if layer.small {
                 // A dot of about a pixel, spread over the four it falls between.
                 for p in &c.points {
                     let sx = cx + p[0] * kc - p[1] * ks;
@@ -372,7 +446,7 @@ impl Scene {
             } else {
                 // A soft round dot, brightest in the middle.
                 let r = radius.ceil() as isize;
-                let mut kernel = [(0isize, 0isize, 0f32); 289];
+                let mut kernel = [(0isize, 0isize, 0f32); 2601];
                 let mut n = 0;
                 for dy in -r..=r {
                     for dx in -r..=r {
@@ -399,8 +473,9 @@ impl Scene {
                 }
             }
         }
+        self.layers = layers;
         self.bloom(w, h);
-        let (gw, g) = (self.glow_w, GLOW as f32);
+        let (gw, g) = (self.glow_w, glow_cell(h) as f32);
         // Each glow row widened to the picture's width (bilinear across), two at a time.
         let cols: Vec<(usize, f32)> = (0..w)
             .map(|x| {
@@ -418,25 +493,26 @@ impl Scene {
             }
         };
         let (mut up0, mut up1) = (std::mem::take(&mut self.up0), std::mem::take(&mut self.up1));
-        let mut have = usize::MAX;
+        // The glow row `up0` holds (`up1` the next), none yet.
+        let mut have: Option<usize> = None;
         // The backdrop, top to bottom, with the light and its glow added on.
         for y in 0..h {
             let t = y as f32 / hf;
             let bg = [
-                ((self.top.0 + (self.bottom.0 - self.top.0) * t) * 255.0) as u16,
-                ((self.top.1 + (self.bottom.1 - self.top.1) * t) * 255.0) as u16,
-                ((self.top.2 + (self.bottom.2 - self.top.2) * t) * 255.0) as u16,
+                ((self.top.0 + (self.bottom.0 - self.top.0) * t) * 255.0 + 0.5) as u16,
+                ((self.top.1 + (self.bottom.1 - self.top.1) * t) * 255.0 + 0.5) as u16,
+                ((self.top.2 + (self.bottom.2 - self.top.2) * t) * 255.0 + 0.5) as u16,
             ];
             let gy = ((y as f32 + 0.5) / g - 0.5).max(0.0);
             let (g0, fy) = (gy as usize, (gy.fract() * 256.0) as i32);
-            if have != g0 {
-                if have.wrapping_add(1) == g0 {
+            if have != Some(g0) {
+                if have.map(|h| h + 1) == Some(g0) {
                     std::mem::swap(&mut up0, &mut up1);
                 } else {
                     widen(&self.glow, g0, &mut up0);
                 }
                 widen(&self.glow, g0 + 1, &mut up1);
-                have = g0;
+                have = Some(g0);
             }
             let row = &self.acc[y * w * 3..(y + 1) * w * 3];
             let px = &mut out[y * w * 4..(y + 1) * w * 4];
@@ -444,7 +520,8 @@ impl Scene {
             for (((a, o), u0), u1) in row.chunks_exact(3).zip(px.chunks_exact_mut(4)).zip(up0.chunks_exact(3)).zip(up1.chunks_exact(3)) {
                 for c in 0..3 {
                     let v = (a[c] as i32 + u0[c] + (((u1[c] - u0[c]) * fy) >> 8)).clamp(0, 65535) as usize;
-                    o[c] = (bg[c] + lut[(v >> 4) & (LUT - 1)] as u16).min(255) as u8;
+                    // Rounded to the nearest step, as the GPU (which has none) would.
+                    o[c] = (bg[c] + lut[((v + 8) >> 4).min(LUT - 1)] as u16).min(255) as u8;
                 }
                 o[3] = 255;
             }
@@ -455,7 +532,8 @@ impl Scene {
 
     /// A soft glow around the light: the picture at a quarter of its size, blurred.
     fn bloom(&mut self, w: usize, h: usize) {
-        let (gw, gh) = (w / GLOW + 2, h / GLOW + 2);
+        let cell = glow_cell(h);
+        let (gw, gh) = (w / cell + 2, h / cell + 2);
         self.glow_w = gw;
         self.glow.clear();
         self.glow.resize(gw * gh * 3, 0.0);
@@ -463,10 +541,10 @@ impl Scene {
             return;
         }
         for y in 0..h {
-            let gy = y / GLOW;
+            let gy = y / cell;
             let row = &self.acc[y * w * 3..(y + 1) * w * 3];
             let dst = &mut self.glow[gy * gw * 3..(gy + 1) * gw * 3];
-            for (block, d) in row.chunks(GLOW * 3).zip(dst.chunks_exact_mut(3)) {
+            for (block, d) in row.chunks(cell * 3).zip(dst.chunks_exact_mut(3)) {
                 for p in block.chunks_exact(3) {
                     d[0] += p[0] as f32;
                     d[1] += p[1] as f32;
@@ -475,7 +553,7 @@ impl Scene {
             }
         }
         // Box blur, across then down, twice: about a gaussian.
-        let k = BLOOM / (GLOW * GLOW) as f32 / 81.0;
+        let k = BLOOM / (cell * cell) as f32 / 81.0;
         self.scratch.clear();
         self.scratch.resize(self.glow.len(), 0.0);
         let stride = gw * 3;
@@ -503,11 +581,16 @@ impl Scene {
     }
 }
 
+/// The light of a soft round dot of `radius` with 1 at its middle: ∫(1 - r²/R²)² dA = πR²/3.
+fn kernel_area(radius: f32) -> f32 {
+    std::f32::consts::PI * radius * radius / 3.0
+}
+
 #[inline]
 fn add(acc: &mut [u16], i: usize, col: &[f32; 3], w: f32) {
-    acc[i] = acc[i].saturating_add((col[0] * w) as u16);
-    acc[i + 1] = acc[i + 1].saturating_add((col[1] * w) as u16);
-    acc[i + 2] = acc[i + 2].saturating_add((col[2] * w) as u16);
+    acc[i] = acc[i].saturating_add((col[0] * w + 0.5) as u16);
+    acc[i + 1] = acc[i + 1].saturating_add((col[1] * w + 0.5) as u16);
+    acc[i + 2] = acc[i + 2].saturating_add((col[2] * w + 0.5) as u16);
 }
 
 fn scale(c: Rgb, k: f32) -> Rgb {
@@ -662,9 +745,9 @@ mod tests {
     #[test]
     #[ignore]
     fn orbits_frame_cost() {
-        for &(w, h) in &[(400usize, 400usize), (620, 740), (1240, 1480), (1920, 1080)] {
-            let (w, h) = super::super::render_size(w as u32, h as u32);
-            let (w, h) = (w as usize, h as usize);
+        // 2880 × 1800 (a Retina screen) as the CPU first draws it, and whole.
+        let retina = super::super::render_size(2880, 1800, super::super::MAX_PIXELS);
+        for &(w, h) in &[(400usize, 400usize), (620, 740), (retina.0 as usize, retina.1 as usize), (1920, 1080), (2880, 1800)] {
             let mut s = Scene::new(9);
             let mut out = vec![0u8; w * h * 4];
             let loud = music(0);

@@ -9,6 +9,8 @@ repository = "https://github.com/craftpip/medu"
 
 [dependencies]
 slint = { version = "1.19", features = ["raw-window-handle-06"] }
+# Orbits on the GPU, in Slint's OpenGL context (the version Slint's renderer uses).
+glow = "0.18"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "blocking", "stream", "gzip"] }
 serde = { version = "1", features = ["derive"] }
@@ -63,6 +65,10 @@ slint-build = "1.19"
 
 [dev-dependencies]
 i-slint-backend-testing = "=1.19.0"
+
+# Orbits' GPU test draws offscreen through EGL.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+khronos-egl = { version = "6", features = ["dynamic"] }
 
 # Linux packages (scripts/package-linux.sh). Libraries the binary links are found automatically;
 # the ones it only loads at run time (keyboard, Wayland, OpenGL) are listed by hand.

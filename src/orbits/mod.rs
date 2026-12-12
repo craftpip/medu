@@ -2,12 +2,15 @@
 //!
 //! Based on AudiOrbits by Hexxon (GPLv3), a Wallpaper Engine wallpaper: its orbit generator
 //! (`gen.rs`), its scene and colour maths (`scene.rs`) and its audio levelling (`spectrum.rs`),
-//! ported to Rust and drawn on the CPU.
+//! ported to Rust. With the OpenGL renderer it is drawn on the GPU at the view's full
+//! resolution (`gl.rs`); otherwise, or if that can't start, on the CPU (`Scene::draw`) at as
+//! many pixels as fit the frame's time, scaled up smoothly.
 //!
 //! It runs only while it can be seen: the show is open in Orbits and its window is not
 //! minimised. Otherwise its timer is stopped, the audio tap is off and the picture is let go.
 
 pub mod gen;
+pub mod gl;
 pub mod scene;
 pub mod spectrum;
 
@@ -23,8 +26,10 @@ use std::time::{Duration, Instant};
 pub const STYLE: i32 = 1;
 /// Points in a subset for Settings' Low, Medium (the usual) and High detail.
 const DETAIL: [usize; 3] = [512, 1024, 2048];
-/// The most pixels it draws; a larger window shows it scaled up.
+/// The pixels the CPU draws at first; a larger view is shown scaled up. It then draws more,
+/// up to the view's own size, or fewer, as its frames' cost allows (`adapt`).
 const MAX_PIXELS: u32 = 300_000;
+const MIN_PIXELS: u32 = 120_000;
 
 struct Runner {
     timer: Timer,
@@ -39,6 +44,28 @@ struct Runner {
     /// Frame cost, for MEDU_ORBITS_STATS.
     cost: Duration,
     frames: u32,
+    /// The CPU's pixel budget, and its cost over the last frames (`adapt`).
+    cap: u32,
+    cpu_cost: Duration,
+    cpu_frames: u32,
+    /// The scene moved since the GPU last drew it.
+    moved: bool,
+}
+
+/// Drawing on the GPU, in the show window's OpenGL context.
+#[derive(Default)]
+enum Gpu {
+    /// Not known yet: the window hasn't drawn since the notifier was set.
+    #[default]
+    Unknown,
+    Ready { renderer: gl::Renderer, shown: Option<(u32, u32, u32)> },
+    /// The software renderer, or OpenGL couldn't do it: the CPU draws.
+    No,
+}
+
+thread_local! {
+    static GPU: RefCell<Gpu> = const { RefCell::new(Gpu::Unknown) };
+    static NOTIFIER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 thread_local! {
@@ -99,15 +126,141 @@ pub fn apply(app: &App) {
     });
 }
 
-/// The size it draws at for a view of `w` × `h` physical pixels.
-pub fn render_size(w: u32, h: u32) -> (u32, u32) {
+/// The size the CPU draws at for a view of `w` × `h` physical pixels, `cap` pixels at most.
+pub fn render_size(w: u32, h: u32, cap: u32) -> (u32, u32) {
     let (w, h) = (w.max(2), h.max(2));
     let px = w as u64 * h as u64;
-    if px <= MAX_PIXELS as u64 {
+    if px <= cap as u64 {
         return (w, h);
     }
-    let k = (MAX_PIXELS as f64 / px as f64).sqrt();
+    let k = (cap as f64 / px as f64).sqrt();
     (((w as f64 * k) as u32).max(2), ((h as f64 * k) as u32).max(2))
+}
+
+/// The CPU's next pixel budget, from what `frames` frames at `cap` cost: it may take up to half
+/// a frame's time (the rest is the window's own drawing and everything else), growing a step
+/// at a time while well under that, and shrinking at once when over. Never past `view` pixels.
+pub fn adapt(cap: u32, cost: Duration, frames: u32, frame: Duration, view: u32) -> u32 {
+    if frames == 0 {
+        return cap;
+    }
+    let each = cost.as_secs_f64() / frames as f64;
+    let budget = frame.as_secs_f64() * 0.5;
+    let next = if each > budget {
+        // Cost goes with pixels; aim a little under.
+        (cap as f64 * (budget * 0.85 / each).max(0.5)) as u32
+    } else if each < budget * 0.6 {
+        (cap as f64 * 1.25) as u32
+    } else {
+        cap
+    };
+    next.clamp(MIN_PIXELS, view.max(MIN_PIXELS))
+}
+
+/// Draw on the GPU when the show window renders with OpenGL: Slint calls back just before
+/// it draws the window, and the picture is drawn into a texture there.
+fn use_gpu(app: &App) {
+    if NOTIFIER.get() {
+        return;
+    }
+    NOTIFIER.set(true);
+    let mini = app.mini.as_weak();
+    let set = app.mini.window().set_rendering_notifier(move |state, api| {
+        let Some(mini) = mini.upgrade() else { return };
+        match state {
+            slint::RenderingState::BeforeRendering => gpu_frame(&mini, api),
+            slint::RenderingState::RenderingTeardown => {
+                // The context goes: so does all of it, and the picture made from it.
+                if let Gpu::Ready { renderer, .. } = GPU.replace(Gpu::Unknown) {
+                    unsafe { renderer.destroy() };
+                }
+                if RUN.with(|r| r.borrow().is_some()) {
+                    mini.global::<Show>().set_orbits(Image::default());
+                }
+            }
+            _ => {}
+        }
+    });
+    if set.is_err() {
+        // The software renderer: the CPU draws.
+        GPU.set(Gpu::No);
+    }
+}
+
+fn gpu_failed(why: &str) {
+    eprintln!("Orbits: drawing on the CPU, as OpenGL couldn't ({why})");
+    GPU.set(Gpu::No);
+}
+
+fn gpu_frame(mini: &crate::MiniWindow, api: &slint::GraphicsAPI<'_>) {
+    let running = RUN.with(|r| r.borrow().is_some());
+    let mut gpu = GPU.take();
+    if !running {
+        // Not showing: let go of its textures (about 60 MB at full screen).
+        if let Gpu::Ready { renderer, .. } = gpu {
+            unsafe { renderer.destroy() };
+            gpu = Gpu::Unknown;
+        }
+        GPU.set(gpu);
+        return;
+    }
+    if let Gpu::Unknown = gpu {
+        let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api else {
+            GPU.set(Gpu::No);
+            return;
+        };
+        let context = unsafe { glow::Context::from_loader_function_cstr(|name| get_proc_address(name)) };
+        match unsafe { gl::Renderer::new(context) } {
+            Ok(renderer) => {
+                if std::env::var_os("MEDU_ORBITS_STATS").is_some() {
+                    eprintln!("Orbits: drawing on the GPU ({:?})", renderer.flavour());
+                }
+                gpu = Gpu::Ready { renderer, shown: None };
+            }
+            Err(e) => return gpu_failed(&e),
+        }
+    }
+    let Gpu::Ready { renderer, shown } = &mut gpu else {
+        GPU.set(gpu);
+        return;
+    };
+    let size = mini.window().size();
+    let drawn = RUN.with(|r| {
+        let mut r = r.borrow_mut();
+        let run = r.as_mut()?;
+        let resized = shown.is_none_or(|(_, w, h)| (w, h) != (size.width.max(2), size.height.max(2)));
+        if !run.moved && !resized {
+            return Some(Ok(None));
+        }
+        run.moved = false;
+        let start = Instant::now();
+        let result = unsafe { renderer.render(&run.scene, size.width, size.height) };
+        run.cost += start.elapsed();
+        Some(result.map(Some))
+    });
+    match drawn {
+        Some(Ok(Some((tex, w, h)))) => {
+            let id = tex.0.get();
+            if *shown != Some((id, w, h)) {
+                *shown = Some((id, w, h));
+                let image = unsafe {
+                    slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(tex.0, (w, h).into())
+                        .origin(slint::BorrowedOpenGLTextureOrigin::BottomLeft)
+                        .build()
+                };
+                mini.global::<Show>().set_orbits(image);
+            }
+            GPU.set(gpu);
+        }
+        Some(Err(e)) => {
+            if let Gpu::Ready { renderer, .. } = gpu {
+                unsafe { renderer.destroy() };
+            }
+            mini.global::<Show>().set_orbits(Image::default());
+            gpu_failed(&e);
+        }
+        _ => GPU.set(gpu),
+    }
 }
 
 fn wanted(app: &App) -> bool {
@@ -122,6 +275,7 @@ pub fn sync(app: &App) {
         let mut r = r.borrow_mut();
         match (want, r.is_some()) {
             (true, false) => {
+                use_gpu(app);
                 app.engine.tap().set_on(true);
                 let (set, frame_len) = settings(app);
                 let timer = Timer::default();
@@ -137,6 +291,10 @@ pub fn sync(app: &App) {
                     samples: vec![0.0; spectrum::N],
                     cost: Duration::ZERO,
                     frames: 0,
+                    cap: MAX_PIXELS,
+                    cpu_cost: Duration::ZERO,
+                    cpu_frames: 0,
+                    moved: true,
                 });
             }
             (false, true) => {
@@ -196,17 +354,35 @@ fn frame(app: &App) {
         };
         run.scene.step(dt, &input);
         let size = window.size();
-        let (w, h) = render_size(size.width, size.height);
-        let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
-        run.scene.draw(buffer.make_mut_bytes(), w as usize, h as usize);
-        app.mini.global::<Show>().set_orbits(Image::from_rgba8(buffer));
+        let on_gpu = GPU.with(|g| !matches!(*g.borrow(), Gpu::No));
+        let (w, h) = if on_gpu {
+            // Drawn when the window is (gpu_frame), at the display's pace.
+            run.moved = true;
+            window.request_redraw();
+            (size.width, size.height)
+        } else {
+            let (w, h) = render_size(size.width, size.height, run.cap);
+            let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
+            let drawing = Instant::now();
+            run.scene.draw(buffer.make_mut_bytes(), w as usize, h as usize);
+            run.cpu_cost += drawing.elapsed();
+            run.cpu_frames += 1;
+            app.mini.global::<Show>().set_orbits(Image::from_rgba8(buffer));
+            if run.cpu_frames == 30 {
+                run.cap = adapt(run.cap, run.cpu_cost, run.cpu_frames, run.frame, size.width.saturating_mul(size.height));
+                run.cpu_cost = Duration::ZERO;
+                run.cpu_frames = 0;
+            }
+            (w, h)
+        };
         run.cost += start.elapsed();
         run.frames += 1;
         if run.frames == 300 {
             if std::env::var_os("MEDU_ORBITS_STATS").is_some() {
                 let lead = app.engine.tap().lead(app.engine.output_rate()).unwrap_or_default();
                 eprintln!(
-                    "Orbits: {w}x{h}, {:.2} ms a frame; the newest tapped sample is heard in {:.0} ms",
+                    "Orbits ({}): {w}x{h}, {:.2} ms a frame; the newest tapped sample is heard in {:.0} ms",
+                    if on_gpu { "GPU" } else { "CPU" },
                     run.cost.as_secs_f64() * 1000.0 / run.frames as f64,
                     lead.as_secs_f64() * 1000.0
                 );
@@ -236,10 +412,31 @@ mod tests {
 
     #[test]
     fn large_views_are_drawn_smaller_and_keep_their_shape() {
-        assert_eq!(render_size(400, 400), (400, 400));
-        let (w, h) = render_size(3840, 2160);
+        assert_eq!(render_size(400, 400, MAX_PIXELS), (400, 400));
+        let (w, h) = render_size(3840, 2160, MAX_PIXELS);
         assert!(w * h <= MAX_PIXELS && w * h > MAX_PIXELS * 9 / 10, "{w}x{h}");
         assert!(((w as f32 / h as f32) - 16.0 / 9.0).abs() < 0.01);
-        assert_eq!(render_size(0, 0), (2, 2));
+        assert_eq!(render_size(0, 0, MAX_PIXELS), (2, 2));
+    }
+
+    #[test]
+    fn the_cpu_draws_as_many_pixels_as_the_frame_allows() {
+        let frame = frame_time(1);
+        let view = 2880 * 1800;
+        let ms = |m: f64| Duration::from_secs_f64(m / 1000.0 * 30.0);
+        // Cheap frames: more pixels, a step at a time, up to the view's own.
+        assert_eq!(adapt(300_000, ms(2.0), 30, frame, view), 375_000);
+        assert_eq!(adapt(5_000_000, ms(1.0), 30, frame, view), view);
+        // Near the budget (half a frame): as it is.
+        assert_eq!(adapt(1_000_000, ms(6.5), 30, frame, view), 1_000_000);
+        // Over it: fewer, at once, aiming under it.
+        let less = adapt(1_000_000, ms(10.0), 30, frame, view);
+        assert!((700_000..715_000).contains(&less), "{less}");
+        // By half at most at a time.
+        assert_eq!(adapt(1_000_000, ms(16.0), 30, frame, view), 500_000);
+        assert_eq!(adapt(200_000, ms(100.0), 30, frame, view), MIN_PIXELS);
+        // A small window: all of it.
+        assert_eq!(adapt(300_000, ms(1.0), 30, frame, 400 * 300), 120_000);
+        assert_eq!(adapt(300_000, Duration::ZERO, 0, frame, view), 300_000);
     }
 }
