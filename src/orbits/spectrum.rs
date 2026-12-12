@@ -165,6 +165,10 @@ pub fn band_bins(rate: u32, n: usize, bands: usize) -> Vec<(usize, usize)> {
 }
 
 /// In-place radix-2 FFT; the input is already in bit-reversed order.
+pub fn fft_in_place(re: &mut [f32], im: &mut [f32], twiddle: &[(f32, f32)]) {
+    fft(re, im, twiddle)
+}
+
 fn fft(re: &mut [f32], im: &mut [f32], twiddle: &[(f32, f32)]) {
     let n = re.len();
     let mut size = 2;

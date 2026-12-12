@@ -9,7 +9,9 @@
 //! It runs only while it can be seen: the show is open in Orbits and its window is not
 //! minimised. Otherwise its timer is stopped, the audio tap is off and the picture is let go.
 
+pub mod analysis;
 pub mod gen;
+pub mod library;
 pub mod gl;
 pub mod scene;
 pub mod spectrum;
