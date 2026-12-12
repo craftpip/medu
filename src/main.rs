@@ -163,6 +163,7 @@ fn apply_settings_to_ui(app: &Rc<App>) {
     prefs.set_sidebar_art(cfg.sidebar_art);
     prefs.set_cover_tap(cfg.cover_tap);
     let o = &cfg.orbits;
+    prefs.set_orbits_mode(o.mode.clamp(0, 1));
     prefs.set_orbits_colors(o.colors.clamp(0, 2));
     prefs.set_orbits_color(o.color.clamp(0, 10));
     prefs.set_orbits_reaction(o.reaction.clamp(0.25, 2.0));
@@ -1008,6 +1009,7 @@ fn settings_changed(app: &Rc<App>) {
         cfg.sidebar_art = prefs.get_sidebar_art();
         cfg.cover_tap = prefs.get_cover_tap();
         cfg.orbits = config::OrbitsPrefs {
+            mode: prefs.get_orbits_mode(),
             colors: prefs.get_orbits_colors(),
             color: prefs.get_orbits_color(),
             reaction: prefs.get_orbits_reaction(),

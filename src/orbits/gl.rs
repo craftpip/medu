@@ -544,7 +544,7 @@ impl Renderer {
             gl.uniform_1_f32(p.at("u_radius"), radius);
             gl.uniform_1_f32(p.at("u_small"), if l.small { 1.0 } else { 0.0 });
             gl.uniform_3_f32(p.at("u_col"), l.col[0] * k, l.col[1] * k, l.col[2] * k);
-            gl.draw_arrays(glow::POINTS, (l.child * per) as i32, per as i32);
+            gl.draw_arrays(glow::POINTS, (l.child * per) as i32, l.count.min(per) as i32);
         }
         gl.disable(glow::BLEND);
         self.attribute(self.quad);
@@ -708,7 +708,7 @@ mod tests {
 
     fn step(s: &mut Scene, t: usize) {
         let m = music(t);
-        let input = Input { playing: true, samples: Some((&m, 48_000)), accent: Rgb(0.9, 0.3, 0.2), bg: Rgb(0.2, 0.1, 0.3), deep: Rgb(0.05, 0.05, 0.1) };
+        let input = Input { playing: true, samples: Some((&m, 48_000)), accent: Rgb(0.9, 0.3, 0.2), bg: Rgb(0.2, 0.1, 0.3), deep: Rgb(0.05, 0.05, 0.1), ahead: None };
         s.step(1.0 / 60.0, &input);
     }
 

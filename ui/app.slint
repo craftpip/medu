@@ -1846,6 +1846,19 @@ component SettingsPage inherits Rectangle {
                     title: "Orbits";
                     footer: "The show's Orbits style, based on AudiOrbits by Hexxon. Choose it from Style at the top of the show.";
                     SettingRow {
+                        title: "Mode";
+                        note: Prefs.orbits-mode == 1 ? "The path ahead is the song still to come: each beat, snare and hi-hat reaches you as you hear it." : "Orbits flying past, lit by the music as it plays.";
+                        Select {
+                            width: 150px;
+                            model: ["Classic", "Song Ahead"];
+                            current-index <=> Prefs.orbits-mode;
+                            selected => {
+                                Prefs.changed();
+                            }
+                        }
+                    }
+
+                    SettingRow {
                         title: "Colors";
                         Select {
                             width: 150px;

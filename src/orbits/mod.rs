@@ -12,6 +12,7 @@
 pub mod analysis;
 pub mod gen;
 pub mod library;
+pub mod path;
 pub mod gl;
 pub mod scene;
 pub mod spectrum;
@@ -52,6 +53,8 @@ struct Runner {
     cpu_frames: u32,
     /// The scene moved since the GPU last drew it.
     moved: bool,
+    /// Song Ahead: when the songs wanted were last told, and the track then.
+    told: Option<(Instant, u64)>,
 }
 
 /// Drawing on the GPU, in the show window's OpenGL context.
@@ -66,6 +69,8 @@ enum Gpu {
 }
 
 thread_local! {
+    /// Song Ahead's songs, worked out in the background (made when first wanted).
+    static SONGS: RefCell<Option<library::Library>> = const { RefCell::new(None) };
     static GPU: RefCell<Gpu> = const { RefCell::new(Gpu::Unknown) };
     static NOTIFIER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -97,6 +102,7 @@ pub fn scene_settings(p: &OrbitsPrefs, accent: Option<Rgb>) -> Settings {
         rotation: p.rotation.clamp(0.0, 5.0),
         glow: p.glow,
         points: DETAIL[p.detail.clamp(0, 2) as usize],
+        song: p.mode == 1,
     }
 }
 
@@ -265,6 +271,38 @@ fn gpu_frame(mini: &crate::MiniWindow, api: &slint::GraphicsAPI<'_>) {
     }
 }
 
+/// The song heard at a moment, and the one after it: (its timeline, seconds until it starts if
+/// already decoded, where in it it starts).
+struct Known {
+    song: library::Song,
+    now: f64,
+    next: Option<(Option<library::Song>, Option<f64>, f64)>,
+}
+
+/// Which song is heard as this frame shows, and where; tells the library what to work out.
+fn song_ahead(app: &App, run: &mut Runner, start: Instant) -> Option<Known> {
+    let rate = app.engine.output_rate();
+    let heard = app.engine.tap().heard_frame(start + run.frame, rate)?;
+    let playing = app.engine.playing();
+    let (part, now, after) = playing.at(heard, rate)?;
+    let next = after.map(|a| (a.source.clone(), Some((a.start_frame as f64 - heard) / rate.max(1) as f64), a.base)).or_else(|| playing.next.clone().map(|n| (n, None, 0.0)));
+    SONGS.with(|s| {
+        let mut s = s.borrow_mut();
+        let lib = s.get_or_insert_with(|| library::Library::new(app.paths.streams.with_file_name("orbits")));
+        // From where it is heard, now and then (and at once for another track or a seek).
+        let due = run.told.is_none_or(|(t, token)| token != part.token || start.duration_since(t) > Duration::from_millis(400));
+        if due {
+            let mut wanted = vec![(part.source.clone(), now)];
+            if let Some((n, _, base)) = &next {
+                wanted.push((n.clone(), *base));
+            }
+            lib.want(&wanted);
+            run.told = Some((start, part.token));
+        }
+        Some(Known { song: lib.song(&part.source)?, now, next: next.map(|(n, after, base)| (lib.song(&n), after, base)) })
+    })
+}
+
 fn wanted(app: &App) -> bool {
     let show = app.mini.global::<Show>();
     show.get_active() && show.get_style() == STYLE && app.mini.window().is_visible()
@@ -297,9 +335,12 @@ pub fn sync(app: &App) {
                     cpu_cost: Duration::ZERO,
                     cpu_frames: 0,
                     moved: true,
+                    told: None,
                 });
             }
             (false, true) => {
+                // Nothing more to work out while it isn't seen.
+                SONGS.with(|s| s.borrow().as_ref().map(|l| l.want(&[])));
                 app.engine.tap().set_on(false);
                 *r = None;
                 app.mini.global::<Show>().set_orbits(Image::default());
@@ -347,14 +388,37 @@ fn frame(app: &App) {
         let fresh = written != run.seen;
         run.seen = written;
         let p = app.mini.global::<crate::Player>();
+        // Song Ahead: the song heard as this picture shows, and what is known of it and of
+        // the one after it.
+        let known = if app.cfg.borrow().orbits.mode == 1 { song_ahead(app, run, start) } else { None };
+        if known.is_none() && app.cfg.borrow().orbits.mode != 1 && run.told.is_some() {
+            run.told = None;
+            SONGS.with(|s| s.borrow().as_ref().map(|l| l.want(&[])));
+        }
+        let guards = known.as_ref().map(|k| (k.song.lock().unwrap(), k.next.as_ref().and_then(|n| n.0.as_ref()).map(|s| s.lock().unwrap())));
+        let ahead = match (&known, &guards) {
+            (Some(k), Some((song, next))) if song.at(k.now).is_some() => Some(path::Ahead {
+                now: k.now,
+                song,
+                next: k.next.as_ref().and_then(|n| {
+                    // Queued, not yet decoded: after this one ends, if its end is known.
+                    let after = n.1.or_else(|| song.ended.then(|| song.duration() - k.now))?;
+                    Some(path::Next { after, song: next.as_deref(), base: n.2 })
+                }),
+            }),
+            _ => None,
+        };
         let input = Input {
             playing: p.get_playing(),
             samples: fresh.then_some((&run.samples[..], app.engine.output_rate())),
             accent: rgb(p.get_art_accent()),
             bg: rgb(p.get_art_bg()),
             deep: rgb(p.get_art_deep()),
+            ahead,
         };
         run.scene.step(dt, &input);
+        drop(input);
+        drop(guards);
         let size = window.size();
         let on_gpu = GPU.with(|g| !matches!(*g.borrow(), Gpu::No));
         let (w, h) = if on_gpu {
