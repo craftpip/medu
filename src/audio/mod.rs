@@ -33,7 +33,7 @@ use symphonia::core::units::Time;
 /// Seeks to at least this far in (seconds) go by the file's size where the format allows.
 const COARSE_FROM: f64 = 600.0;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Source {
     File(PathBuf),
     Http { url: String, auth: String, cache: PathBuf },
@@ -102,6 +102,36 @@ struct Out {
     over: Mutex<Option<over::Voice>>,
     /// What is playing, for the show's moving pictures (`tap.rs`).
     tap: tap::Tap,
+    /// Which tracks the callback's frames belong to (the decode thread keeps it up to date).
+    playing: Mutex<Playing>,
+}
+
+/// Which track each frame the callback takes belongs to, and where in it: for pictures that
+/// know the song ahead (Orbits' song path). Frames are counted as `Out::consumed` counts them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Playing {
+    /// The track heard now, then any decoded ahead (gapless or crossfading in), in order.
+    pub parts: Vec<Part>,
+    /// The track queued after them, not yet opened.
+    pub next: Option<Source>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    pub token: u64,
+    pub source: Source,
+    /// Frame `start_frame` is `base` seconds into the track.
+    pub base: f64,
+    pub start_frame: u64,
+}
+
+impl Playing {
+    /// The part frame `frame` belongs to, its time in that track, and the part after it.
+    pub fn at(&self, frame: f64, rate: u32) -> Option<(&Part, f64, Option<&Part>)> {
+        let i = self.parts.iter().rposition(|p| p.start_frame as f64 <= frame).or(if self.parts.is_empty() { None } else { Some(0) })?;
+        let p = &self.parts[i];
+        Some((p, p.base + (frame - p.start_frame as f64) / rate.max(1) as f64, self.parts.get(i + 1)))
+    }
 }
 
 pub struct Engine {
@@ -130,6 +160,7 @@ impl Engine {
             rate: AtomicU32::new(0),
             over: Mutex::new(None),
             tap: tap::Tap::default(),
+            playing: Mutex::new(Playing::default()),
         });
         let eq = Arc::new(Mutex::new(EqSettings::default()));
         let eq_gen = Arc::new(AtomicU64::new(1));
@@ -212,6 +243,11 @@ impl Engine {
         self.out.tuner.now()
     }
     /// The music as it is played (no volume): `tap.rs`. Written only while switched on.
+    /// Which tracks are playing and decoded ahead, and where (see `Playing`).
+    pub fn playing(&self) -> Playing {
+        self.out.playing.lock().unwrap().clone()
+    }
+
     pub fn tap(&self) -> &tap::Tap {
         &self.out.tap
     }
@@ -296,7 +332,7 @@ impl Callback {
         let mut tapped = if tapping { self.out.tap.start() } else { 0 };
         if tapping {
             // When this buffer's first frame will be heard, as the device says.
-            self.out.tap.stamp(tapped, self.heard_at.take().unwrap_or_else(std::time::Instant::now));
+            self.out.tap.stamp(tapped, self.heard_at.take().unwrap_or_else(std::time::Instant::now), self.out.consumed.load(Ordering::Relaxed));
         }
         for frame in data.chunks_mut(ch) {
             let (mut l, mut r) = (0.0f32, 0.0f32);
@@ -869,6 +905,7 @@ fn ready(progress: Option<&stream::Progress>) -> bool {
 /// counter into a position inside it.
 struct Ctx {
     token: u64,
+    source: Source,
     base: f64,
     start_frame: u64,
     /// The following track, which the engine went on to by itself (not one it was told to play).
@@ -1040,6 +1077,7 @@ impl Worker {
                                 }
                                 upcoming.push_back(Ctx {
                                     token: req.token,
+                                    source: req.source.clone(),
                                     base: if start > 0.5 { start } else { 0.0 },
                                     start_frame: pushed,
                                     handed: false,
@@ -1071,14 +1109,14 @@ impl Worker {
                             }
                             match d.seek(secs, o.rate) {
                                 Ok(()) => {
-                                    audible = Some(Ctx { token: d.token, base: secs, start_frame: pushed, handed: false });
+                                    audible = Some(Ctx { token: d.token, source: d.source.clone(), base: secs, start_frame: pushed, handed: false });
                                     emit(Event::Position { token: d.token, secs });
                                 }
                                 Err(e) => {
                                     if !self.interrupt.load(Ordering::SeqCst) {
                                         eprintln!("seek failed: {e}");
                                     }
-                                    audible = Some(Ctx { token: d.token, base: secs, start_frame: pushed, handed: false });
+                                    audible = Some(Ctx { token: d.token, source: d.source.clone(), base: secs, start_frame: pushed, handed: false });
                                 }
                             }
                         }
@@ -1220,7 +1258,7 @@ impl Worker {
                                 fresh.configure(&self.eq.lock().unwrap(), o.rate);
                                 let going = std::mem::replace(&mut eq, fresh);
                                 let old = deck.replace(nd).expect("checked above");
-                                upcoming.push_back(Ctx { token: req.token, base: 0.0, start_frame: pushed, handed: true });
+                                upcoming.push_back(Ctx { token: req.token, source: req.source.clone(), base: 0.0, start_frame: pushed, handed: true });
                                 tail = Some(Tail::new(old, going, c, o.rate));
                                 read_out = false;
                             }
@@ -1279,6 +1317,7 @@ impl Worker {
                         Ok(nd) => {
                             upcoming.push_back(Ctx {
                                 token: req.token,
+                                source: req.source.clone(),
                                 base: 0.0,
                                 start_frame: pushed + (pending.len() / 2) as u64,
                                 handed: true,
@@ -1301,6 +1340,19 @@ impl Worker {
                 read_out = false;
                 audible = None;
                 emit(Event::Ended);
+            }
+
+            // ---- what the frames are, for the pictures (only when it changed)
+            {
+                let ctxs = || audible.iter().chain(upcoming.iter());
+                let next_source = next.as_ref().map(|(r, _)| &r.source);
+                let mut p = self.out.playing.lock().unwrap();
+                let same = p.parts.len() == ctxs().count()
+                    && p.parts.iter().zip(ctxs()).all(|(a, c)| a.token == c.token && a.base == c.base && a.start_frame == c.start_frame && a.source == c.source);
+                if !same || p.next.as_ref() != next_source {
+                    p.parts = ctxs().map(|c| Part { token: c.token, source: c.source.clone(), base: c.base, start_frame: c.start_frame }).collect();
+                    p.next = next_source.cloned();
+                }
             }
 
             // ---- position updates
@@ -1342,6 +1394,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_frame_heard_is_placed_in_its_track() {
+        let part = |token, base, start_frame| Part { token, source: Source::File(format!("/{token}").into()), base, start_frame };
+        // Track 1 from 30 s in (a seek, or a station's item), then track 2 decoded on after it.
+        let p = Playing { parts: vec![part(1, 30.0, 1000), part(2, 0.0, 49_000)], next: None };
+        let (a, t, after) = p.at(25_000.0, 48_000).unwrap();
+        assert_eq!((a.token, t, after.map(|x| x.token)), (1, 30.5, Some(2)));
+        let (a, t, after) = p.at(97_000.0, 48_000).unwrap();
+        assert_eq!((a.token, t, after.is_none()), (2, 1.0, true));
+        assert_eq!(Playing::default().at(5.0, 48_000), None);
+    }
+
+    #[test]
     fn pause_and_resume_fades_have_consistent_duration_at_different_volumes() {
         for volume in [0.125f32, 0.8] {
             let out = Arc::new(Out {
@@ -1355,6 +1419,7 @@ mod tests {
                 rate: AtomicU32::new(0),
                 over: Mutex::new(None),
                 tap: tap::Tap::default(),
+                playing: Mutex::new(Playing::default()),
             });
             let (mut producer, cons) = rtrb::RingBuffer::new(1024);
             for _ in 0..800 { producer.push(1.0).unwrap(); }
@@ -1394,6 +1459,7 @@ mod tests {
             rate: AtomicU32::new(0),
             over: Mutex::new(None),
             tap: tap::Tap::default(),
+            playing: Mutex::new(Playing::default()),
         });
         let device = cpal::default_host().default_output_device().expect("an output device");
         let supported = device.default_output_config().unwrap();
@@ -1425,6 +1491,7 @@ mod tests {
             rate: AtomicU32::new(0),
             over: Mutex::new(None),
             tap: tap::Tap::default(),
+            playing: Mutex::new(Playing::default()),
         });
         let (mut producer, cons) = rtrb::RingBuffer::new(16);
         producer.push(1.0).unwrap();

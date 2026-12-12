@@ -28,6 +28,8 @@ pub struct Tap {
     seq: AtomicU32,
     stamp_at: AtomicUsize,
     stamp_ns: AtomicU64,
+    /// The engine's count of music frames taken (`Out::consumed`) at sample `stamp_at`.
+    stamp_frame: AtomicU64,
     base: Instant,
     /// Output latency the device reports beyond what the callback is told (macOS), ns.
     extra_ns: AtomicU64,
@@ -42,6 +44,7 @@ impl Default for Tap {
             seq: AtomicU32::new(0),
             stamp_at: AtomicUsize::new(0),
             stamp_ns: AtomicU64::new(0),
+            stamp_frame: AtomicU64::new(0),
             base: Instant::now(),
             extra_ns: AtomicU64::new(0),
         }
@@ -68,6 +71,13 @@ pub fn heard_index(stamp_at: usize, stamp_ns: u64, when_ns: u64, rate: u32) -> u
     (stamp_at as i128 + samples).max(0) as usize
 }
 
+/// The music frame heard `when_ns`, given that frame `frame` is heard at `stamp_ns`. Ahead of
+/// the stamp it counts on for at most a fifth of a second (paused, the frames stop coming).
+pub fn heard_frame(frame: u64, stamp_ns: u64, when_ns: u64, rate: u32) -> f64 {
+    let dt = (when_ns as f64 - stamp_ns as f64) / 1e9;
+    (frame as f64 + dt.min(0.2) * rate as f64).max(0.0)
+}
+
 /// The `n` samples to read for a picture that shows sample `heard`: centred on it, but never
 /// past what is written (`written`) or further back than the ring keeps. Returns the end
 /// (exclusive) of the window.
@@ -91,12 +101,13 @@ impl Tap {
         self.written.load(Ordering::Relaxed)
     }
 
-    /// The callback: sample `at` will be heard at `heard`.
-    pub fn stamp(&self, at: usize, heard: Instant) {
+    /// The callback: sample `at`, the music's frame `frame`, will be heard at `heard`.
+    pub fn stamp(&self, at: usize, heard: Instant, frame: u64) {
         let ns = heard.saturating_duration_since(self.base).as_nanos() as u64;
         self.seq.fetch_add(1, Ordering::AcqRel);
         self.stamp_at.store(at, Ordering::Relaxed);
         self.stamp_ns.store(ns, Ordering::Relaxed);
+        self.stamp_frame.store(frame, Ordering::Relaxed);
         self.seq.fetch_add(1, Ordering::Release);
     }
 
@@ -118,18 +129,34 @@ impl Tap {
 
     /// The stamp, if the callback isn't writing it right now.
     fn stamp_now(&self) -> Option<(usize, u64)> {
+        self.stamp_all().map(|(at, ns, _)| (at, ns))
+    }
+
+    fn stamp_all(&self) -> Option<(usize, u64, u64)> {
         for _ in 0..4 {
             let a = self.seq.load(Ordering::Acquire);
             if a % 2 == 1 {
                 std::hint::spin_loop();
                 continue;
             }
-            let (at, ns) = (self.stamp_at.load(Ordering::Relaxed), self.stamp_ns.load(Ordering::Relaxed));
+            let (at, ns, frame) = (self.stamp_at.load(Ordering::Relaxed), self.stamp_ns.load(Ordering::Relaxed), self.stamp_frame.load(Ordering::Relaxed));
             if self.seq.load(Ordering::Acquire) == a {
-                return Some((at, ns));
+                return Some((at, ns, frame));
             }
         }
         None
+    }
+
+    /// The music's frame (as `Out::consumed` counts) heard at `when`, at `rate`: counted back
+    /// from the newest stamp, as frames go out one for one while music plays. None before any.
+    pub fn heard_frame(&self, when: Instant, rate: u32) -> Option<f64> {
+        let (at, ns, frame) = self.stamp_all()?;
+        if rate == 0 || (at == 0 && ns == 0) {
+            return None;
+        }
+        let when_ns = when.saturating_duration_since(self.base).as_nanos() as u64;
+        let when_ns = when_ns.saturating_sub(self.extra_ns.load(Ordering::Relaxed));
+        Some(heard_frame(frame, ns, when_ns, rate))
     }
 
     /// Copy the `out.len()` samples (at most `LEN`) around the one heard at `when`, oldest
@@ -167,6 +194,24 @@ impl Tap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_music_heard_is_counted_back_from_the_stamp() {
+        // Frame 48 000 is heard at 2 s: at 1.5 s, frame 24 000 is.
+        assert_eq!(heard_frame(48_000, 2_000_000_000, 1_500_000_000, 48_000), 24_000.0);
+        assert_eq!(heard_frame(48_000, 2_000_000_000, 2_100_000_000, 48_000), 52_800.0);
+        // Long after the last stamp (paused): no further than a fifth of a second on.
+        assert_eq!(heard_frame(48_000, 2_000_000_000, 9_000_000_000, 48_000), 57_600.0);
+        assert_eq!(heard_frame(10, 2_000_000_000, 0, 48_000), 0.0);
+        let tap = Tap::default();
+        let t0 = Instant::now();
+        assert_eq!(tap.heard_frame(t0, 48_000), None);
+        tap.stamp(100, t0 + Duration::from_secs(1), 1000);
+        let f = tap.heard_frame(t0 + Duration::from_millis(500), 48_000).unwrap();
+        assert!((f - (1000.0 - 24_000.0f64).max(0.0)).abs() < 1.0 && f == 0.0);
+        let f = tap.heard_frame(t0 + Duration::from_millis(1100), 48_000).unwrap();
+        assert!((f - 5800.0).abs() < 2.0, "{f}");
+    }
 
     #[test]
     fn a_full_device_buffer_is_ahead_of_each_callback() {
@@ -212,7 +257,7 @@ mod tests {
             t.put(at + i, i as f32);
         }
         let now = Instant::now();
-        t.stamp(at, now + Duration::from_millis(200));
+        t.stamp(at, now + Duration::from_millis(200), 0);
         t.done(at + 14_400);
         let lead = t.lead(rate).unwrap().as_secs_f64();
         assert!((lead - 0.5).abs() < 0.05, "newest is heard 0.5 s on: {lead}");
