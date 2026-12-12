@@ -216,8 +216,9 @@ fn step(shared: &Shared, cursor: &mut Option<Cursor>, key: u64, source: &Source,
         let tl = song.lock().unwrap();
         let from = (at.max(0.0) / hop) as usize;
         let Some(start) = tl.first_unknown(from) else {
+            let bytes = whole(&tl);
             drop(tl);
-            save(shared, &path, &song.lock().unwrap());
+            save(shared, &path, bytes);
             return Ok(Step::Done);
         };
         let known_after = tl.known.iter().skip(start).position(|k| *k).map(|i| start + i);
@@ -277,20 +278,26 @@ fn step(shared: &Shared, cursor: &mut Option<Cursor>, key: u64, source: &Source,
     }
     let tl = song.lock().unwrap();
     if tl.complete() {
-        save(shared, &path, &tl);
+        let bytes = whole(&tl);
+        drop(tl);
+        save(shared, &path, bytes);
         return Ok(Step::Done);
     }
     Ok(Step::More)
 }
 
+/// A whole song as it is kept on disk (None if it isn't whole). Only this is done with the
+/// song locked: the picture reads it every frame, so the disk is written after.
+fn whole(tl: &Timeline) -> Option<Vec<u8>> {
+    (tl.complete() && !tl.frames.is_empty()).then(|| tl.to_bytes())
+}
+
 /// Keep a whole song, and keep the folder to its size (the oldest go).
-fn save(shared: &Shared, path: &Path, tl: &Timeline) {
-    if !tl.complete() || tl.frames.is_empty() {
-        return;
-    }
+fn save(shared: &Shared, path: &Path, bytes: Option<Vec<u8>>) {
+    let Some(bytes) = bytes else { return };
     let _ = std::fs::create_dir_all(&shared.dir);
     let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, tl.to_bytes()).is_ok() {
+    if std::fs::write(&tmp, bytes).is_ok() {
         let _ = std::fs::rename(&tmp, path);
     }
     let Ok(entries) = std::fs::read_dir(&shared.dir) else { return };

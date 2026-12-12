@@ -120,6 +120,9 @@ pub struct Input<'a> {
     pub deep: Rgb,
     /// Song Ahead: the song still to come, where it is known.
     pub ahead: Option<Ahead<'a>>,
+    /// Song Ahead: the song couldn't be read this frame (it was being written to); what is
+    /// shown carries on as it was.
+    pub hold: bool,
 }
 
 struct Child {
@@ -176,6 +179,8 @@ pub struct Scene {
     shown: Option<f32>,
     /// Which hit each of the hits' shapes stands for.
     slots: [Option<u64>; EVENTS],
+    /// Song Ahead's flight speed last worked out, units a second.
+    v_song: f32,
     #[cfg(test)]
     last_travel: f32,
 }
@@ -301,6 +306,7 @@ impl Scene {
             exposure: 1.0,
             shown: None,
             slots: [None; EVENTS],
+            v_song: SONG_SPEED,
             #[cfg(test)]
             last_travel: 0.0,
         }
@@ -361,9 +367,17 @@ impl Scene {
 
         // Song Ahead takes over gently once the song is known, and lets go the same way.
         let ahead = input.ahead.as_ref().filter(|_| set.song);
-        self.follow = towards(self.follow, if ahead.is_some() { 1.0 } else { 0.0 }, FOLLOW_RATE * dt);
+        // The song couldn't be read this frame: everything carries on as it was.
+        let hold = set.song && input.hold && ahead.is_none();
+        if !hold {
+            self.follow = towards(self.follow, if ahead.is_some() { 1.0 } else { 0.0 }, FOLLOW_RATE * dt);
+        }
         let follow = self.follow;
         let path = Path::lay(ahead, SONG_SPEED * set.speed.clamp(0.25, 3.0), LEVELS as f32 * LEVEL_DEPTH);
+        if !hold {
+            self.v_song = path.v_now;
+        }
+        let v_song = self.v_song;
         // Sections heard since the last frame (a new song is one).
         if let Some(a) = ahead {
             let id = a.song as *const _ as u64;
@@ -402,7 +416,7 @@ impl Scene {
             ((n as f32 * 0.618).fract() - 0.5) * shift_span * (n > 0) as u32 as f32
         };
         // In Song Ahead it flies at the song's pace while it plays.
-        let travel = if input.playing { travel + (path.v_now * dt - travel) * follow } else { travel };
+        let travel = if input.playing { travel + (v_song * dt - travel) * follow } else { travel };
         #[cfg(test)]
         {
             self.last_travel = travel / dt;
@@ -422,6 +436,9 @@ impl Scene {
                     move_backs[k] = 0;
                     gen::level(rng, SUBSETS, points, &mut next[k]);
                 }
+            }
+            if hold {
+                continue;
             }
             let base = hues[c.subset];
             let mut lvl = 0.0;
@@ -457,7 +474,25 @@ impl Scene {
             c.width = towards(c.width, width, 0.8 * dt);
         }
 
-        // The hits coming in, each keeping its shape while it comes.
+        let near = 150.0;
+        if hold {
+            // The hits shown fly on as they were.
+            for c in children[MAIN..].iter_mut().filter(|c| c.count > 0) {
+                c.z += travel;
+                if CAM_Z - c.z <= near {
+                    c.count = 0;
+                }
+            }
+        } else {
+            self.hits(ahead, &path, near, shift_span, &section_shift);
+        }
+        self.limit_light(follow, dt);
+    }
+
+    /// The hits coming in, each keeping its shape while it comes.
+    fn hits(&mut self, ahead: Option<&Ahead>, path: &Path, near: f32, shift_span: f32, section_shift: &dyn Fn(f64) -> f32) {
+        let (follow, points, bright) = (self.follow, self.settings.points, self.settings.brightness.clamp(0.0, 2.0));
+        let Scene { children, hues, .. } = self;
         for c in children[MAIN..].iter_mut() {
             c.count = 0;
         }
@@ -480,7 +515,6 @@ impl Scene {
                 *held = None;
             }
         }
-        let near = 150.0;
         let base = hues[0];
         for &(kind, id, tau, strength) in &hits {
             let (first, pool) = pools[kind];
@@ -514,7 +548,10 @@ impl Scene {
             c.sat = sat;
             c.light = ((0.3 + 0.5 * strength) * bright * follow * fade).min(MAX_LIGHT);
         }
+    }
 
+    fn limit_light(&mut self, follow: f32, dt: f32) {
+        let points = self.settings.points;
         // However the song goes, the light grows no faster than MAX_RISE allows (Song Ahead;
         // Classic keeps its own limits, above).
         let total: f32 = self.children.iter().filter(|c| c.count > 0).map(|c| light_of(c)).sum();
@@ -907,7 +944,7 @@ mod tests {
     use super::*;
 
     fn input(playing: bool, samples: Option<(&[f32], u32)>) -> Input<'_> {
-        Input { playing, samples, accent: Rgb(0.9, 0.4, 0.1), bg: Rgb(0.2, 0.3, 0.6), deep: Rgb(0.05, 0.05, 0.1), ahead: None }
+        Input { playing, samples, accent: Rgb(0.9, 0.4, 0.1), bg: Rgb(0.2, 0.3, 0.6), deep: Rgb(0.05, 0.05, 0.1), ahead: None, hold: false }
     }
 
     fn music(t: usize) -> Vec<f32> {
@@ -1035,7 +1072,7 @@ mod settings_tests {
     use super::*;
 
     fn input(playing: bool, samples: Option<(&[f32], u32)>) -> Input<'_> {
-        Input { playing, samples, accent: Rgb(0.9, 0.4, 0.1), bg: Rgb(0.2, 0.3, 0.6), deep: Rgb(0.05, 0.05, 0.1), ahead: None }
+        Input { playing, samples, accent: Rgb(0.9, 0.4, 0.1), bg: Rgb(0.2, 0.3, 0.6), deep: Rgb(0.05, 0.05, 0.1), ahead: None, hold: false }
     }
 
     #[test]
@@ -1122,6 +1159,7 @@ mod song_tests {
             bg: Rgb(0.2, 0.3, 0.6),
             deep: Rgb(0.05, 0.05, 0.1),
             ahead: Some(Ahead { now, song: tl, next: None::<Next> }),
+            hold: false,
         }
     }
 
@@ -1188,6 +1226,36 @@ mod song_tests {
         assert!(speeds.1 > speeds.0 * 1.3, "the drop rushes in: {speeds:?}");
         // Colour moved on at the section change.
         assert!(s.sections >= 1);
+    }
+
+    #[test]
+    fn a_song_being_written_to_holds_the_picture_as_it_was() {
+        let tl = song();
+        let mut s = song_scene();
+        let dt = 1.0 / 60.0;
+        let mut now = 0.0;
+        while now < 3.0 {
+            s.step(dt as f32, &input(&tl, now));
+            now += dt;
+        }
+        let looks: Vec<(f32, f32, f32)> = s.children[..MAIN].iter().map(|c| (c.hue, c.sat, c.light)).collect();
+        let hits: Vec<(usize, f32)> = s.children[MAIN..].iter().enumerate().filter(|(_, c)| c.count > 0).map(|(i, c)| (i, c.z)).collect();
+        let follow = s.follow;
+        assert!(!hits.is_empty());
+        // A frame without the song: nothing is dropped or changed, it flies on at its pace.
+        s.step(dt as f32, &Input { ahead: None, hold: true, ..input(&tl, now) });
+        assert_eq!(s.follow, follow);
+        let after: Vec<(f32, f32, f32)> = s.children[..MAIN].iter().map(|c| (c.hue, c.sat, c.light)).collect();
+        assert_eq!(after, looks);
+        let moved = s.speed_now() * dt as f32;
+        for (i, z) in hits {
+            let c = &s.children[MAIN + i];
+            if CAM_Z - z - moved > 150.0 {
+                assert!(c.count > 0, "hit shape {i} kept");
+                assert!((c.z - z - moved).abs() < 0.01, "hit shape {i} flew on");
+            }
+        }
+        assert!((s.speed_now() - SONG_SPEED).abs() < SONG_SPEED * 0.5, "{}", s.speed_now());
     }
 
     #[test]

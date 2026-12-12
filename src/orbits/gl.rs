@@ -708,7 +708,7 @@ mod tests {
 
     fn step(s: &mut Scene, t: usize) {
         let m = music(t);
-        let input = Input { playing: true, samples: Some((&m, 48_000)), accent: Rgb(0.9, 0.3, 0.2), bg: Rgb(0.2, 0.1, 0.3), deep: Rgb(0.05, 0.05, 0.1), ahead: None };
+        let input = Input { playing: true, samples: Some((&m, 48_000)), accent: Rgb(0.9, 0.3, 0.2), bg: Rgb(0.2, 0.1, 0.3), deep: Rgb(0.05, 0.05, 0.1), ahead: None, hold: false };
         s.step(1.0 / 60.0, &input);
     }
 

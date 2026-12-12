@@ -303,6 +303,15 @@ fn song_ahead(app: &App, run: &mut Runner, start: Instant) -> Option<Known> {
     })
 }
 
+/// A song's timeline, unless the worker has it this moment.
+fn try_song(song: &std::sync::Mutex<analysis::Timeline>) -> Option<std::sync::MutexGuard<'_, analysis::Timeline>> {
+    match song.try_lock() {
+        Ok(g) => Some(g),
+        Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
 fn wanted(app: &App) -> bool {
     let show = app.mini.global::<Show>();
     show.get_active() && show.get_style() == STYLE && app.mini.window().is_visible()
@@ -396,10 +405,27 @@ fn frame(app: &App) {
             SONGS.with(|s| s.borrow().as_ref().map(|l| l.want(&[])));
         }
         // The next song may be this one again (repeat, the same file queued): lock it once.
-        let guards = known.as_ref().map(|k| {
+        // Never wait for a song: while the worker is writing to one, this frame keeps what is
+        // shown (`hold`).
+        let mut busy = false;
+        let guards = known.as_ref().and_then(|k| {
             let next = k.next.as_ref().and_then(|n| n.0.as_ref());
             let same = next.is_some_and(|n| std::sync::Arc::ptr_eq(n, &k.song));
-            (k.song.lock().unwrap(), next.filter(|_| !same).map(|s| s.lock().unwrap()), same)
+            let Some(song) = try_song(&k.song) else {
+                busy = true;
+                return None;
+            };
+            let next = match next.filter(|_| !same) {
+                Some(n) => match try_song(n) {
+                    Some(g) => Some(g),
+                    None => {
+                        busy = true;
+                        return None;
+                    }
+                },
+                None => None,
+            };
+            Some((song, next, same))
         });
         let ahead = match (&known, &guards) {
             (Some(k), Some((song, next, same))) if song.at(k.now).is_some() => Some(path::Ahead {
@@ -420,6 +446,7 @@ fn frame(app: &App) {
             bg: rgb(p.get_art_bg()),
             deep: rgb(p.get_art_deep()),
             ahead,
+            hold: busy,
         };
         run.scene.step(dt, &input);
         drop(input);
