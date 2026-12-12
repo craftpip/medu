@@ -67,6 +67,12 @@ const SPARK_POINTS: usize = 40;
 const MAX_RISE: f32 = 1.2;
 /// How fast Song Ahead takes over, and lets go, a second.
 const FOLLOW_RATE: f32 = 0.8;
+/// Song Ahead, while the music heard isn't worked out yet: no Classic look, only a calm,
+/// quiet tunnel (this lightness and saturation, drifting), until the song's is there.
+const CALM_BRI: f32 = 0.22;
+const CALM_SAT: f32 = 0.55;
+/// How fast its speed goes calm, or back, a second.
+const CALM_RATE: f32 = 1.0;
 
 /// Colours, 0..1.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -168,8 +174,11 @@ pub struct Scene {
     up0: Vec<i32>,
     up1: Vec<i32>,
     layers: Vec<Layer>,
-    /// How far Song Ahead has taken over (0: Classic).
+    /// How far Song Ahead has taken over (0: Classic, or calm while it waits).
     follow: f32,
+    /// How calm what lies under Song Ahead is (1: Song Ahead plays and waits for the song,
+    /// 0: Classic).
+    calm: f32,
     /// Section changes heard so far (each shifts the colours), and the song and time last heard.
     sections: u32,
     heard: Option<(u64, f64)>,
@@ -301,6 +310,7 @@ impl Scene {
             up1: Vec::new(),
             layers: Vec::new(),
             follow: 0.0,
+            calm: 0.0,
             sections: 0,
             heard: None,
             exposure: 1.0,
@@ -371,8 +381,14 @@ impl Scene {
         let hold = set.song && input.hold && ahead.is_none();
         if !hold {
             self.follow = towards(self.follow, if ahead.is_some() { 1.0 } else { 0.0 }, FOLLOW_RATE * dt);
+            // In Song Ahead, playing, what lies under the song's look is calm: while the song
+            // isn't known yet it waits quietly, never showing Classic in between.
+            self.calm = towards(self.calm, if set.song && input.playing { 1.0 } else { 0.0 }, CALM_RATE * dt);
         }
-        let follow = self.follow;
+        let (follow, calm) = (self.follow, self.calm);
+        // The look goes calm at once (each subset's colour still changes no faster than the
+        // limits allow); the speed eases.
+        let calm_look = set.song && input.playing;
         let path = Path::lay(ahead, SONG_SPEED * set.speed.clamp(0.25, 3.0), LEVELS as f32 * LEVEL_DEPTH);
         if !hold {
             self.v_song = path.v_now;
@@ -415,7 +431,8 @@ impl Scene {
             let n = sections + changes.iter().take_while(|&&c| c <= tau).count() as u32;
             ((n as f32 * 0.618).fract() - 0.5) * shift_span * (n > 0) as u32 as f32
         };
-        // In Song Ahead it flies at the song's pace while it plays.
+        // Calm, it drifts as when nothing plays; with the song, at the song's pace.
+        let travel = travel + ((ZOOM / 1.5) * set.speed.clamp(0.0, 5.0) * delta - travel) * calm;
         let travel = if input.playing { travel + (v_song * dt - travel) * follow } else { travel };
         #[cfg(test)]
         {
@@ -451,6 +468,9 @@ impl Scene {
             } else {
                 (base, DEF_SAT, (DEF_BRI * bright).min(MAX_LIGHT))
             };
+            if calm_look {
+                (hue, sat, light) = (base, CALM_SAT, (CALM_BRI * bright).min(MAX_LIGHT));
+            }
             let mut width = 1.0;
             if let (Some(a), true) = (ahead, follow > 0.0) {
                 // The music this orbit stands for: the moment at its depth, and any hit within
@@ -1256,6 +1276,48 @@ mod song_tests {
             }
         }
         assert!((s.speed_now() - SONG_SPEED).abs() < SONG_SPEED * 0.5, "{}", s.speed_now());
+    }
+
+    #[test]
+    fn it_waits_calmly_for_the_song_then_its_tunnel_starts() {
+        let tl = song();
+        let mut s = song_scene();
+        let mut classic = Scene::with(5, Settings::default());
+        let dt = 1.0 / 60.0;
+        // Loud music playing, the song not worked out yet.
+        let loud: Vec<f32> = (0..4096).map(|i| ((i as f32 * 0.07).sin() + (i as f32 * 0.31).sin()) * 0.6).collect();
+        let waiting = |playing| Input { ahead: None, samples: Some((&loud[..], 48_000)), playing, ..input(&tl, 0.0) };
+        for k in 0..240 {
+            s.step(dt as f32, &waiting(true));
+            classic.step(dt as f32, &waiting(true));
+            if k > 30 {
+                for c in &s.children[..MAIN] {
+                    assert!(c.light <= CALM_BRI + 1e-3, "waiting, a subset is lit {:.2}", c.light);
+                }
+            }
+        }
+        assert_eq!(s.follow, 0.0);
+        assert!(s.children[MAIN..].iter().all(|c| c.count == 0), "no hits while waiting");
+        // Quiet: not lit by the music, as Classic is.
+        let spread = |s: &Scene| {
+            let l = s.children[..MAIN].iter().map(|c| c.light);
+            l.clone().fold(0.0f32, f32::max) - l.fold(1.0f32, f32::min)
+        };
+        assert!(spread(&s) < 0.01 && spread(&classic) > 0.1, "calm {:.2}, Classic {:.2}", spread(&s), spread(&classic));
+        assert!(s.speed_now() < classic.speed_now() * 0.7, "slower than Classic: {} vs {}", s.speed_now(), classic.speed_now());
+        // The song's data is there: its tunnel starts, never by way of Classic.
+        let mut now = 0.0;
+        while now < 3.0 {
+            s.step(dt as f32, &input(&tl, now));
+            now += dt;
+        }
+        assert_eq!(s.follow, 1.0);
+        assert!(s.children[MAIN..MAIN + RINGS].iter().any(|c| c.count > 0), "the song's rings");
+        // Paused, Song Ahead lets go of the calm (the idle look is the Idle state's).
+        for _ in 0..120 {
+            s.step(dt as f32, &waiting(false));
+        }
+        assert_eq!(s.calm, 0.0);
     }
 
     #[test]
