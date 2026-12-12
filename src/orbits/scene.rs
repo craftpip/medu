@@ -73,6 +73,11 @@ const CALM_BRI: f32 = 0.22;
 const CALM_SAT: f32 = 0.55;
 /// How fast its speed goes calm, or back, a second.
 const CALM_RATE: f32 = 1.0;
+/// A hit's shape whose hit is gone (another song, a seek) flies on, fading by this much of its
+/// light a second.
+const GHOST_FADE: f32 = 0.5;
+/// New hits come in this far beyond where another song's tunnel ends, fading in over it.
+const SEAM_EDGE: f32 = 300.0;
 
 /// Colours, 0..1.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -190,6 +195,15 @@ pub struct Scene {
     slots: [Option<u64>; EVENTS],
     /// Song Ahead's flight speed last worked out, units a second.
     v_song: f32,
+    /// After a change of song (or a seek), the tunnel shown before it carries on to this depth:
+    /// the new song's comes in beyond it, from the far end, as it flies in.
+    seam: Option<f32>,
+    /// Hit shapes flying on after their hit has gone: the light each had (before its fade as it
+    /// sweeps past), and how much of it is left.
+    ghosts: [Option<(f32, f32)>; EVENTS],
+    /// The song shown after this one last frame (its id, where in it it begins, and how soon).
+    next_was: Option<(u64, f64, f64)>,
+    had_song: bool,
     #[cfg(test)]
     last_travel: f32,
 }
@@ -317,6 +331,10 @@ impl Scene {
             shown: None,
             slots: [None; EVENTS],
             v_song: SONG_SPEED,
+            seam: None,
+            ghosts: [None; EVENTS],
+            next_was: None,
+            had_song: false,
             #[cfg(test)]
             last_travel: 0.0,
         }
@@ -394,6 +412,31 @@ impl Scene {
             self.v_song = path.v_now;
         }
         let v_song = self.v_song;
+        // Another song, or a seek: what is in sight carries on, the new song comes in from the
+        // far end (if a tunnel was drawn at all; at the start it simply begins).
+        if !hold && set.song {
+            let broke = match (ahead, self.heard) {
+                (Some(a), Some((last, t))) => {
+                    let id = a.song as *const _ as u64;
+                    let goes_on = id == last && a.now >= t - 0.05 && a.now - t < 1.0;
+                    let next_on = self.next_was.is_some_and(|(n, base, after)| n == id && after < 1.0 && (a.now - base).abs() < 1.5);
+                    !goes_on && !next_on
+                }
+                // Lost while it plays (skipped to a song not worked out yet).
+                (None, Some(_)) => input.playing && self.had_song,
+                _ => false,
+            };
+            if broke && follow > 0.05 {
+                self.seam = Some(FAR);
+                // The hits in sight were the old song's, whatever names the new one's have.
+                self.slots = [None; EVENTS];
+            }
+            if !input.playing {
+                self.seam = None;
+            }
+            self.had_song = ahead.is_some();
+            self.next_was = ahead.and_then(|a| a.next.as_ref().and_then(|n| n.song.map(|s| (s as *const _ as u64, n.base, n.after))));
+        }
         // Sections heard since the last frame (a new song is one).
         if let Some(a) = ahead {
             let id = a.song as *const _ as u64;
@@ -438,6 +481,15 @@ impl Scene {
         {
             self.last_travel = travel / dt;
         }
+        // The tunnel before a change flies in, and the seam with it.
+        if !hold {
+            if let Some(d) = &mut self.seam {
+                *d -= travel;
+            }
+            self.seam = self.seam.filter(|d| *d > 0.0);
+        }
+        let carry = if hold { f32::INFINITY } else { self.seam.unwrap_or(-1.0) };
+        let seam = self.seam;
 
         let Scene { children, next, move_backs, rng, hues, spectrum, .. } = self;
         for c in children[..MAIN].iter_mut() {
@@ -454,7 +506,8 @@ impl Scene {
                     gen::level(rng, SUBSETS, points, &mut next[k]);
                 }
             }
-            if hold {
+            // Before the seam (or for a frame without the song) it keeps its look.
+            if CAM_Z - c.z < carry {
                 continue;
             }
             let base = hues[c.subset];
@@ -504,43 +557,83 @@ impl Scene {
                 }
             }
         } else {
-            self.hits(ahead, &path, near, shift_span, &section_shift);
+            self.hits(ahead, &path, travel, dt, near, seam, shift_span, &section_shift);
         }
         self.limit_light(follow, dt);
     }
 
     /// The hits coming in, each keeping its shape while it comes.
-    fn hits(&mut self, ahead: Option<&Ahead>, path: &Path, near: f32, shift_span: f32, section_shift: &dyn Fn(f64) -> f32) {
+    #[allow(clippy::too_many_arguments)]
+    fn hits(&mut self, ahead: Option<&Ahead>, path: &Path, travel: f32, dt: f32, near: f32, seam: Option<f32>, shift_span: f32, section_shift: &dyn Fn(f64) -> f32) {
         let (follow, points, bright) = (self.follow, self.settings.points, self.settings.brightness.clamp(0.0, 2.0));
-        let Scene { children, hues, .. } = self;
-        for c in children[MAIN..].iter_mut() {
-            c.count = 0;
+        let Scene { children, hues, ghosts, slots, .. } = self;
+        let lead_of = |kind: usize| match kind {
+            analysis::KICK => RING_HIT,
+            analysis::SNARE => RING_HIT * 0.8,
+            _ => 300.0,
+        };
+        let pools = [(0, RINGS), (RINGS, BURSTS), (RINGS + BURSTS, SPARKS)];
+        let kind_of = |slot: usize| pools.iter().position(|&(first, n)| (first..first + n).contains(&slot)).unwrap();
+        // Shapes whose hit has gone fly on, fading, until they have passed.
+        for (i, ghost) in ghosts.iter_mut().enumerate() {
+            let Some((light, left)) = ghost else { continue };
+            let c = &mut children[MAIN + i];
+            c.z += travel;
+            *left -= GHOST_FADE * dt;
+            let depth = CAM_Z - c.z;
+            let lead = lead_of(kind_of(i));
+            if *left <= 0.0 || depth <= near {
+                c.count = 0;
+                *ghost = None;
+            } else {
+                c.light = *light * *left * ((depth - near) / (lead - near).max(1.0)).clamp(0.0, 1.0);
+            }
         }
-        let mut hits: Vec<(usize, u64, f32, f32)> = Vec::new();
+        // Where each shape was shown last, now it has flown on.
+        let shown: Vec<Option<(f32, usize)>> = children[MAIN..].iter().zip(ghosts.iter()).map(|(c, g)| (c.count > 0 && g.is_none()).then(|| (CAM_Z - c.z - travel, c.count))).collect();
+        for (c, g) in children[MAIN..].iter_mut().zip(ghosts.iter()) {
+            if g.is_none() {
+                c.count = 0;
+            }
+        }
+        let mut hits: Vec<(usize, u64, f32, f32, f32)> = Vec::new();
         if let (Some(a), true) = (ahead, follow > 0.0) {
-            a.each(-0.4, path.tau(FAR), |tau, id, f| {
+            // From those passing the viewer now (still held while they sweep past) to the fog.
+            a.each(-(RING_HIT / path.v_now.max(1.0)) as f64, path.tau(FAR), |tau, id, f| {
                 for kind in [analysis::KICK, analysis::SNARE, analysis::HAT] {
                     if f.hits[kind] > 0 {
-                        hits.push((kind, id, tau as f32, f.hits[kind] as f32 / 255.0));
+                        hits.push((kind, id, tau as f32, f.hits[kind] as f32 / 255.0, path.depth(tau) + lead_of(kind)));
                     }
                 }
             });
         }
-        let slots = &mut self.slots;
-        let pools = [(0, RINGS), (RINGS, BURSTS), (RINGS + BURSTS, SPARKS)];
-        // Shapes whose hit has gone are free again.
-        for (slot, held) in slots.iter_mut().enumerate() {
-            let kind = pools.iter().position(|&(first, n)| (first..first + n).contains(&slot)).unwrap();
-            if held.is_some_and(|id| !hits.iter().any(|h| h.0 == kind && h.1 == id)) {
-                *held = None;
+        // Shapes whose hit has gone: the same hit under another name (the next song now playing)
+        // keeps the shape; otherwise it flies on as a ghost.
+        for slot in 0..EVENTS {
+            let kind = kind_of(slot);
+            if slots[slot].is_some_and(|id| hits.iter().any(|h| h.0 == kind && h.1 == id)) {
+                continue;
+            }
+            slots[slot] = None;
+            let Some((was, count)) = shown[slot] else { continue };
+            let same = hits.iter().find(|h| h.0 == kind && (h.4 - was).abs() < 40.0 && seam.is_none_or(|s| h.4 >= s + SEAM_EDGE) && !slots.contains(&Some(h.1)));
+            if let Some(h) = same {
+                slots[slot] = Some(h.1);
+            } else if was > near {
+                let c = &mut children[MAIN + slot];
+                // Its light before the fade as it sweeps past (put back on as it flies on).
+                let fade = ((was - near) / (lead_of(kind) - near).max(1.0)).clamp(0.0, 1.0);
+                ghosts[slot] = Some((if fade > 0.05 { c.light / fade } else { c.light }, 1.0));
+                c.z += travel;
+                c.count = count;
             }
         }
         let base = hues[0];
-        for &(kind, id, tau, strength) in &hits {
+        for &(kind, id, tau, strength, depth) in &hits {
             let (first, pool) = pools[kind];
             let slot = match slots[first..first + pool].iter().position(|h| *h == Some(id)) {
                 Some(i) => first + i,
-                None => match slots[first..first + pool].iter().position(|h| h.is_none()) {
+                None => match (first..first + pool).position(|i| slots[i].is_none() && ghosts[i].is_none()) {
                     Some(i) => {
                         slots[first + i] = Some(id);
                         first + i
@@ -550,17 +643,19 @@ impl Scene {
                 },
             };
             let shift = section_shift(tau as f64);
-            let (lead, count, sat, hue) = match kind {
-                analysis::KICK => (RING_HIT, points, 0.75, base + shift),
-                analysis::SNARE => (RING_HIT * 0.8, points / 2, 0.9, base + shift + if shift_span > 0.2 { 0.5 } else { 0.0 }),
-                _ => (300.0, SPARK_POINTS.min(points), 0.12, base + shift),
+            let lead = lead_of(kind);
+            let (count, sat, hue) = match kind {
+                analysis::KICK => (points, 0.75, base + shift),
+                analysis::SNARE => (points / 2, 0.9, base + shift + if shift_span > 0.2 { 0.5 } else { 0.0 }),
+                _ => (SPARK_POINTS.min(points), 0.12, base + shift),
             };
-            let depth = path.depth(tau as f64) + lead;
-            if depth <= near || depth >= FAR {
+            // Only beyond the seam after a change of song.
+            let beyond = seam.map_or(1.0, |s| ((depth - s) / SEAM_EDGE).clamp(0.0, 1.0));
+            if depth <= near || depth >= FAR || beyond <= 0.0 {
                 continue;
             }
             // Gone once it has swept past.
-            let fade = ((depth - near) / (lead - near).max(1.0)).clamp(0.0, 1.0);
+            let fade = ((depth - near) / (lead - near).max(1.0)).clamp(0.0, 1.0) * beyond;
             let c = &mut children[MAIN + slot];
             c.z = CAM_Z - depth;
             c.count = count;
@@ -1200,7 +1295,7 @@ mod song_tests {
         }
         // The kick at 4.0 s: its ring is out ahead, and comes in to the picture's edge then.
         let ring_depth = |s: &Scene| -> Option<f32> {
-            s.children[MAIN..MAIN + RINGS].iter().filter(|c| c.count > 0).map(|c| CAM_Z - c.z).filter(|d| (d - RING_HIT).abs() < 300.0 || *d > RING_HIT).min_by(|a, b| a.total_cmp(b))
+            s.children[MAIN..MAIN + RINGS].iter().filter(|c| c.count > 0).map(|c| CAM_Z - c.z).filter(|d| (d - RING_HIT).abs() < 100.0 || *d > RING_HIT).min_by(|a, b| a.total_cmp(b))
         };
         while now < 4.0 - dt / 2.0 {
             s.step(dt as f32, &input(&tl, now));
@@ -1318,6 +1413,105 @@ mod song_tests {
             s.step(dt as f32, &waiting(false));
         }
         assert_eq!(s.calm, 0.0);
+    }
+
+    /// Each hit shape: shown, how deep, how lit.
+    fn shapes(s: &Scene) -> Vec<(bool, f32, f32)> {
+        s.children[MAIN..].iter().map(|c| (c.count > 0, CAM_Z - c.z, c.light)).collect()
+    }
+
+    /// No shape in sight vanishes or jumps from one frame to the next.
+    fn no_jumps(before: &[(bool, f32, f32)], s: &Scene, what: &str) {
+        let travel = s.speed_now() / 60.0;
+        for (i, (&(shown, d, l), (now_shown, nd, nl))) in before.iter().zip(shapes(s)).enumerate() {
+            if shown && l > 0.05 && d > 150.0 + 2.0 * travel {
+                assert!(now_shown, "{what}: shape {i} ({d:.0} deep, lit {l:.2}) vanished");
+                assert!((d - travel - nd).abs() < 30.0, "{what}: shape {i} jumped from {d:.0} to {nd:.0}");
+                assert!(nl > l - 0.05, "{what}: shape {i} went from {l:.2} to {nl:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_skip_keeps_what_is_in_sight_and_the_new_song_comes_in_from_the_far_end() {
+        let (a, b) = (song(), song());
+        let mut s = song_scene();
+        let dt = 1.0 / 60.0;
+        let mut now = 0.0;
+        while now < 4.0 {
+            let before = shapes(&s);
+            s.step(dt as f32, &input(&a, now));
+            if now > 2.0 {
+                no_jumps(&before, &s, "playing");
+            }
+            now += dt;
+        }
+        let shown_before = shapes(&s).iter().filter(|x| x.0).count();
+        assert!(shown_before > 5);
+        // Skipped to another song, part way in.
+        let mut t = 9.13;
+        let mut since = 0.0;
+        while since < 10.0 {
+            let before = shapes(&s);
+            let looks: Vec<(f32, f32, f32, f32)> = s.children[..MAIN].iter().map(|c| (c.hue, c.sat, c.light, c.z)).collect();
+            s.step(dt as f32, &input(&b, t));
+            if since == 0.0 {
+                // The tunnel in sight keeps its look.
+                for (c, &(h, sa, l, z)) in s.children[..MAIN].iter().zip(&looks) {
+                    // (Past the fog it is out of sight.)
+                    if c.z > z && CAM_Z - c.z < FAR - 100.0 {
+                        assert_eq!((c.hue, c.sat, c.light), (h, sa, l));
+                    }
+                }
+            }
+            no_jumps(&before, &s, &format!("{since:.2} s after the skip"));
+            if since < 1.0 {
+                // New shapes only come in out at the far end.
+                for (i, (&(was, _, _), (is, d, _))) in before.iter().zip(shapes(&s)).enumerate() {
+                    if !was && is {
+                        assert!(d > FAR - 1200.0, "shape {i} came in {d:.0} deep, {since:.2} s after the skip");
+                    }
+                }
+            }
+            t += dt;
+            since += dt;
+        }
+        assert!(s.seam.is_none());
+        // The new song's tunnel has come all the way in.
+        let near = s.children[MAIN..MAIN + RINGS].iter().filter(|c| c.count > 0 && CAM_Z - c.z < 2500.0).count();
+        assert!(near >= 3, "{near} of the new song's rings near");
+        // Lost (a song not worked out yet): what is in sight carries on too.
+        let before = shapes(&s);
+        s.step(dt as f32, &Input { ahead: None, ..input(&b, t) });
+        no_jumps(&before, &s, "lost");
+    }
+
+    #[test]
+    fn the_next_song_carries_straight_on() {
+        let (a, b) = (song(), song());
+        let mut s = song_scene();
+        let dt = 1.0 / 60.0;
+        // A's last seconds, B queued after them.
+        let mut now = 24.0;
+        while now < 30.0 - dt / 2.0 {
+            let before = shapes(&s);
+            let next = Some(Next { after: 30.0 - now, song: Some(&b), base: 0.0 });
+            s.step(dt as f32, &Input { ahead: Some(Ahead { now, song: &a, next }), ..input(&a, now) });
+            if now > 26.0 {
+                no_jumps(&before, &s, "before");
+            }
+            now += dt;
+        }
+        for k in 0..240 {
+            let before = shapes(&s);
+            s.step(dt as f32, &input(&b, k as f64 * dt));
+            no_jumps(&before, &s, "after");
+            assert!(s.seam.is_none(), "no seam");
+            // The new song's shapes, laid out before it began, keep theirs.
+            for (i, g) in s.ghosts.iter().enumerate() {
+                assert!(g.is_none() || CAM_Z - s.children[MAIN + i].z < RING_HIT + 300.0, "shape {i} let go");
+            }
+        }
     }
 
     #[test]
