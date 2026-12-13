@@ -8,6 +8,7 @@
 //! heard, so what is laid out ahead keeps its place as it comes in.
 
 use super::analysis::{Frame, Timeline};
+use super::form::Shape;
 
 /// Seconds between the steps the path is worked out at.
 const TAB: f64 = 0.02;
@@ -54,6 +55,28 @@ impl Ahead<'_> {
         self.timeline(which)?.at(t)
     }
 
+    /// The song's shape `tau` seconds from now (its form; None where it isn't known).
+    pub fn shape(&self, tau: f64) -> Option<Shape> {
+        let (which, t) = self.locate(tau);
+        let tl = self.timeline(which)?;
+        tl.at(t)?;
+        tl.form.as_ref()?.at_time(t)
+    }
+
+    /// A drop of the song heard between `tau0` and `tau1` seconds from now, and how far
+    /// ahead it is.
+    pub fn drop_between(&self, tau0: f64, tau1: f64) -> Option<f64> {
+        let split = self.next.as_ref().map_or(f64::INFINITY, |n| n.after);
+        if tau0 < split {
+            if let Some(t) = self.song.form.as_ref().and_then(|f| f.drop_between(self.now + tau0, self.now + tau1.min(split))) {
+                return Some(t - self.now);
+            }
+        }
+        let n = self.next.as_ref()?;
+        let f = n.song?.form.as_ref()?;
+        f.drop_between(n.base + tau0 - n.after, n.base + tau1 - n.after).map(|t| t - n.base + n.after)
+    }
+
     /// Each known frame from `tau0` to `tau1` seconds ahead, with how far ahead it is and an id
     /// that stays its own while it comes in.
     pub fn each(&self, tau0: f64, tau1: f64, mut f: impl FnMut(f64, u64, &Frame)) {
@@ -94,6 +117,12 @@ pub fn speed_factor(f: Option<&Frame>) -> f32 {
     f.map_or(1.0, |f| 0.7 + 0.6 * f.slow as f32 / 255.0)
 }
 
+/// The same from the song's form, against the song's own range: a sparse intro drifts at half
+/// the usual speed, the full chorus or drop rushes at half as fast again.
+pub fn speed_of(s: &Shape) -> f32 {
+    0.5 + 1.0 * s.drive()
+}
+
 /// How strongly kicks just before `tau` push, 0 to 1: each swells smoothly to its peak 60 ms
 /// after it is heard and has gone a third of a second later.
 pub fn pulse(ahead: Option<&Ahead>, tau: f64) -> f32 {
@@ -121,7 +150,13 @@ pub struct Path {
 impl Path {
     /// Laid out for `ahead` at `speed` units a second (the usual), to `far` units deep.
     pub fn lay(ahead: Option<&Ahead>, speed: f32, far: f32) -> Path {
-        let v = |tau: f64| speed * speed_factor(ahead.and_then(|a| a.frame(tau)));
+        let v = |tau: f64| {
+            speed
+                * match ahead.and_then(|a| a.shape(tau)) {
+                    Some(s) => speed_of(&s),
+                    None => speed_factor(ahead.and_then(|a| a.frame(tau))),
+                }
+        };
         let mut depth = Vec::with_capacity(512);
         depth.push(0.0);
         let mut d = 0.0f32;

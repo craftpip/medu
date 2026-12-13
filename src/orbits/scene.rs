@@ -6,6 +6,7 @@
 //! is only turned, projected and added into the picture as a soft dot.
 
 use super::analysis::{self, Frame};
+use super::form::Shape;
 use super::gen::{self, Rng, SCALE};
 use super::path::{Ahead, Path};
 use super::spectrum::{Spectrum, BANDS};
@@ -83,6 +84,26 @@ const SLEEP_BACKDROP: f32 = 0.75;
 const SLEEP_SLOW: f32 = 0.85;
 const SLEEP_RATE: f32 = 0.5;
 const WAKE_RATE: f32 = 0.9;
+/// Song Ahead's look from the song's form (`form.rs`), against the song's own range: how the
+/// tunnel opens with its drive (narrow and sparse in a bare intro, wide and full in the
+/// chorus or drop), how the bass thickens its walls, how fast its width and density may move.
+const WIDTH_RATE: f32 = 4.0;
+const DENSITY_RATE: f32 = 1.5;
+const SIZE_RATE: f32 = 2.0;
+/// A drop heard bursts open: this much wider, faster and more colourful, fading this much a
+/// second.
+const BURST_WIDE: f32 = 0.6;
+const BURST_RUSH: f32 = 0.5;
+const BURST_FADE: f32 = 1.0;
+/// The voice or lead: a bright core ribbon down the middle, in slices this far apart (seconds)
+/// and this wide.
+const RIBBONS: usize = 40;
+const RIBBON_GAP: f64 = 0.16;
+const RIBBON_R: f32 = 0.022 * SCALE;
+const RIBBON_POINTS: usize = 160;
+/// Held pads light the backdrop this much at most, and it moves this much a second.
+const FILL: f32 = 0.14;
+const FILL_RATE: f32 = 0.3;
 /// A hit's shape whose hit is gone (another song, a seek) flies on, fading by this much of its
 /// light a second.
 const GHOST_FADE: f32 = 0.5;
@@ -162,6 +183,9 @@ struct Child {
     count: usize,
     /// How wide it is drawn (the bass widens the tunnel).
     width: f32,
+    /// Song Ahead: the share of its points shown, and how big they are drawn (1 in Classic).
+    dens: f32,
+    size: f32,
 }
 
 pub struct Scene {
@@ -209,6 +233,14 @@ pub struct Scene {
     v_song: f32,
     /// How far asleep it is (Idle state Sleep, nothing playing): 0 awake, 1 asleep.
     sleep: f32,
+    /// Song Ahead: a drop just heard (1, fading), how fast it turns against the usual, the
+    /// pads' light on the backdrop and its hue, and the look each level's next shapes were
+    /// made for.
+    burst: f32,
+    spin: f32,
+    fill: f32,
+    fill_hue: f32,
+    families: [Option<u64>; LEVELS],
     /// After a change of song (or a seek), the tunnel shown before it carries on to this depth:
     /// the new song's comes in beyond it, from the far end, as it flies in.
     seam: Option<f32>,
@@ -279,7 +311,7 @@ impl Scene {
                 if k % 2 == 1 {
                     z -= SUBSET_DIST;
                 }
-                children.push(Child { level: k, subset: s, z, gen: 0, points: level[s * points..(s + 1) * points].to_vec(), hue: 0.0, sat: DEF_SAT, light: 0.0, count: points, width: 1.0 });
+                children.push(Child { level: k, subset: s, z, gen: 0, points: level[s * points..(s + 1) * points].to_vec(), hue: 0.0, sat: DEF_SAT, light: 0.0, count: points, width: 1.0, dens: 1.0, size: 1.0 });
             }
             let mut pending = Vec::new();
             gen::level(&mut rng, SUBSETS, points, &mut pending);
@@ -302,7 +334,21 @@ impl Scene {
                 let (x, y) = (r * a.cos(), r * a.sin());
                 pts.push([x * cos - y * sin, x * sin + y * cos]);
             }
-            children.push(Child { level: 0, subset: e % SUBSETS, z: CAM_Z + 1.0, gen: 0, points: pts, hue: 0.0, sat: 0.0, light: 0.0, count: 0, width: 1.0 });
+            children.push(Child { level: 0, subset: e % SUBSETS, z: CAM_Z + 1.0, gen: 0, points: pts, hue: 0.0, sat: 0.0, light: 0.0, count: 0, width: 1.0, dens: 1.0, size: 1.0 });
+        }
+        // The voice's ribbon: thin bright rings down the middle (from their own numbers, so
+        // Classic's orbits are as they always were).
+        let mut own = Rng::new(seed ^ 0x5eed_0f_5011_9a11);
+        for r in 0..RIBBONS {
+            let turn = own.next() * std::f32::consts::TAU;
+            let pts: Vec<[f32; 2]> = (0..points)
+                .map(|i| {
+                    let a = turn + i as f32 / RIBBON_POINTS.min(points) as f32 * std::f32::consts::TAU;
+                    let rr = RIBBON_R * (1.0 + 0.25 * (own.next() - 0.5));
+                    [rr * a.cos(), rr * a.sin()]
+                })
+                .collect();
+            children.push(Child { level: 0, subset: r % SUBSETS, z: CAM_Z + 1.0, gen: 0, points: pts, hue: 0.0, sat: 0.0, light: 0.0, count: 0, width: 1.0, dens: 1.0, size: 1.0 });
         }
         // Soft clip: lots of points on one pixel go towards white, never past it.
         let mut lut = Box::new([0u8; LUT]);
@@ -347,6 +393,11 @@ impl Scene {
             slots: [None; EVENTS],
             v_song: SONG_SPEED,
             sleep: 0.0,
+            burst: 0.0,
+            spin: 1.0,
+            fill: 0.0,
+            fill_hue: 0.0,
+            families: [None; LEVELS],
             seam: None,
             ghosts: [None; EVENTS],
             next_was: None,
@@ -408,7 +459,6 @@ impl Scene {
         let asleep = set.sleep && !input.playing;
         self.sleep = towards(self.sleep, asleep as u8 as f32, if asleep { SLEEP_RATE } else { WAKE_RATE } * dt);
         let slow = 1.0 - SLEEP_SLOW * self.sleep;
-        self.turn -= TURN * set.rotation.clamp(0.0, 10.0) * dt * slow;
         let bright = set.brightness.clamp(0.0, 2.0);
         let points = set.points;
 
@@ -428,6 +478,19 @@ impl Scene {
             self.calm = towards(self.calm, if set.song && input.playing { 1.0 } else { 0.0 }, CALM_RATE * dt);
         }
         let (follow, calm) = (self.follow, self.calm);
+        // Song Ahead turns with the song's drive, and faster as a drop bursts open.
+        let shape_now = ahead.and_then(|a| a.shape(0.0));
+        let spin = match shape_now {
+            Some(sh) => 1.0 + (0.3 + 1.6 * sh.drive() + 1.5 * self.burst - 1.0) * follow,
+            None => 1.0,
+        };
+        if !hold {
+            self.spin = towards(self.spin, spin, 1.5 * dt);
+        }
+        self.turn -= TURN * set.rotation.clamp(0.0, 10.0) * dt * slow * self.spin;
+        if follow == 0.0 {
+            self.families = [None; LEVELS];
+        }
         // The look goes calm at once (each subset's colour still changes no faster than the
         // limits allow); the speed eases.
         let calm_look = set.song && input.playing;
@@ -475,39 +538,37 @@ impl Scene {
                     for (_, f) in a.song.span(t + 1e-9, a.now) {
                         self.sections += (f.boundary > 0) as u32;
                     }
+                    // A drop heard: the tunnel bursts open.
+                    if a.drop_between(t - a.now, 0.0).is_some() {
+                        self.burst = 1.0;
+                    }
                 }
                 Some((last, _)) if last != id => self.sections += 1,
                 _ => {}
             }
             self.heard = Some((id, a.now));
         }
-        // Where the sections change ahead.
-        let mut changes: Vec<f64> = Vec::new();
-        if let Some(a) = ahead {
-            a.each(1e-9, path.tau(LEVELS as f32 * LEVEL_DEPTH), |tau, _, f| {
-                if f.boundary > 0 {
-                    changes.push(tau);
-                }
-            });
-            if let Some(n) = &a.next {
-                changes.push(n.after);
-                changes.sort_by(|x, y| x.total_cmp(y));
-            }
+        if !hold {
+            self.burst = (self.burst - BURST_FADE * dt).max(0.0) * (ahead.is_some() as u8 as f32);
+            // Held pads light the backdrop softly, in the section's colour.
+            let pad = shape_now.map_or(0.0, |sh| sh.pad * sh.drive().max(0.3));
+            self.fill = towards(self.fill, pad * follow, FILL_RATE * dt);
         }
+        let burst = self.burst;
+        // Each section's look has its own colour: a chorus that comes back has the same.
         let shift_span = match set.colors {
             Colors::Rainbow => 1.0,
             Colors::One(_) => 0.12,
-            Colors::Cover => 0.3,
+            Colors::Cover => 0.5,
         };
-        let sections = self.sections;
-        let section_shift = move |tau: f64| {
-            let n = sections + changes.iter().take_while(|&&c| c <= tau).count() as u32;
-            ((n as f32 * 0.618).fract() - 0.5) * shift_span * (n > 0) as u32 as f32
-        };
+        let section_shift = |tau: f64| ahead.and_then(|a| a.shape(tau)).map_or(0.0, |sh| palette_shift(&sh, shift_span));
+        if let Some(sh) = shape_now {
+            self.fill_hue = (self.hues[0] + palette_shift(&sh, shift_span)).rem_euclid(1.0);
+        }
         // Calm, it drifts as when nothing plays; with the song, at the song's pace.
         let travel = travel + ((ZOOM / 1.5) * set.speed.clamp(0.0, 5.0) * delta - travel) * calm;
         // (Paused it eases from the song's pace to the drift as Song Ahead lets go.)
-        let travel = (travel + (v_song * dt - travel) * follow) * slow;
+        let travel = (travel + (v_song * (1.0 + BURST_RUSH * burst) * dt - travel) * follow) * slow;
         #[cfg(test)]
         {
             self.last_travel = travel / dt;
@@ -525,19 +586,32 @@ impl Scene {
         // The orbits surge forward on each kick heard.
         let kick = ahead.map_or(0.0, |a| crate::orbits::path::pulse(Some(a), 0.0));
         let orbit_travel = travel + v_song * dt * KICK_SURGE * set.reaction.clamp(0.0, 4.0) * kick * follow * slow * (input.playing as u8 as f32);
-        let Scene { children, next, move_backs, rng, hues, spectrum, .. } = self;
+        let Scene { children, next, move_backs, rng, hues, spectrum, families, .. } = self;
         for c in children[..MAIN].iter_mut() {
             c.z += orbit_travel;
             if c.z > CAM_Z {
                 // Past the viewer: round to the back, with its level's next shape.
                 c.z -= LEVELS as f32 * LEVEL_DEPTH;
                 let (k, s) = (c.level, c.subset);
+                // Song Ahead: the shapes of the section it comes back in at, the same family
+                // each time that look comes round.
+                if let (Some(a), true) = (ahead, follow > 0.5) {
+                    if let Some(sh) = a.shape(path.tau(CAM_Z - c.z)) {
+                        let want = (sh.cluster as u64 + 1).wrapping_mul(0x9e37_79b9) ^ a.song.frames.len() as u64;
+                        if families[k] != Some(want) {
+                            gen::level_with(gen::params(&mut Rng::new(want)), rng, SUBSETS, points, &mut next[k]);
+                            families[k] = Some(want);
+                        }
+                    }
+                }
                 c.points.copy_from_slice(&next[k][s * points..(s + 1) * points]);
                 c.gen += 1;
                 move_backs[k] += 1;
                 if move_backs[k] == SUBSETS {
                     move_backs[k] = 0;
-                    gen::level(rng, SUBSETS, points, &mut next[k]);
+                    if families[k].is_none() {
+                        gen::level(rng, SUBSETS, points, &mut next[k]);
+                    }
                 }
             }
             // Before the seam (or for a frame without the song) it keeps its look.
@@ -558,7 +632,7 @@ impl Scene {
             if calm_look {
                 (hue, sat, light) = (base, CALM_SAT, (CALM_BRI * bright).min(MAX_LIGHT));
             }
-            let mut width = 1.0;
+            let (mut width, mut dens, mut size) = (1.0, 1.0, 1.0);
             if let (Some(a), true) = (ahead, follow > 0.0) {
                 // The music this orbit stands for: the moment at its depth, and any hit within
                 // the stretch of song it covers.
@@ -567,18 +641,31 @@ impl Scene {
                 let half = path.width(d, SUBSET_DIST) / 2.0;
                 let mut kick = 0.0f32;
                 a.each(tau - half, tau + half, |_, _, f| kick = kick.max(f.hits[analysis::KICK] as f32 / 255.0));
-                let (h, s, l, w) = song_look(a.frame(tau), kick, base + section_shift(tau), bright);
-                // The live sound still plays on it a little.
-                let l = (l + 0.12 * lvl.min(1.0) * bright).min(MAX_LIGHT);
+                // Near the viewer the live sound plays on it, as it does in Classic.
+                let live = lvl.min(1.5) * (1.0 - d / 1800.0).clamp(0.0, 1.0);
+                let (h, s, l, w, n, z) = match a.shape(tau) {
+                    Some(sh) => song_shape(&sh, kick, base + palette_shift(&sh, shift_span), bright, live, burst),
+                    None => {
+                        let (h, s, l, w) = song_look(a.frame(tau), kick, base, bright);
+                        (h, s, (l + 0.12 * live * bright).min(MAX_LIGHT), w, 1.0, 1.0)
+                    }
+                };
                 hue += hue_diff(hue, h) * follow;
                 sat += (s - sat) * follow;
                 light += (l - light) * follow;
                 width = 1.0 + (w - 1.0) * follow;
+                dens = 1.0 + (n - 1.0) * follow;
+                size = 1.0 + (z - 1.0) * follow;
             }
             c.hue = towards_hue(c.hue, hue, MAX_HUE_RATE * dt);
             c.sat = towards(c.sat, sat, MAX_SAT_RATE * dt);
             c.light = towards(c.light, light, MAX_LIGHT_RATE * dt);
-            c.width = towards(c.width, width, 0.8 * dt);
+            c.width = towards(c.width, width, if set.song { WIDTH_RATE } else { 0.8 } * dt);
+            if set.song || c.dens < 1.0 || c.size != 1.0 {
+                c.dens = towards(c.dens, dens, DENSITY_RATE * dt);
+                c.size = towards(c.size, size, SIZE_RATE * dt);
+                c.count = ((points as f32 * c.dens) as usize).clamp(1, points);
+            }
         }
 
         let near = 150.0;
@@ -592,6 +679,7 @@ impl Scene {
             }
         } else {
             self.hits(ahead, &path, travel, dt, near, seam, shift_span, &section_shift);
+            self.ribbon(ahead, &path, near, seam, &section_shift);
         }
         self.limit_light(follow, dt);
     }
@@ -699,6 +787,40 @@ impl Scene {
         }
     }
 
+    /// The voice or lead: a bright ribbon down the middle, ahead wherever it plays and nowhere
+    /// else. Its slices keep to the song's time, each its own while it comes in.
+    fn ribbon(&mut self, ahead: Option<&Ahead>, path: &Path, near: f32, seam: Option<f32>, section_shift: &dyn Fn(f64) -> f32) {
+        let (follow, points, bright) = (self.follow, self.settings.points, self.settings.brightness.clamp(0.0, 2.0));
+        let first = MAIN + EVENTS;
+        let Scene { children, hues, .. } = self;
+        for c in children[first..].iter_mut() {
+            c.count = 0;
+        }
+        let Some(a) = ahead.filter(|_| follow > 0.0) else { return };
+        let k0 = (a.now / RIBBON_GAP).floor() as i64;
+        for j in 0..RIBBONS as i64 {
+            let tau = (k0 + j) as f64 * RIBBON_GAP - a.now;
+            let Some(sh) = a.shape(tau) else { continue };
+            // (Only where it stands out: a faint lead isn't a voice.)
+            let voice = ((sh.vocal - 0.15) / 0.85).max(0.0);
+            if voice <= 0.0 {
+                continue;
+            }
+            let depth = path.depth(tau);
+            let beyond = seam.map_or(1.0, |s| ((depth - s) / SEAM_EDGE).clamp(0.0, 1.0));
+            if depth <= near || depth >= FAR || beyond <= 0.0 {
+                continue;
+            }
+            let c = &mut children[first + (k0 + j).rem_euclid(RIBBONS as i64) as usize];
+            c.z = CAM_Z - depth;
+            c.count = RIBBON_POINTS.min(points);
+            c.hue = (hues[0] + section_shift(tau) + 0.08).rem_euclid(1.0);
+            c.sat = 0.35;
+            let fade = ((depth - near) / 400.0).clamp(0.0, 1.0);
+            c.light = (0.78 * voice.powf(0.7) * bright * follow * beyond * fade).min(MAX_LIGHT);
+        }
+    }
+
     fn limit_light(&mut self, follow: f32, dt: f32) {
         let points = self.settings.points;
         // However the song goes, the light grows no faster than MAX_RISE allows (Song Ahead;
@@ -778,7 +900,7 @@ impl Scene {
             }
             let total_ref = if radius_ref <= 1.0 { energy } else { energy * kernel_area(radius_ref) };
             // ...then drawn at this size with the same light per area of the picture.
-            let radius = (radius_ref * scale).min(max_radius);
+            let radius = (radius_ref * scale * c.size).min(max_radius * c.size);
             let total = total_ref * scale * scale;
             let small = radius <= 1.0;
             let light = if small { total } else { total / kernel_area(radius) } * self.exposure * self.awake();
@@ -806,7 +928,14 @@ impl Scene {
     /// The backdrop's colours, top and bottom.
     pub fn backdrop(&self) -> (Rgb, Rgb) {
         let k = 1.0 - SLEEP_BACKDROP * self.sleep;
-        (scale(self.top, k), scale(self.bottom, k))
+        let (top, bottom) = (scale(self.top, k), scale(self.bottom, k));
+        if self.fill <= 0.0 {
+            return (top, bottom);
+        }
+        // Song Ahead: held pads glow softly in the backdrop.
+        let glow = scale(hsl_to_rgb(self.fill_hue, 0.6, 0.5), FILL * self.fill * k);
+        let add = |a: Rgb, g: f32| Rgb((a.0 + glow.0 * g).min(1.0), (a.1 + glow.1 * g).min(1.0), (a.2 + glow.2 * g).min(1.0));
+        (add(top, 0.6), add(bottom, 1.0))
     }
 
     /// How much of its light it shows: all of it awake, little asleep.
@@ -1008,6 +1137,36 @@ fn song_look(f: Option<&Frame>, kick: f32, hue: f32, bright: f32) -> (f32, f32, 
     let hue = hue - 0.05 * bass;
     let width = 1.0 + 0.25 * bass * bass + 0.2 * n(f.slow);
     (hue, sat, light, width)
+}
+
+/// A section's colour, against the subset's: each look of the song its own, the same each
+/// time it comes round.
+fn palette_shift(sh: &Shape, span: f32) -> f32 {
+    if sh.clusters <= 1 {
+        return 0.0;
+    }
+    ((sh.cluster as f32 * 0.618).fract() - 0.5) * span
+}
+
+/// An orbit's look from the song's shape at its moment: (hue, saturation, lightness, width,
+/// share of points shown, point size). The drive opens it up (narrow, sparse, dim and pale in
+/// a bare intro; wide, full, bright and rich in the chorus or drop), a build tightens and
+/// brightens it towards the drop, the bass thickens and warms it, and its shade shimmers
+/// with the pitch of the moment: the high ranges (lead, presence, hi-hats) lift its hue,
+/// saturation and light, and the live sound near the viewer plays on it as in Classic.
+fn song_shape(sh: &Shape, kick: f32, hue: f32, bright: f32, live: f32, burst: f32) -> (f32, f32, f32, f32, f32, f32) {
+    let drive = sh.drive();
+    let b = &sh.bands;
+    let hi = (b[analysis::LEAD] + b[4] + b[analysis::AIR]) / 3.0;
+    let lo = (b[analysis::SUB] + b[analysis::BASS] + b[analysis::BODY]) / 3.0;
+    let hue = hue + 0.16 * (hi - 0.5) - 0.05 * (lo - 0.5) - 0.06 * sh.bass + 0.25 * live * 0.5;
+    let sat = (0.28 + 0.45 * drive + 0.35 * (hi - 0.4) + 0.2 * live + 0.25 * burst).clamp(0.12, 1.0);
+    let light = 0.05 + 0.48 * drive.powf(1.3) + 0.16 * sh.build + 0.22 * kick + 0.16 * hi * drive.sqrt() + 0.15 * live + 0.1 * burst;
+    let light = (light * bright).min(MAX_LIGHT);
+    let width = 0.5 + 0.8 * drive + 0.25 * sh.bass - 0.32 * sh.build + BURST_WIDE * burst;
+    let dens = (0.15 + 0.85 * drive.powf(0.8) + 0.1 * sh.pad).min(1.0);
+    let size = 1.0 + 0.8 * sh.bass;
+    (hue, sat, light, width, dens, size)
 }
 
 /// About how much light a subset gives the picture: its points' light, fog and size, and
@@ -1685,6 +1844,324 @@ mod song_tests {
         }
         assert_eq!(s.follow, 1.0);
         assert!(lit(&s) > 0, "the song's tunnel is back");
+    }
+
+    /// A song with an arc, its form worked out: a bare intro (0–16 s), a verse (–40), a build
+    /// (–48), a sung chorus (–72), the verse again (–96) and the chorus again (–120).
+    fn arc_song() -> Timeline {
+        let parts: [(f64, u8, [u8; 6], u8, u8); 6] = [
+            (16.0, 60, [60, 50, 120, 80, 40, 40], 120, 60),
+            (24.0, 110, [150, 130, 170, 110, 70, 80], 110, 110),
+            (8.0, 135, [150, 130, 170, 130, 110, 120], 120, 110),
+            (24.0, 205, [220, 200, 160, 220, 190, 200], 230, 220),
+            (24.0, 112, [150, 130, 170, 110, 70, 80], 110, 110),
+            (24.0, 207, [220, 200, 160, 220, 190, 200], 230, 220),
+        ];
+        let mut f = Vec::new();
+        for (k, &(secs, loud, bands, harmonic, lead)) in parts.iter().enumerate() {
+            for i in 0..(secs / 0.02) as usize {
+                let rise = if k == 2 { (i as f32 / 400.0 * 20.0) as u8 } else { 0 };
+                let mut bands = bands;
+                bands[analysis::LEAD] = lead;
+                let mut x = Frame { loud: loud + rise + ((i * 7919) % 7) as u8, slow: loud, bands, harmonic, percussive: 120, ..Default::default() };
+                if i == 0 && k > 0 {
+                    x.boundary = 120;
+                }
+                if k > 0 && i % 25 == 0 {
+                    x.hits[analysis::KICK] = 200;
+                }
+                if i % 25 == 12 {
+                    x.hits[analysis::HAT] = 110;
+                }
+                f.push(x);
+            }
+        }
+        let mut tl = Timeline::new(0.02);
+        tl.put(0, &f);
+        tl.end_at(f.len());
+        tl.form = Some(std::sync::Arc::new(crate::orbits::form::Form::of(&tl)));
+        tl
+    }
+
+    /// Plays `tl` from `from` to `to` seconds.
+    fn play(s: &mut Scene, tl: &Timeline, from: f64, to: f64) {
+        let dt = 1.0 / 60.0;
+        let mut now = from;
+        while now < to - dt / 2.0 {
+            s.step(dt as f32, &input(tl, now));
+            now += dt;
+        }
+    }
+
+    /// The tunnel near the viewer (within `d` units): its mean width, share of points shown and
+    /// lightness, and its mean hue.
+    fn near(s: &Scene, d: f32) -> (f32, f32, f32, f32) {
+        let c: Vec<&Child> = s.children[..MAIN].iter().filter(|c| (300.0..d).contains(&(CAM_Z - c.z))).collect();
+        let n = c.len().max(1) as f32;
+        let (x, y) = c.iter().fold((0.0, 0.0), |(x, y), c| (x + (c.hue * std::f32::consts::TAU).cos(), y + (c.hue * std::f32::consts::TAU).sin()));
+        (
+            c.iter().map(|c| c.width).sum::<f32>() / n,
+            c.iter().map(|c| c.count as f32 / s.settings.points as f32).sum::<f32>() / n,
+            c.iter().map(|c| c.light).sum::<f32>() / n,
+            (y.atan2(x) / std::f32::consts::TAU).rem_euclid(1.0),
+        )
+    }
+
+    #[test]
+    fn you_feel_it_grow_a_bare_intro_is_narrow_sparse_dim_and_slow_the_chorus_full() {
+        let tl = arc_song();
+        let mut s = song_scene();
+        play(&mut s, &tl, 0.0, 10.0);
+        let (intro, intro_v) = (near(&s, 2500.0), s.speed_now());
+        play(&mut s, &tl, 10.0, 62.0);
+        let (chorus, chorus_v) = (near(&s, 2500.0), s.speed_now());
+        println!("intro {intro:?} at {intro_v:.0}, chorus {chorus:?} at {chorus_v:.0}");
+        assert!(chorus.0 > intro.0 * 1.6, "width {:.2} to {:.2}", intro.0, chorus.0);
+        assert!(chorus.1 > intro.1 * 3.0, "points shown {:.2} to {:.2}", intro.1, chorus.1);
+        assert!(chorus.2 > intro.2 * 2.0, "lightness {:.2} to {:.2}", intro.2, chorus.2);
+        assert!(chorus_v > intro_v * 1.8, "speed {intro_v:.0} to {chorus_v:.0}");
+    }
+
+    #[test]
+    fn the_build_is_seen_coming_and_the_drop_bursts_open_as_it_is_heard() {
+        let tl = arc_song();
+        let mut s = song_scene();
+        play(&mut s, &tl, 0.0, 42.0);
+        // The chorus hits at 48 s. From 42 s the build lies ahead: tighter and brighter than
+        // the verse before it, and beyond it the chorus opens out.
+        let (mut build, mut verse, mut beyond) = (Vec::new(), Vec::new(), Vec::new());
+        let path = Path::lay(Some(&Ahead { now: 42.0, song: &tl, next: None }), SONG_SPEED, LEVELS as f32 * LEVEL_DEPTH);
+        for c in &s.children[..MAIN] {
+            let d = CAM_Z - c.z;
+            if !(200.0..FAR).contains(&d) {
+                continue;
+            }
+            let t = 42.0 + path.tau(d);
+            if (45.0..47.8).contains(&t) {
+                build.push((c.width, c.light));
+            } else if t < 43.0 {
+                verse.push((c.width, c.light));
+            } else if t > 48.5 {
+                beyond.push((c.width, c.light));
+            }
+        }
+        let mean = |v: &[(f32, f32)]| (v.iter().map(|x| x.0).sum::<f32>() / v.len().max(1) as f32, v.iter().map(|x| x.1).sum::<f32>() / v.len().max(1) as f32);
+        let (b, v, a) = (mean(&build), mean(&verse), mean(&beyond));
+        println!("verse {v:?}, build {b:?}, chorus beyond {a:?}");
+        assert!(!build.is_empty() && !beyond.is_empty());
+        assert!(b.1 > v.1 + 0.05, "the build is brighter: {:.2} vs {:.2}", b.1, v.1);
+        assert!(a.0 > b.0 * 1.3, "beyond the build it opens out: {:.2} vs {:.2}", a.0, b.0);
+        // As the drop is heard: it bursts open, faster.
+        play(&mut s, &tl, 42.0, 47.9);
+        let (v0, w0) = (s.speed_now(), near(&s, 1200.0).0);
+        assert_eq!(s.burst, 0.0);
+        play(&mut s, &tl, 47.9, 48.3);
+        assert!(s.burst > 0.5, "burst {}", s.burst);
+        assert!(s.speed_now() > v0 * 1.3, "it rushes: {v0:.0} to {:.0}", s.speed_now());
+        play(&mut s, &tl, 48.3, 48.7);
+        assert!(near(&s, 1200.0).0 > w0 + 0.15, "it opens: {w0:.2} to {:.2}", near(&s, 1200.0).0);
+    }
+
+    #[test]
+    fn the_voice_is_a_ribbon_ahead_where_it_sings() {
+        let tl = arc_song();
+        let mut s = song_scene();
+        play(&mut s, &tl, 0.0, 44.0);
+        // The chorus is sung from 48 s: its ribbon is out ahead, not before it.
+        let path = Path::lay(Some(&Ahead { now: 44.0, song: &tl, next: None }), SONG_SPEED, LEVELS as f32 * LEVEL_DEPTH);
+        let ribbon: Vec<f64> = s.children[MAIN + EVENTS..].iter().filter(|c| c.count > 0 && c.light > 0.05).map(|c| 44.0 + path.tau(CAM_Z - c.z)).collect();
+        assert!(ribbon.len() >= 5, "{ribbon:?}");
+        assert!(ribbon.iter().all(|&t| t > 47.0), "{ribbon:?}");
+        play(&mut s, &tl, 44.0, 55.0);
+        let lit = s.children[MAIN + EVENTS..].iter().filter(|c| c.count > 0 && c.light > 0.2).count();
+        assert!(lit >= 20, "{lit} slices while it sings");
+        play(&mut s, &tl, 55.0, 85.0);
+        let lit = s.children[MAIN + EVENTS..].iter().filter(|c| c.count > 0 && c.light > 0.05).count();
+        assert_eq!(lit, 0, "none in the verse");
+    }
+
+    #[test]
+    fn a_chorus_that_comes_back_looks_the_same_and_the_verse_otherwise() {
+        let tl = arc_song();
+        let form = tl.form.as_ref().unwrap();
+        let look = |t: f64| form.at_time(t).unwrap().cluster;
+        assert_eq!(look(60.0), look(108.0));
+        assert_eq!(look(30.0), look(84.0));
+        assert_ne!(look(30.0), look(60.0));
+        let mut s = song_scene();
+        play(&mut s, &tl, 0.0, 34.0);
+        let (verse1, fam_v1) = (near(&s, 2500.0), s.families);
+        play(&mut s, &tl, 34.0, 66.0);
+        let (chorus1, fam_c1) = (near(&s, 2500.0), s.families);
+        play(&mut s, &tl, 66.0, 90.0);
+        let verse2 = near(&s, 2500.0);
+        play(&mut s, &tl, 90.0, 114.0);
+        let (chorus2, fam_c2) = (near(&s, 2500.0), s.families);
+        println!("verse {verse1:?} / {verse2:?}, chorus {chorus1:?} / {chorus2:?}");
+        let hue_gap = |a: f32, b: f32| hue_diff(a, b).abs();
+        assert!(hue_gap(chorus1.3, chorus2.3) < 0.03, "chorus hues {:.3} {:.3}", chorus1.3, chorus2.3);
+        assert!(hue_gap(verse1.3, verse2.3) < 0.03, "verse hues {:.3} {:.3}", verse1.3, verse2.3);
+        assert!(hue_gap(verse1.3, chorus1.3) > 0.08, "verse {:.3} and chorus {:.3}", verse1.3, chorus1.3);
+        assert!((chorus1.0 - chorus2.0).abs() < 0.1 && (chorus1.2 - chorus2.2).abs() < 0.05);
+        // The same family of shapes each time the chorus comes round, another for the verse.
+        let shared = |a: &[Option<u64>; LEVELS], b: &[Option<u64>; LEVELS]| a.iter().filter(|x| x.is_some() && b.contains(x)).count();
+        assert!(shared(&fam_c1, &fam_c2) > 0, "{fam_c1:?} {fam_c2:?}");
+        assert_eq!(shared(&fam_v1, &fam_c1).min(1), shared(&fam_v1, &fam_c1).min(1) * 0, "{fam_v1:?} {fam_c1:?}");
+    }
+
+    #[test]
+    fn a_planes_shade_shimmers_with_the_pitch_of_its_moment() {
+        // The same song, but the high ranges ring out every other second.
+        let mut tl = arc_song();
+        for (i, f) in tl.frames.iter_mut().enumerate() {
+            if (i / 50) % 2 == 0 {
+                f.bands[4] = 40;
+                f.bands[analysis::AIR] = 30;
+                f.bands[analysis::LEAD] = 60;
+            }
+        }
+        tl.form = Some(std::sync::Arc::new(crate::orbits::form::Form::of(&tl)));
+        let mut s = song_scene();
+        play(&mut s, &tl, 0.0, 30.0);
+        let path = Path::lay(Some(&Ahead { now: 30.0, song: &tl, next: None }), SONG_SPEED, LEVELS as f32 * LEVEL_DEPTH);
+        let (mut bright, mut dull) = (Vec::new(), Vec::new());
+        for c in &s.children[..MAIN] {
+            let d = CAM_Z - c.z;
+            if !(300.0..FAR).contains(&d) {
+                continue;
+            }
+            let t = 30.0 + path.tau(d);
+            if t > 40.0 {
+                continue;
+            }
+            if ((t / 1.0) as usize) % 2 == 1 {
+                bright.push(c);
+            } else {
+                dull.push(c);
+            }
+        }
+        let m = |v: &[&Child], f: fn(&Child) -> f32| v.iter().map(|c| f(c)).sum::<f32>() / v.len().max(1) as f32;
+        println!("high: sat {:.2} light {:.2}; low: sat {:.2} light {:.2}", m(&bright, |c| c.sat), m(&bright, |c| c.light), m(&dull, |c| c.sat), m(&dull, |c| c.light));
+        assert!(m(&bright, |c| c.sat) > m(&dull, |c| c.sat) + 0.08);
+        assert!(m(&bright, |c| c.light) > m(&dull, |c| c.light) + 0.02);
+        // One colour family: against each subset's own hue, the section's planes stay close.
+        let off: Vec<f32> = bright.iter().chain(&dull).map(|c| hue_diff(s.hues[c.subset], c.hue)).collect();
+        let spread = off.iter().map(|h| hue_diff(off[0], *h).abs()).fold(0.0f32, f32::max);
+        assert!(spread < 0.2, "hues spread {spread:.2}");
+    }
+
+    /// Real songs (`MEDU_ORBITS_SONGS=a.mp3:b.mp3 MEDU_ORBITS_PNG=dir cargo test --release
+    /// real_song_grid -- --ignored --nocapture`): their form, the tunnel's width, points shown
+    /// and lightness in each section, the step's cost, and a grid of frames for each, at the
+    /// intro, the build, just before the drop, the drop, the verse and chorus and the two again.
+    #[test]
+    #[ignore]
+    fn real_song_grid() {
+        use crate::orbits::analysis::Decoder;
+        let songs = std::env::var("MEDU_ORBITS_SONGS").expect("MEDU_ORBITS_SONGS");
+        let dir = std::env::var_os("MEDU_ORBITS_PNG").map(std::path::PathBuf::from);
+        for (n, file) in songs.split(':').enumerate() {
+            let mut dec = Decoder::new(Box::new(std::fs::File::open(file).unwrap())).unwrap();
+            let mut pcm = Vec::new();
+            while dec.read(&mut pcm, 1 << 20).unwrap() {}
+            let mut tl = analysis::analyse(&pcm, dec.rate);
+            let t = std::time::Instant::now();
+            let form = crate::orbits::form::Form::of(&tl);
+            let form_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let hop = tl.hop as f64;
+            println!("\nSong {n}: {:.0} s, form in {form_ms:.1} ms, drops at {:?} s", tl.duration(), form.drops.iter().map(|&d| (d as f64 * hop * 10.0).round() / 10.0).collect::<Vec<_>>());
+            for s in &form.sections {
+                println!("  {:6.1}-{:6.1} s  look {}  energy {:.2}", s.start as f64 * hop, s.end as f64 * hop, s.cluster, s.energy);
+            }
+            let sections = form.sections.clone();
+            let drops = form.drops.clone();
+            tl.form = Some(std::sync::Arc::new(form));
+            // The moments to show.
+            let mid = |s: &crate::orbits::form::Section| (s.start + (s.end - s.start) * 2 / 5) as f64 * hop;
+            let mut looks: Vec<(u8, f32, usize)> = Vec::new();
+            for s in &sections {
+                match looks.iter_mut().find(|l| l.0 == s.cluster) {
+                    Some(l) => {
+                        l.1 += s.energy;
+                        l.2 += 1;
+                    }
+                    None => looks.push((s.cluster, s.energy, 1)),
+                }
+            }
+            let loudest = looks.iter().filter(|l| l.2 >= 2).max_by(|a, b| (a.1 / a.2 as f32).total_cmp(&(b.1 / b.2 as f32))).or(looks.iter().max_by(|a, b| a.1.total_cmp(&b.1))).map(|l| l.0).unwrap_or(0);
+            // The verse: another look that comes back, not the intro's if there is a choice.
+            let first = sections[0].cluster;
+            let other = looks
+                .iter()
+                .filter(|l| l.0 != loudest && l.2 >= 2 && l.0 != first)
+                .max_by_key(|l| l.2)
+                .or(looks.iter().find(|l| l.0 != loudest && l.0 != first))
+                .or(looks.iter().find(|l| l.0 != loudest))
+                .map(|l| l.0);
+            let of = |c: Option<u8>, k: usize| sections.iter().filter(|s| Some(s.cluster) == c && s.start > 0).nth(k).map(mid);
+            let drop = drops.first().map(|&d| d as f64 * hop);
+            let intro = mid(&sections[0]).min(8.0).min(drop.map_or(f64::MAX, |d| d - 6.0)).max(1.0);
+            let mut moments: Vec<(&str, f64)> = vec![("intro", intro)];
+            if let Some(d) = drop {
+                moments.extend([("build", d - 4.0), ("before-drop", d - 0.7), ("drop", d + 0.5)]);
+            }
+            for (name, t) in [("verse-1", of(other, 0)), ("chorus-1", of(Some(loudest), 0)), ("verse-2", of(other, 1)), ("chorus-2", of(Some(loudest), 1))] {
+                if let Some(t) = t {
+                    moments.push((name, t));
+                }
+            }
+            moments.retain(|m| m.1 > 0.5);
+            moments.sort_by(|a, b| a.1.total_cmp(&b.1));
+            // Play it through, as heard.
+            let mut s = Scene::with(7, Settings { song: true, ..Settings::default() });
+            let (w, h) = (480usize, 300usize);
+            let mut out = vec![0u8; w * h * 4];
+            let mut tiles: Vec<(String, Vec<u8>)> = Vec::new();
+            let dt = 1.0 / 60.0;
+            let (mut cost, mut most, mut steps) = (std::time::Duration::ZERO, std::time::Duration::ZERO, 0);
+            let mut per: Vec<(f64, (f32, f32, f32, f32))> = Vec::new();
+            let end = moments.last().map_or(0.0, |m| m.1).max(sections.last().map_or(0.0, |s| s.end as f64 * hop - 1.0));
+            let mut now = 0.0;
+            let mut k = 0;
+            while now < end {
+                let t = std::time::Instant::now();
+                s.step(dt as f32, &input(&tl, now));
+                let e = t.elapsed();
+                cost += e;
+                most = most.max(e);
+                steps += 1;
+                if sections.iter().any(|x| ((now / hop) as usize) == (x.start + x.end) / 2) {
+                    per.push((now, near(&s, 2500.0)));
+                }
+                while k < moments.len() && now >= moments[k].1 {
+                    s.draw(&mut out, w, h);
+                    tiles.push((format!("{} {:.1}s", moments[k].0, now), out.clone()));
+                    k += 1;
+                }
+                now += dt;
+            }
+            println!("  step: {:.3} ms a frame on average, {:.3} ms at most", cost.as_secs_f64() * 1000.0 / steps as f64, most.as_secs_f64() * 1000.0);
+            for (t, (wd, dn, li, hu)) in &per {
+                let sec = sections.iter().find(|x| (x.start as f64 * hop..x.end as f64 * hop).contains(t)).unwrap();
+                println!("  at {t:6.1} s (look {}, energy {:.2}): width {wd:.2}, points shown {:.0}%, lightness {li:.2}, hue {hu:.2}", sec.cluster, sec.energy, dn * 100.0);
+            }
+            for (name, _) in &tiles {
+                println!("  tile: {name}");
+            }
+            if let Some(dir) = &dir {
+                let cols = 4;
+                let rows = tiles.len().div_ceil(cols);
+                let mut grid = image::RgbaImage::new((w * cols + 4 * (cols - 1)) as u32, (h * rows + 4 * (rows.max(1) - 1)) as u32);
+                for (i, (_, px)) in tiles.iter().enumerate() {
+                    let (cx, cy) = ((i % cols) * (w + 4), (i / cols) * (h + 4));
+                    let tile = image::RgbaImage::from_raw(w as u32, h as u32, px.clone()).unwrap();
+                    image::imageops::overlay(&mut grid, &tile, cx as i64, cy as i64);
+                }
+                let path = dir.join(format!("song-ahead-grid-{n}.png"));
+                grid.save(&path).unwrap();
+                println!("  grid: {}", path.display());
+            }
+        }
     }
 
     #[test]

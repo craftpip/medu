@@ -40,12 +40,35 @@ impl Rng {
     }
 }
 
+/// A level's parameters a–e and its variant: its family of shapes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Params {
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+    e: f32,
+    choice: f32,
+}
+
+/// Parameters drawn at random between the limits.
+pub fn params(rng: &mut Rng) -> Params {
+    let (a, b, c, d, e) = (rng.between(A), rng.between(B), rng.between(C), rng.between(D), rng.between(E));
+    Params { a, b, c, d, e, choice: rng.next() }
+}
+
 /// One level: `subsets` runs of `points` (x, y) pairs each, subset after subset.
 pub fn level(rng: &mut Rng, subsets: usize, points: usize, out: &mut Vec<[f32; 2]>) {
+    let p = params(rng);
+    level_with(p, rng, subsets, points, out);
+}
+
+/// One level of the family `p` (Song Ahead: a section's look), each subset starting where
+/// `rng` says.
+pub fn level_with(p: Params, rng: &mut Rng, subsets: usize, points: usize, out: &mut Vec<[f32; 2]>) {
     out.clear();
     out.reserve(subsets * points);
-    let (a, b, c, d, e) = (rng.between(A), rng.between(B), rng.between(C), rng.between(D), rng.between(E));
-    let choice = rng.next();
+    let Params { a, b, c, d, e, choice } = p;
     let (mut x_min, mut x_max, mut y_min, mut y_max) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     let (a, b, c, d, e) = (a as f64, b as f64, c as f64, d as f64, e as f64);
     for s in 0..subsets {
