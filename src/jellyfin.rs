@@ -49,6 +49,9 @@ pub struct Item {
     pub name: String,
     #[serde(rename = "Type", deserialize_with = "nd")]
     pub kind: String,
+    /// What a MĒDU FM station says an item on air is.
+    #[serde(rename = "MeduFm", deserialize_with = "nd")]
+    pub medu_fm: MeduFmItem,
     #[serde(deserialize_with = "nd")]
     pub album: String,
     #[serde(deserialize_with = "nd")]
@@ -91,6 +94,16 @@ pub struct ItemsResult {
     pub total_record_count: i64,
 }
 
+/// A MĒDU FM item's place on air.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct MeduFmItem {
+    /// "ad" (an ad, jingle or news), "link" (the host talking), "song" (a song carried on
+    /// after the host talked over it); "" for a song.
+    #[serde(rename = "break", deserialize_with = "nd")]
+    pub brk: String,
+}
+
 /// A playable track, in the shape the rest of the app uses (and persists).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Track {
@@ -110,6 +123,16 @@ pub struct Track {
     pub favorite: bool,
     pub playlist_item_id: Option<String>,
     pub container: Option<String>,
+    /// On a MĒDU FM station: what kind of break it is ("ad", "link", "song"), "" for a song.
+    #[serde(default)]
+    pub fm_break: String,
+}
+
+impl Track {
+    /// An ad or the host talking, not music.
+    pub fn is_talk(&self) -> bool {
+        !self.fm_break.is_empty() && self.fm_break != "song"
+    }
 }
 
 impl From<&Item> for Track {
@@ -148,6 +171,7 @@ impl From<&Item> for Track {
             favorite: i.user_data.as_ref().map(|u| u.is_favorite).unwrap_or(false),
             playlist_item_id: i.playlist_item_id.clone(),
             container: i.container.clone(),
+            fm_break: i.medu_fm.brk.clone(),
         }
     }
 }
@@ -331,6 +355,21 @@ pub fn report_body(s: &PlayState) -> serde_json::Value {
 #[cfg(test)]
 mod report_tests {
     use super::*;
+
+    #[test]
+    fn a_stations_ad_or_talk_is_known_from_a_song() {
+        let item = |v: serde_json::Value| Track::from(&serde_json::from_value::<Item>(v).unwrap());
+        let ad = item(serde_json::json!({"Id": "b1", "Name": "Advertisement", "Type": "Audio", "MeduFm": {"break": "ad", "kind": "", "text": ""}}));
+        let host = item(serde_json::json!({"Id": "b2", "Type": "Audio", "MeduFm": {"break": "link", "kind": "say"}}));
+        let carried = item(serde_json::json!({"Id": "b3", "Type": "Audio", "MeduFm": {"break": "song", "item": "x"}}));
+        let song = item(serde_json::json!({"Id": "s", "Type": "Audio"}));
+        let odd = item(serde_json::json!({"Id": "s", "Type": "Audio", "MeduFm": null}));
+        assert!(ad.is_talk() && host.is_talk());
+        assert!(!carried.is_talk() && !song.is_talk() && !odd.is_talk());
+        // A queue saved before this knew of breaks is read as songs.
+        let old: Track = serde_json::from_str(r#"{"id":"s","title":"","artist":"","album":"","album_id":"","artist_id":"","duration":1.0,"index":0,"disc":1,"year":0,"image_id":"","gain_db":null,"favorite":false,"playlist_item_id":null,"container":null}"#).unwrap();
+        assert!(!old.is_talk());
+    }
 
     #[test]
     fn a_report_says_which_station_is_on() {

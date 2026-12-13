@@ -267,6 +267,12 @@ pub fn over_from(start: i64, server_now: i64) -> f64 {
     position_in(start, server_now)
 }
 
+/// Whether the item over the station is heard now: from the music going down for it to its
+/// end (an ad or the host talking over the song).
+pub fn over_heard(on: Option<&Over>, server_now: i64) -> bool {
+    on.is_some_and(|o| server_now >= o.start - (crate::audio::over::FADE_DOWN * 1000.0) as i64 && server_now < o.start + (o.seconds * 1000.0) as i64)
+}
+
 /// Whether the item over the station has played out, the music back up after it.
 fn over_done(o: &Over, server_now: i64) -> bool {
     server_now >= o.start + ((o.seconds + crate::audio::over::FADE_UP) * 1000.0) as i64
@@ -275,6 +281,12 @@ fn over_done(o: &Over, server_now: i64) -> bool {
 impl App {
     pub fn fm_active(&self) -> bool {
         self.fm.borrow().is_some()
+    }
+
+    /// The station is playing something over the music now (an ad, the host talking).
+    pub fn fm_over_heard(&self) -> bool {
+        let Ok(fm) = self.fm.try_borrow() else { return false };
+        fm.as_ref().is_some_and(|l| over_heard(l.over.on.as_ref(), local_ms() + l.offset))
     }
 
     /// Tune in to station `id`: play what is on air now, from where it has got to.
@@ -1261,6 +1273,16 @@ mod tests {
 
     fn over(id: &str, start: i64, seconds: f64) -> Over {
         Over { id: id.into(), start, seconds, duck: 0.3, name: String::new() }
+    }
+
+    #[test]
+    fn an_item_over_the_station_is_heard_from_the_music_going_down_to_its_end() {
+        let o = over("ad", 100_000, 20.0);
+        assert!(!over_heard(None, 100_000));
+        assert!(!over_heard(Some(&o), 99_000));
+        assert!(over_heard(Some(&o), 99_600));
+        assert!(over_heard(Some(&o), 119_900));
+        assert!(!over_heard(Some(&o), 120_000));
     }
 
     #[test]

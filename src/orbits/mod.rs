@@ -55,6 +55,10 @@ struct Runner {
     moved: bool,
     /// Song Ahead: when the songs wanted were last told, and the track then.
     told: Option<(Instant, u64)>,
+    /// Song Ahead: whether the track heard (by its token) is a station's ad or host talking,
+    /// and whether that is what is heard now.
+    talk: Option<(u64, bool)>,
+    quiet: bool,
     /// The longest time between two pictures since the stats were last told (MEDU_ORBITS_STATS).
     gap: Duration,
     /// When the tap last had new sound.
@@ -303,10 +307,29 @@ struct Known {
 
 /// Which song is heard as this frame shows, and where; tells the library what to work out.
 fn song_ahead(app: &App, run: &mut Runner, start: Instant) -> Option<Known> {
+    run.quiet = false;
     let rate = app.engine.output_rate();
     let heard = app.engine.tap().heard_frame(start + run.frame, rate)?;
     let playing = app.engine.playing();
     let (part, now, after) = playing.at(heard, rate)?;
+    // An ad or the host talking is no song: nothing is worked out for it, and Song Ahead shows
+    // it as when nothing plays.
+    let talk = match run.talk {
+        Some((token, talk)) if token == part.token => talk,
+        _ => {
+            let talk = app.q.borrow().tracks.iter().filter(|t| t.is_talk()).any(|t| app.source_of(&t.id).as_ref() == Some(&part.source));
+            run.talk = Some((part.token, talk));
+            talk
+        }
+    };
+    if talk {
+        run.quiet = true;
+        if run.told.is_none_or(|(_, token)| token != part.token) {
+            SONGS.with(|s| s.borrow().as_ref().map(|l| l.want(&[])));
+            run.told = Some((start, part.token));
+        }
+        return None;
+    }
     let next = after.map(|a| (a.source.clone(), Some((a.start_frame as f64 - heard) / rate.max(1) as f64), a.base)).or_else(|| playing.next.clone().map(|n| (n, None, 0.0)));
     SONGS.with(|s| {
         let mut s = s.borrow_mut();
@@ -316,13 +339,23 @@ fn song_ahead(app: &App, run: &mut Runner, start: Instant) -> Option<Known> {
         if due {
             let mut wanted = vec![(part.source.clone(), now)];
             if let Some((n, _, base)) = &next {
-                wanted.push((n.clone(), *base));
+                // (Not an ad or the host coming up next.)
+                let talk = app.q.borrow().tracks.iter().filter(|t| t.is_talk()).any(|t| app.source_of(&t.id).as_ref() == Some(n));
+                if !talk {
+                    wanted.push((n.clone(), *base));
+                }
             }
             lib.want(&wanted);
             run.told = Some((start, part.token));
         }
         Some(Known { song: lib.song(&part.source)?, now, next: next.map(|(n, after, base)| (lib.song(&n), after, base)) })
     })
+}
+
+/// Whether the picture is told music plays: in Song Ahead an ad or the host talking (on its
+/// own, or over a song turned down under it) is shown as nothing playing. Classic is as it was.
+fn shows_playing(playing: bool, song_mode: bool, talk: bool) -> bool {
+    playing && !(song_mode && talk)
 }
 
 /// A song's timeline, unless the worker has it this moment.
@@ -367,6 +400,8 @@ pub fn sync(app: &App) {
                     cpu_frames: 0,
                     moved: true,
                     told: None,
+                    talk: None,
+                    quiet: false,
                     gap: Duration::ZERO,
                     fed: Instant::now(),
                 });
@@ -466,7 +501,8 @@ fn advance(app: &App, run: &mut Runner, start: Instant) {
     let p = app.mini.global::<crate::Player>();
     // Song Ahead: the song heard as this picture shows, and what is known of it and of
     // the one after it.
-    let known = if app.cfg.borrow().orbits.mode == 1 { song_ahead(app, run, start) } else { None };
+    let song_mode = app.cfg.borrow().orbits.mode == 1;
+    let known = if song_mode { song_ahead(app, run, start) } else { None };
     if known.is_none() && app.cfg.borrow().orbits.mode != 1 && run.told.is_some() {
         run.told = None;
         SONGS.with(|s| s.borrow().as_ref().map(|l| l.want(&[])));
@@ -507,7 +543,8 @@ fn advance(app: &App, run: &mut Runner, start: Instant) {
         _ => None,
     };
     let input = Input {
-        playing: p.get_playing(),
+        // An ad or the host talking (over the music too) shows as nothing playing in Song Ahead.
+        playing: shows_playing(p.get_playing(), song_mode, run.quiet || app.fm_over_heard()),
         samples: fresh.then_some((&run.samples[..], app.engine.output_rate())),
         accent: rgb(p.get_art_accent()),
         bg: rgb(p.get_art_bg()),
@@ -544,6 +581,16 @@ fn tell(app: &App, run: &mut Runner, start: Instant, (w, h): (u32, u32), on_gpu:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ad_or_the_host_talking_shows_as_nothing_playing_in_song_ahead_only() {
+        assert!(shows_playing(true, true, false));
+        assert!(!shows_playing(true, true, true));
+        assert!(!shows_playing(false, true, false));
+        // Classic takes no notice.
+        assert!(shows_playing(true, false, true));
+        assert!(!shows_playing(false, false, false));
+    }
 
     #[test]
     fn the_saved_defaults_are_the_usual_look() {
