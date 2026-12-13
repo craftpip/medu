@@ -69,6 +69,9 @@ pub struct Timeline {
     pub known: Vec<bool>,
     /// The song's end has been reached, so `frames.len()` is its length.
     pub ended: bool,
+    /// Its form as a whole, as far as it is known (`form.rs`; worked out again with each
+    /// stretch, not kept on disk).
+    pub form: Option<std::sync::Arc<super::form::Form>>,
 }
 
 impl Timeline {
@@ -178,7 +181,7 @@ impl Timeline {
                 boundary: c[13],
             })
             .collect();
-        Some(Timeline { hop, frames, known: vec![true; n], ended: true })
+        Some(Timeline { hop, frames, known: vec![true; n], ended: true, form: None })
     }
 }
 

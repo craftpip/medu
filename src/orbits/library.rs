@@ -192,7 +192,8 @@ fn step(shared: &Shared, cursor: &mut Option<Cursor>, key: u64, source: &Source,
     if cursor.as_ref().is_none_or(|c| c.key != key) {
         *cursor = None;
         if song.lock().unwrap().frames.is_empty() {
-            if let Some(tl) = std::fs::read(&path).ok().and_then(|b| Timeline::from_bytes(&b)) {
+            if let Some(mut tl) = std::fs::read(&path).ok().and_then(|b| Timeline::from_bytes(&b)) {
+                tl.form = Some(std::sync::Arc::new(super::form::Form::of(&tl)));
                 *song.lock().unwrap() = tl;
                 return Ok(Step::Done);
             }
@@ -267,6 +268,9 @@ fn step(shared: &Shared, cursor: &mut Option<Cursor>, key: u64, source: &Source,
     if c.ended && to >= have {
         song.lock().unwrap().end_at(have);
     }
+    if to > c.next || c.ended {
+        shape_up(song);
+    }
     // Keep the context for the next stretch.
     let keep = to.saturating_sub(margin).max(c.first);
     c.buf.drain(..((keep - c.first) * hop_n).min(c.buf.len()));
@@ -284,6 +288,17 @@ fn step(shared: &Shared, cursor: &mut Option<Cursor>, key: u64, source: &Source,
         return Ok(Step::Done);
     }
     Ok(Step::More)
+}
+
+/// Work out the song's form again from all that is known of it (the picture keeps reading it
+/// meanwhile: it is only locked to copy it and to put the form in).
+fn shape_up(song: &Song) {
+    let tl = {
+        let tl = song.lock().unwrap();
+        Timeline { hop: tl.hop, frames: tl.frames.clone(), known: tl.known.clone(), ended: tl.ended, form: None }
+    };
+    let form = std::sync::Arc::new(super::form::Form::of(&tl));
+    song.lock().unwrap().form = Some(form);
 }
 
 /// A whole song as it is kept on disk (None if it isn't whole). Only this is done with the
@@ -485,6 +500,11 @@ mod tests {
         assert!(found.iter().zip(&wanted).all(|(f, w)| (f - w).abs() <= 0.03), "{found:?}");
         assert!((tl.duration() - 60.0).abs() < 0.05);
         // Kept: another library reads it back at once.
+        let t = Instant::now();
+        while !std::fs::read_dir(dir.join("cache")).is_ok_and(|d| d.flatten().any(|e| e.path().extension().is_some_and(|x| x == "motl"))) {
+            assert!(t.elapsed() < Duration::from_secs(2), "never kept");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let again = Library::new(dir.join("cache"));
         again.want(&[(source.clone(), 0.0)]);
         let s2 = again.song(&source).unwrap();
@@ -493,7 +513,14 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(2));
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(*s2.lock().unwrap(), tl);
+        // The same song, and its form worked out (again) from it.
+        let back = s2.lock().unwrap().clone();
+        assert_eq!((&back.frames, &back.known, back.ended, back.hop), (&tl.frames, &tl.known, tl.ended, tl.hop));
+        let whole = super::super::form::Form::of(&tl);
+        while s2.lock().unwrap().form.as_deref() != Some(&whole) {
+            assert!(t.elapsed() < Duration::from_secs(2), "its form is never worked out");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

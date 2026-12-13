@@ -10,6 +10,7 @@
 //! minimised. Otherwise its timer is stopped, the audio tap is off and the picture is let go.
 
 pub mod analysis;
+pub mod form;
 pub mod gen;
 pub mod library;
 pub mod path;
