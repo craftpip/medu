@@ -218,6 +218,7 @@ pub struct Scene {
     /// The song shown after this one last frame (its id, where in it it begins, and how soon).
     next_was: Option<(u64, f64, f64)>,
     had_song: bool,
+    was_playing: bool,
     #[cfg(test)]
     last_travel: f32,
 }
@@ -350,6 +351,7 @@ impl Scene {
             ghosts: [None; EVENTS],
             next_was: None,
             had_song: false,
+            was_playing: true,
             #[cfg(test)]
             last_travel: 0.0,
         }
@@ -413,8 +415,10 @@ impl Scene {
         let step = (LEVELS as f32 * LEVEL_DEPTH * 1.2) / BANDS as f32;
         let max = self.spectrum.max.max(1e-3);
 
-        // Song Ahead takes over gently once the song is known, and lets go the same way.
-        let ahead = input.ahead.as_ref().filter(|_| set.song);
+        // Song Ahead takes over gently once the song is known, and lets go the same way. Paused,
+        // it lets go of the song (whose clock has stopped): its shapes fly on and fade, and it
+        // glides on into the idle drift.
+        let ahead = input.ahead.as_ref().filter(|_| set.song && input.playing);
         // The song couldn't be read this frame: everything carries on as it was.
         let hold = set.song && input.hold && ahead.is_none();
         if !hold {
@@ -428,7 +432,8 @@ impl Scene {
         // limits allow); the speed eases.
         let calm_look = set.song && input.playing;
         let path = Path::lay(ahead, SONG_SPEED * set.speed.clamp(0.25, 3.0), LEVELS as f32 * LEVEL_DEPTH);
-        if !hold {
+        // (Without the song it keeps the pace it had, so letting go never jolts.)
+        if ahead.is_some() {
             self.v_song = path.v_now;
         }
         let v_song = self.v_song;
@@ -453,7 +458,12 @@ impl Scene {
             }
             if !input.playing {
                 self.seam = None;
+            } else if !self.was_playing && follow > 0.0 {
+                // Playing again after a pause: the song comes back in from the far end.
+                self.seam = Some(FAR);
+                self.slots = [None; EVENTS];
             }
+            self.was_playing = input.playing;
             self.had_song = ahead.is_some();
             self.next_was = ahead.and_then(|a| a.next.as_ref().and_then(|n| n.song.map(|s| (s as *const _ as u64, n.base, n.after))));
         }
@@ -496,7 +506,8 @@ impl Scene {
         };
         // Calm, it drifts as when nothing plays; with the song, at the song's pace.
         let travel = travel + ((ZOOM / 1.5) * set.speed.clamp(0.0, 5.0) * delta - travel) * calm;
-        let travel = if input.playing { travel + (v_song * dt - travel) * follow } else { travel } * slow;
+        // (Paused it eases from the song's pace to the drift as Song Ahead lets go.)
+        let travel = (travel + (v_song * dt - travel) * follow) * slow;
         #[cfg(test)]
         {
             self.last_travel = travel / dt;
@@ -1621,6 +1632,59 @@ mod song_tests {
             assert_eq!(sleepy.sleep, 0.0);
             assert!(last > z * 2.0, "awake again: {last:.1} from {z:.1}");
         }
+    }
+
+    #[test]
+    fn paused_it_glides_on_into_the_drift_and_eases_back_in() {
+        let tl = song();
+        let mut s = song_scene();
+        let dt = 1.0 / 60.0;
+        let mut now = 0.0;
+        while now < 5.0 {
+            s.step(dt as f32, &input(&tl, now));
+            now += dt;
+        }
+        // Each frame: nothing moves backwards, the pace changes smoothly.
+        let check = |s: &mut Scene, inp: &Input, what: &str| {
+            let planes: Vec<f32> = s.children.iter().map(|c| c.z).collect();
+            let counts: Vec<usize> = s.children.iter().map(|c| c.count).collect();
+            let v = s.speed_now();
+            s.step(dt as f32, inp);
+            for (i, (c, (&z, &n))) in s.children.iter().zip(planes.iter().zip(&counts)).enumerate() {
+                let wrapped = i < MAIN && c.z < z - LEVEL_DEPTH;
+                let freshly = i >= MAIN && (n == 0 || c.count == 0);
+                assert!(wrapped || freshly || c.z >= z - 0.01, "{what}: {i} went back from {z:.1} to {:.1}", c.z);
+            }
+            assert!((s.speed_now() - v).abs() < 0.03 * SONG_SPEED, "{what}: the pace jumped from {v:.0} to {:.0}", s.speed_now());
+        };
+        // Paused: the heard clock creeps on a little and stops.
+        let lit = |s: &Scene| s.children[MAIN..].iter().filter(|c| c.count > 0 && c.light > 0.01).count();
+        assert!(lit(&s) > 0);
+        for k in 0..(4 * 60) {
+            let held = now + (k as f64 * dt).min(0.2);
+            check(&mut s, &Input { playing: false, ..input(&tl, held) }, "paused");
+        }
+        assert_eq!(lit(&s), 0, "the song's shapes have faded");
+        assert!(s.speed_now() < SONG_SPEED * 0.2, "drifting: {}", s.speed_now());
+        // Paused for good, it is Classic paused: the same pace and the same lights.
+        let mut classic = Scene::with(5, Settings::default());
+        for _ in 0..(6 * 60) {
+            classic.step(dt as f32, &Input { playing: false, ..input(&tl, now) });
+        }
+        for _ in 0..(2 * 60) {
+            s.step(dt as f32, &Input { playing: false, ..input(&tl, now) });
+        }
+        assert!((s.speed_now() - classic.speed_now()).abs() < 0.01, "{} vs Classic {}", s.speed_now(), classic.speed_now());
+        for (a, b) in s.children[..MAIN].iter().zip(&classic.children[..MAIN]) {
+            assert!((a.light - b.light).abs() < 1e-3 && (a.sat - b.sat).abs() < 1e-3 && (a.width - b.width).abs() < 1e-3, "{:?} vs Classic {:?}", (a.light, a.sat, a.width), (b.light, b.sat, b.width));
+        }
+        // Playing again (before the drop, which rushes in by design).
+        for _ in 0..(2 * 60 + 30) {
+            check(&mut s, &input(&tl, now), "playing again");
+            now += dt;
+        }
+        assert_eq!(s.follow, 1.0);
+        assert!(lit(&s) > 0, "the song's tunnel is back");
     }
 
     #[test]
