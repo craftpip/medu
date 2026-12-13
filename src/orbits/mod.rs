@@ -55,6 +55,10 @@ struct Runner {
     moved: bool,
     /// Song Ahead: when the songs wanted were last told, and the track then.
     told: Option<(Instant, u64)>,
+    /// The longest time between two pictures since the stats were last told (MEDU_ORBITS_STATS).
+    gap: Duration,
+    /// When the tap last had new sound.
+    fed: Instant,
 }
 
 /// Drawing on the GPU, in the show window's OpenGL context.
@@ -238,6 +242,16 @@ fn gpu_frame(mini: &crate::MiniWindow, api: &slint::GraphicsAPI<'_>) {
         let mut r = r.borrow_mut();
         let run = r.as_mut()?;
         let resized = shown.is_none_or(|(_, w, h)| (w, h) != (size.width.max(2), size.height.max(2)));
+        // Move the picture on, once for this picture the screen will show (at the frame rate
+        // chosen, when that is below the screen's).
+        let now = Instant::now();
+        if now.duration_since(run.last) + Duration::from_millis(3) >= run.frame {
+            with_app(|app| {
+                advance(app, run, now);
+                tell(app, run, now, (size.width, size.height), true);
+            });
+            run.moved = true;
+        }
         if !run.moved && !resized {
             return Some(Ok(None));
         }
@@ -245,10 +259,17 @@ fn gpu_frame(mini: &crate::MiniWindow, api: &slint::GraphicsAPI<'_>) {
         let start = Instant::now();
         let result = unsafe { renderer.render(&run.scene, size.width, size.height) };
         run.cost += start.elapsed();
+        // And the next one, at the screen's pace (a lower frame rate chosen: the timer asks).
+        if run.frame <= Duration::from_micros(16_667) {
+            mini.window().request_redraw();
+        }
         Some(result.map(Some))
     });
     match drawn {
         Some(Ok(Some((tex, w, h)))) => {
+            // A new picture in the same texture: the view has to be repainted to show it.
+            let show = mini.global::<Show>();
+            show.set_orbits_frame((show.get_orbits_frame() + 1) & 0xFFFF);
             let id = tex.0.get();
             if *shown != Some((id, w, h)) {
                 *shown = Some((id, w, h));
@@ -346,6 +367,8 @@ pub fn sync(app: &App) {
                     cpu_frames: 0,
                     moved: true,
                     told: None,
+                    gap: Duration::ZERO,
+                    fed: Instant::now(),
                 });
             }
             (false, true) => {
@@ -383,79 +406,18 @@ fn frame(app: &App) {
             run.timer.set_interval(run.frame);
             app.engine.tap().set_on(true);
         }
+        // On the GPU the picture moves as the window draws, once for each picture the screen
+        // shows (gpu_frame): a timer of its own drifts against the screen's refresh, so some
+        // refreshes would get two moves and some none, and the picture would stick.
+        if GPU.with(|g| matches!(*g.borrow(), Gpu::Ready { .. })) {
+            window.request_redraw();
+            return;
+        }
         let start = Instant::now();
-        let dt = start.duration_since(run.last).as_secs_f32();
-        run.last = start;
-        let tap = app.engine.tap();
-        // Follow the output device (headphones come and go): its latency, now and then.
-        if run.latency_checked.is_none_or(|t| start.duration_since(t) > Duration::from_secs(2)) {
-            tap.set_extra_latency(crate::audio::latency::extra_output_latency());
-            run.latency_checked = Some(start);
-        }
-        // The samples being heard when this picture shows (a frame from now), not the newest:
-        // those are still in the sound card's buffer.
-        let written = tap.read_heard(&mut run.samples, start + run.frame, app.engine.output_rate());
-        let fresh = written != run.seen;
-        run.seen = written;
-        let p = app.mini.global::<crate::Player>();
-        // Song Ahead: the song heard as this picture shows, and what is known of it and of
-        // the one after it.
-        let known = if app.cfg.borrow().orbits.mode == 1 { song_ahead(app, run, start) } else { None };
-        if known.is_none() && app.cfg.borrow().orbits.mode != 1 && run.told.is_some() {
-            run.told = None;
-            SONGS.with(|s| s.borrow().as_ref().map(|l| l.want(&[])));
-        }
-        // The next song may be this one again (repeat, the same file queued): lock it once.
-        // Never wait for a song: while the worker is writing to one, this frame keeps what is
-        // shown (`hold`).
-        let mut busy = false;
-        let guards = known.as_ref().and_then(|k| {
-            let next = k.next.as_ref().and_then(|n| n.0.as_ref());
-            let same = next.is_some_and(|n| std::sync::Arc::ptr_eq(n, &k.song));
-            let Some(song) = try_song(&k.song) else {
-                busy = true;
-                return None;
-            };
-            let next = match next.filter(|_| !same) {
-                Some(n) => match try_song(n) {
-                    Some(g) => Some(g),
-                    None => {
-                        busy = true;
-                        return None;
-                    }
-                },
-                None => None,
-            };
-            Some((song, next, same))
-        });
-        let ahead = match (&known, &guards) {
-            (Some(k), Some((song, next, same))) if song.at(k.now).is_some() => Some(path::Ahead {
-                now: k.now,
-                song,
-                next: k.next.as_ref().and_then(|n| {
-                    // Queued, not yet decoded: after this one ends, if its end is known.
-                    let after = n.1.or_else(|| song.ended.then(|| song.duration() - k.now))?;
-                    Some(path::Next { after, song: if *same { Some(&**song) } else { next.as_deref() }, base: n.2 })
-                }),
-            }),
-            _ => None,
-        };
-        let input = Input {
-            playing: p.get_playing(),
-            samples: fresh.then_some((&run.samples[..], app.engine.output_rate())),
-            accent: rgb(p.get_art_accent()),
-            bg: rgb(p.get_art_bg()),
-            deep: rgb(p.get_art_deep()),
-            ahead,
-            hold: busy,
-        };
-        run.scene.step(dt, &input);
-        drop(input);
-        drop(guards);
+        advance(app, run, start);
         let size = window.size();
-        let on_gpu = GPU.with(|g| !matches!(*g.borrow(), Gpu::No));
-        let (w, h) = if on_gpu {
-            // Drawn when the window is (gpu_frame), at the display's pace.
+        let (w, h) = if GPU.with(|g| !matches!(*g.borrow(), Gpu::No)) {
+            // OpenGL not set up yet: the window's next drawing does it.
             run.moved = true;
             window.request_redraw();
             (size.width, size.height)
@@ -474,22 +436,109 @@ fn frame(app: &App) {
             }
             (w, h)
         };
-        run.cost += start.elapsed();
-        run.frames += 1;
-        if run.frames == 300 {
-            if std::env::var_os("MEDU_ORBITS_STATS").is_some() {
-                let lead = app.engine.tap().lead(app.engine.output_rate()).unwrap_or_default();
-                eprintln!(
-                    "Orbits ({}): {w}x{h}, {:.2} ms a frame; the newest tapped sample is heard in {:.0} ms",
-                    if on_gpu { "GPU" } else { "CPU" },
-                    run.cost.as_secs_f64() * 1000.0 / run.frames as f64,
-                    lead.as_secs_f64() * 1000.0
-                );
-            }
-            run.cost = Duration::ZERO;
-            run.frames = 0;
-        }
+        tell(app, run, start, (w, h), false);
     });
+}
+
+/// Move the picture on to `start` (the music heard then, the time passed since the last one).
+fn advance(app: &App, run: &mut Runner, start: Instant) {
+    run.gap = run.gap.max(start.duration_since(run.last));
+    let dt = start.duration_since(run.last).as_secs_f32();
+    run.last = start;
+    let tap = app.engine.tap();
+    // Follow the output device (headphones come and go): its latency, now and then.
+    if run.latency_checked.is_none_or(|t| start.duration_since(t) > Duration::from_secs(2)) {
+        tap.set_extra_latency(crate::audio::latency::extra_output_latency());
+        run.latency_checked = Some(start);
+    }
+    // The samples being heard when this picture shows (a frame from now), not the newest:
+    // those are still in the sound card's buffer.
+    let written = tap.read_heard(&mut run.samples, start + run.frame, app.engine.output_rate());
+    // The sound card takes sound in batches (about every 20 ms), less often than the screen
+    // shows pictures: a picture between two batches still shows the music heard then (the
+    // window above moves on with the clock), not silence. Silence is when none has come for a
+    // while (a stall, or nothing playing).
+    if written != run.seen {
+        run.fed = start;
+    }
+    let fresh = written > 0 && start.duration_since(run.fed) < Duration::from_millis(150);
+    run.seen = written;
+    let p = app.mini.global::<crate::Player>();
+    // Song Ahead: the song heard as this picture shows, and what is known of it and of
+    // the one after it.
+    let known = if app.cfg.borrow().orbits.mode == 1 { song_ahead(app, run, start) } else { None };
+    if known.is_none() && app.cfg.borrow().orbits.mode != 1 && run.told.is_some() {
+        run.told = None;
+        SONGS.with(|s| s.borrow().as_ref().map(|l| l.want(&[])));
+    }
+    // The next song may be this one again (repeat, the same file queued): lock it once.
+    // Never wait for a song: while the worker is writing to one, this frame keeps what is
+    // shown (`hold`).
+    let mut busy = false;
+    let guards = known.as_ref().and_then(|k| {
+        let next = k.next.as_ref().and_then(|n| n.0.as_ref());
+        let same = next.is_some_and(|n| std::sync::Arc::ptr_eq(n, &k.song));
+        let Some(song) = try_song(&k.song) else {
+            busy = true;
+            return None;
+        };
+        let next = match next.filter(|_| !same) {
+            Some(n) => match try_song(n) {
+                Some(g) => Some(g),
+                None => {
+                    busy = true;
+                    return None;
+                }
+            },
+            None => None,
+        };
+        Some((song, next, same))
+    });
+    let ahead = match (&known, &guards) {
+        (Some(k), Some((song, next, same))) if song.at(k.now).is_some() => Some(path::Ahead {
+            now: k.now,
+            song,
+            next: k.next.as_ref().and_then(|n| {
+                // Queued, not yet decoded: after this one ends, if its end is known.
+                let after = n.1.or_else(|| song.ended.then(|| song.duration() - k.now))?;
+                Some(path::Next { after, song: if *same { Some(&**song) } else { next.as_deref() }, base: n.2 })
+            }),
+        }),
+        _ => None,
+    };
+    let input = Input {
+        playing: p.get_playing(),
+        samples: fresh.then_some((&run.samples[..], app.engine.output_rate())),
+        accent: rgb(p.get_art_accent()),
+        bg: rgb(p.get_art_bg()),
+        deep: rgb(p.get_art_deep()),
+        ahead,
+        hold: busy,
+    };
+    run.scene.step(dt, &input);
+    drop(input);
+    drop(guards);
+}
+
+/// The frame's cost, and every 300 frames, with MEDU_ORBITS_STATS, how it went.
+fn tell(app: &App, run: &mut Runner, start: Instant, (w, h): (u32, u32), on_gpu: bool) {
+    run.cost += start.elapsed();
+    run.frames += 1;
+    if run.frames == 300 {
+        if std::env::var_os("MEDU_ORBITS_STATS").is_some() {
+            let lead = app.engine.tap().lead(app.engine.output_rate()).unwrap_or_default();
+            eprintln!(
+                "Orbits ({}): {w}x{h}, {:.2} ms a frame, longest between two {:.1} ms; the newest tapped sample is heard in {:.0} ms",
+                if on_gpu { "GPU" } else { "CPU" },
+                run.cost.as_secs_f64() * 1000.0 / run.frames as f64,
+                run.gap.as_secs_f64() * 1000.0,
+                lead.as_secs_f64() * 1000.0
+            );
+        }
+        run.cost = Duration::ZERO;
+        run.frames = 0;
+        run.gap = Duration::ZERO;
+    }
 }
 
 #[cfg(test)]

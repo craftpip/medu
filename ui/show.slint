@@ -14,6 +14,9 @@ export global Show {
     in property <bool> has-art;
     // Orbits' picture, drawn by src/orbits/ while that style shows.
     in property <image> orbits;
+    // Counts each new picture Orbits draws into that same texture: the window repaints only
+    // what changed, and the texture itself never does, so this tells it the picture is new.
+    in property <int> orbits-frame;
     // The pointer moved a moment ago: the controls and the pointer are showing.
     in-out property <bool> awake: true;
     // Back to the ordinary mini player.
@@ -39,6 +42,8 @@ component ArtworkStyle inherits Rectangle {
 
     if root.orbits: Image {
         source: Show.orbits;
+        // Reading the count makes each new picture repaint the view.
+        opacity: Show.orbits-frame < 0 ? 0 : 1;
         width: 100%;
         height: 100%;
         image-fit: fill;
