@@ -1103,6 +1103,36 @@ mod tests {
             .collect()
     }
 
+    /// Classic's picture for a fixed input, as a fingerprint: Song Ahead's work must never
+    /// change it. Paused, playing music, and a song known (which Classic takes no notice of).
+    fn classic_fingerprint() -> u64 {
+        let mut s = Scene::new(11);
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut out = vec![0u8; 240 * 150 * 4];
+        for t in 0..300 {
+            let m = music(t);
+            let playing = !(100..140).contains(&t);
+            s.step(1.0 / 60.0, &input(playing, Some((&m[..], 48_000))));
+            if t % 50 == 49 {
+                s.draw(&mut out, 240, 150);
+                for &b in &out {
+                    h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+        }
+        h
+    }
+
+    #[test]
+    fn classic_is_unchanged() {
+        let h = classic_fingerprint();
+        println!("Classic fingerprint {h:#018x}");
+        assert_eq!(h, CLASSIC);
+    }
+
+    /// Classic's fingerprint as of the Song Ahead redesign (2a88a11 + 4d28881).
+    const CLASSIC: u64 = 0xb4df_5a16_3079_bbbd;
+
     #[test]
     fn hsl_round_trips() {
         for c in [Rgb(0.9, 0.4, 0.1), Rgb(0.2, 0.3, 0.6), Rgb(0.5, 0.5, 0.5), Rgb(0.1, 0.8, 0.3)] {
