@@ -94,6 +94,21 @@ pub fn speed_factor(f: Option<&Frame>) -> f32 {
     f.map_or(1.0, |f| 0.7 + 0.6 * f.slow as f32 / 255.0)
 }
 
+/// How strongly kicks just before `tau` push, 0 to 1: each swells smoothly to its peak 60 ms
+/// after it is heard and has gone a third of a second later.
+pub fn pulse(ahead: Option<&Ahead>, tau: f64) -> f32 {
+    const PEAK: f32 = 0.06;
+    let Some(a) = ahead else { return 0.0 };
+    (0..18)
+        .filter_map(|j| {
+            let back = j as f64 * TAB;
+            let f = a.frame(tau - back)?;
+            let x = back as f32 / PEAK;
+            Some(f.hits[crate::orbits::analysis::KICK] as f32 / 255.0 * x * (1.0 - x).exp())
+        })
+        .fold(0.0, f32::max)
+}
+
 /// The depth of each moment ahead.
 pub struct Path {
     /// Depth at `k * TAB` seconds ahead.

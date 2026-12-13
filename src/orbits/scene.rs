@@ -29,6 +29,9 @@ const ZOOM: f32 = 1.0;
 const AUDIO_ZOOM: f32 = 2.0;
 const AUDIO_MULTIPLIER: f32 = 35.0;
 const SPEED_SMOOTHING: f32 = 0.65;
+/// Song Ahead: how much faster the orbits fly on a kick (at Reaction 1), as Classic's surge
+/// with the beat. Only the orbits: the beat's own shapes keep to the song's time.
+const KICK_SURGE: f32 = 0.6;
 /// Turning, radians a second: AudiOrbits stands still by default; a slow turn suits a small window.
 const TURN: f32 = 0.012;
 const MIN_SAT: f32 = 0.05;
@@ -508,9 +511,12 @@ impl Scene {
         let carry = if hold { f32::INFINITY } else { self.seam.unwrap_or(-1.0) };
         let seam = self.seam;
 
+        // The orbits surge forward on each kick heard.
+        let kick = ahead.map_or(0.0, |a| crate::orbits::path::pulse(Some(a), 0.0));
+        let orbit_travel = travel + v_song * dt * KICK_SURGE * set.reaction.clamp(0.0, 4.0) * kick * follow * slow * (input.playing as u8 as f32);
         let Scene { children, next, move_backs, rng, hues, spectrum, .. } = self;
         for c in children[..MAIN].iter_mut() {
-            c.z += travel;
+            c.z += orbit_travel;
             if c.z > CAM_Z {
                 // Past the viewer: round to the back, with its level's next shape.
                 c.z -= LEVELS as f32 * LEVEL_DEPTH;
