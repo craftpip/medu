@@ -324,6 +324,8 @@ impl Client {
 const MOVE_HOLD: Duration = Duration::from_secs(30);
 /// After the server has passed the music on: time for the device to start it and say so.
 const AFTER_MOVE: Duration = Duration::from_secs(8);
+/// How long a pause waits for the music on its way here.
+const ARRIVE_HOLD: Duration = Duration::from_secs(10);
 
 /// What the player shows for a device the music is moving to: the moving music, playing, held
 /// against the device's reports (its old state) until it reports that music or `until`.
@@ -591,9 +593,15 @@ impl App {
         let own = self.own_device_id();
         let paused = devices.iter().any(|d| d.id == own && d.tune_paused);
         if let Some((station, request, at)) = devices.iter().find(|d| d.id == own).and_then(|d| d.tune.clone()) {
-            let new = TUNED.with(|t| t.borrow_mut().insert(request));
+            let new = TUNED.with(|t| t.borrow_mut().insert(request.clone()));
             // Only a fresh request: one a restart finds still listed was meant for before.
             let now = unix_now();
+            // A pause comes over another connection, and may have been here before the station it
+            // was for: the list says it too.
+            let before = self.party_tuned.replace(Some((request.clone(), paused)));
+            if before.is_some_and(|(r, was)| r == request && was != paused) && (now - at).abs() < 6.0 {
+                self.set_playing(!paused);
+            }
             let reread = devices.iter().any(|d| d.id == own && d.tune_reread);
             if new && reread {
                 // Played here, its schedule is read anew; paused, it stays paused.
@@ -1195,12 +1203,29 @@ impl App {
         true
     }
 
-    /// Paused (or played) from another device while music sent here is still loading, or a
-    /// station still tuning in: it arrives as asked.
-    pub fn arriving_from_remote(&self, paused: bool) {
-        if self.party_incoming.borrow().is_some() || self.tuner_tuning_in() {
-            self.party_arrive_paused.set(paused.then(|| Instant::now() + MOVE_HOLD));
+    /// Play or pause (None: the other of the two) while music sent here is still loading, or a
+    /// station still tuning in here: it arrives as asked, and what this computer played before
+    /// stays out of it (2026-12-18 00:20:30 a pause was lost; with a song in the queue it even
+    /// started that). False when nothing is on its way, or when a song playing until then is
+    /// to be paused too.
+    pub fn arriving_here(&self, playing: Option<bool>) -> bool {
+        if self.target.borrow().is_some() {
+            return false;
         }
+        let held = self.party_arrive_paused.get().is_some_and(|until| until > Instant::now());
+        if !held && self.party_incoming.borrow().is_none() && !self.tuner_tuning_in() {
+            return false;
+        }
+        let paused = match playing {
+            Some(p) => !p,
+            None => !held,
+        };
+        self.party_arrive_paused.set(paused.then(|| Instant::now() + ARRIVE_HOLD));
+        if paused {
+            self.tuner_quiet();
+            return !(self.q.borrow().loaded && self.q.borrow().playing);
+        }
+        true
     }
 
     pub fn remote_toggle(self: &Rc<Self>) -> bool {

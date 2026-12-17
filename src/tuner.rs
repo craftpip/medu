@@ -386,6 +386,7 @@ impl App {
     /// A station the dial asked for couldn't be tuned in.
     pub fn tuner_failed(&self, id: &str) {
         let d = &self.tuner;
+        self.party_arrive_paused.set(None);
         if d.tuning.take().is_some() {
             self.tuner_sync(false);
         }

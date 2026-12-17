@@ -342,7 +342,7 @@ impl App {
     }
 
     pub fn toggle(self: &Rc<Self>) {
-        if self.remote_toggle() {
+        if self.remote_toggle() || self.arriving_here(None) {
             return;
         }
         // A station wanted on but not heard yet (it is being tried again): this is Pause.
@@ -366,7 +366,7 @@ impl App {
     }
 
     pub fn set_playing(self: &Rc<Self>, playing: bool) {
-        if self.remote_set_playing(playing) {
+        if self.remote_set_playing(playing) || self.arriving_here(Some(playing)) {
             return;
         }
         if playing && !self.q.borrow().playing && self.fm_resume() {
