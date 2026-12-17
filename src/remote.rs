@@ -253,6 +253,7 @@ pub fn handle(app: &Rc<App>, cmd: RemoteCommand) {
         return;
     }
     if sent_music {
+        app.party_coming_here.set(false);
         // Music sent here plays here: stop controlling the other device.
         app.release_target();
     }

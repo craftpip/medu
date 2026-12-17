@@ -583,6 +583,7 @@ impl App {
             // Only a fresh request: one a restart finds still listed was meant for before.
             let now = unix_now();
             if new && (now - at).abs() < 20.0 && at > self.party_played.get() {
+                self.party_coming_here.set(false);
                 self.set_target(None);
                 if !self.fm_reread(&station) {
                     self.tune_fm(station);
@@ -1273,6 +1274,7 @@ impl App {
     /// A row of the picker was clicked. `id` "" is this computer.
     pub fn party_pick(self: &Rc<Self>, id: String) {
         self.party_picks.set(self.party_picks.get() + 1);
+        self.party_coming_here.set(false);
         // A move under way holds the target for longer: a press meanwhile must not cut that short.
         if self.party_moving.borrow().is_none() {
             self.party_hold.set(Some(Instant::now() + Duration::from_secs(5)));
@@ -1474,6 +1476,7 @@ impl App {
         };
         *self.party_moving.borrow_mut() = Some(String::new());
         self.party_move_landed.set(false);
+        self.party_coming_here.set(true);
         self.party_hold.set(Some(Instant::now() + MOVE_HOLD));
         {
             let mut v = self.remote_view.borrow_mut();
@@ -1960,10 +1963,14 @@ impl App {
     /// not on the device the music is leaving, and the moved music gives way when it comes
     /// (2026-12-17 18:20:01 a song played 0.3 s after picking this computer went to the moto).
     pub fn claim_here(self: &Rc<Self>) {
-        if self.party_moving.borrow().as_deref() != Some("") {
+        let moving = self.party_moving.borrow().as_deref() == Some("");
+        if !moving && !(self.party_coming_here.get() && self.target.borrow().is_some()) {
             return;
         }
-        *self.party_moving.borrow_mut() = None;
+        self.party_coming_here.set(false);
+        if moving {
+            *self.party_moving.borrow_mut() = None;
+        }
         self.party_picks.set(self.party_picks.get() + 1);
         self.party_hold.set(Some(Instant::now() + Duration::from_secs(5)));
         let station = self.remote_view.borrow().now.as_ref().is_some_and(|n| n.fm.is_some());

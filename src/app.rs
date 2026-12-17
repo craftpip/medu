@@ -256,6 +256,9 @@ pub struct App {
     pub party_skip_move: Cell<Option<std::time::Instant>>,
     /// The move here under way has already arrived (its Play came).
     pub party_move_landed: Cell<bool>,
+    /// This computer was picked: until the music plays here, the device it is leaving is
+    /// still shown, but what is put on meanwhile plays here.
+    pub party_coming_here: Cell<bool>,
     pub party_socket: RefCell<Option<tokio::task::JoinHandle<()>>>,
     pub party_socket_up: Arc<std::sync::atomic::AtomicBool>,
     /// The active device's queue while following it, and what it was fetched for.
@@ -781,6 +784,7 @@ impl App {
             party_played: Cell::new(0.0),
             party_skip_move: Cell::new(None),
             party_move_landed: Cell::new(false),
+            party_coming_here: Cell::new(false),
             party_socket: RefCell::new(None),
             party_socket_up: Default::default(),
             remote_queue: RefCell::new((Vec::new(), None)),
