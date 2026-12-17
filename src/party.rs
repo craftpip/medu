@@ -1356,6 +1356,18 @@ impl App {
                     None => (From::Nothing, None),
                 }
             }
+            None if !self.q.borrow().loaded && !self.q.borrow().live && self.tuner_tuning_in() => {
+                // A station still tuning in here (moved here a moment ago): it moves on instead,
+                // and stops tuning in here (2026-12-17 19:06:55 an old song went instead).
+                self.tuner_call_off();
+                self.toast_clear_busy();
+                (From::Here { was_playing: false }, None)
+            }
+            None if !self.q.borrow().loaded && self.party_incoming.borrow().is_some() => {
+                // Music sent here is still loading: that is what moves on (the server knows it).
+                let shown = self.party_incoming.borrow().clone().flatten();
+                (From::Here { was_playing: false }, shown.map(|n| NowPlaying { paused: false, ..n }))
+            }
             None => {
                 let q = self.q.borrow();
                 match q.current().cloned() {

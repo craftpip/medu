@@ -366,6 +366,13 @@ impl App {
         self.tuner_sync(false);
     }
 
+    /// A station tuning in here is not to come in after all (the music moved on meanwhile).
+    pub fn tuner_call_off(&self) {
+        self.tuner.asked_for.set(self.tuner.asked_for.get() + 1);
+        self.tuner.tuning.set(None);
+        self.tuner_sync(false);
+    }
+
     /// A station asked for has been overtaken by a later one: forget it, quietly.
     pub fn tuner_overtaken(&self, id: &str) {
         let d = &self.tuner;

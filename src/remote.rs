@@ -254,6 +254,8 @@ pub fn handle(app: &Rc<App>, cmd: RemoteCommand) {
     }
     if sent_music {
         app.party_coming_here.set(false);
+        let shown = app.remote_view.borrow().now.clone();
+        *app.party_incoming.borrow_mut() = Some(shown);
         // Music sent here plays here: stop controlling the other device.
         app.release_target();
     }
@@ -268,10 +270,18 @@ fn run(app: &Rc<App>, cmd: RemoteCommand) {
     match cmd {
         RemoteCommand::Play { ids, start_index, start_position, mode } => {
             let Some(c) = app.online() else { return };
+            let picks = app.party_picks.get();
             app.task(|app| async move {
                 let wanted = ids[start_index].clone();
                 let first = ids[0].clone();
-                let Some(Ok(tracks)) = app.bg(async move { c.tracks_by_ids(&ids).await }).await else {
+                let loaded = app.bg(async move { c.tracks_by_ids(&ids).await }).await;
+                let incoming = matches!(mode, PlayMode::Now) && app.party_incoming.borrow_mut().take().is_some();
+                if incoming && app.party_picks.get() != picks {
+                    // Another device was picked while it loaded: the music went on there.
+                    eprintln!("MĒDU Party: music sent here gave way to a device picked meanwhile");
+                    return;
+                }
+                let Some(Ok(tracks)) = loaded else {
                     app.toast("Could not load the music another device sent");
                     return;
                 };
