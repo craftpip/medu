@@ -1326,9 +1326,30 @@ fn setup_media_controls(app: &Rc<App>) {
 /// Tiny automation hook used for testing: `MEDU_SCRIPT="wait:2;page:1;shot:/tmp/a.png;quit"`.
 fn run_script(app: &Rc<App>, script: String) {
     app.task(|app| async move {
-        for step in script.split(';') {
+        let mut steps: std::collections::VecDeque<String> = script.split(';').map(str::to_string).collect();
+        // "listen:<file>": once the steps run out, take more from lines added to that file.
+        let mut listen: Option<(std::path::PathBuf, usize)> = None;
+        loop {
+            let Some(step) = steps.pop_front() else {
+                let Some((path, seen)) = listen.as_mut() else { break };
+                app.bg(async { tokio::time::sleep(Duration::from_millis(100)).await }).await;
+                let text = std::fs::read_to_string(&*path).unwrap_or_default();
+                let complete = text.rfind('\n').map_or(0, |i| i + 1);
+                if complete > *seen {
+                    steps.extend(text[*seen..complete].split([';', '\n']).filter(|s| !s.trim().is_empty()).map(str::to_string));
+                    *seen = complete;
+                }
+                continue;
+            };
+            let step = step.as_str();
             let (cmd, arg) = step.split_once(':').unwrap_or((step, ""));
             match cmd.trim() {
+                "listen" => listen = Some((arg.into(), 0)),
+                // "mark:<text>" prints the text with the time, to line steps up with other logs.
+                "mark" => {
+                    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+                    println!("MARK {t:.1} {arg}");
+                }
                 "wait" => {
                     let secs: f64 = arg.parse().unwrap_or(1.0);
                     app.bg(async move { tokio::time::sleep(Duration::from_secs_f64(secs)).await }).await;
@@ -1375,7 +1396,10 @@ fn run_script(app: &Rc<App>, script: String) {
                 // MĒDU Party: pick a device in the picker by its id ("" = this computer), as a click does.
                 "party-pick" => app.party_pick(arg.to_string()),
                 // MĒDU Party: what the player shows and controls now.
-                "party-state" => println!("{}", app.party_state()),
+                "party-state" => {
+                    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+                    println!("{t:.1} {}", app.party_state());
+                }
                 // Play on this computer: stop following another device, without moving its music.
                 "here" => {
                     app.party_hold.set(Some(std::time::Instant::now() + Duration::from_secs(30)));
