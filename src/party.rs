@@ -497,6 +497,20 @@ impl RemoteView {
 }
 
 impl App {
+    /// One line for tests: the device followed, what the player shows, a move under way.
+    pub fn party_state(&self) -> String {
+        let t = self.remote_target().map(|t| t.name).unwrap_or_else(|| "this computer".into());
+        let shown = self.shown_track().map(|t| t.title).unwrap_or_default();
+        let playing = if self.target.borrow().is_some() {
+            self.remote_view.borrow().now.as_ref().is_some_and(|n| !n.paused)
+        } else {
+            self.q.borrow().playing
+        };
+        let pos = if self.target.borrow().is_some() { self.remote_view.borrow().position() } else { self.q.borrow().position };
+        format!("PARTY target={t:?} shows={shown:?} playing={playing} pos={pos:.1} moving={:?} local_loaded={}",
+            self.party_moving.borrow(), self.q.borrow().loaded)
+    }
+
     pub fn party_available(&self) -> bool {
         self.online().map(|c| c.medu()).unwrap_or(false)
     }

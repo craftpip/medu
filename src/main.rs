@@ -1372,6 +1372,10 @@ fn run_script(app: &Rc<App>, script: String) {
                         app.mini.window().set_size(slint::LogicalSize::new(w.parse().unwrap_or(380.0), h.parse().unwrap_or(600.0)));
                     }
                 }
+                // MĒDU Party: pick a device in the picker by its id ("" = this computer), as a click does.
+                "party-pick" => app.party_pick(arg.to_string()),
+                // MĒDU Party: what the player shows and controls now.
+                "party-state" => println!("{}", app.party_state()),
                 // Play on this computer: stop following another device, without moving its music.
                 "here" => {
                     app.party_hold.set(Some(std::time::Instant::now() + Duration::from_secs(30)));
