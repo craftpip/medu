@@ -278,6 +278,12 @@ impl Client {
         }
         extra["device_id"] = device.into();
         extra["action"] = action.into();
+        // In the order pressed: side by side, a slow server could take the last press first.
+        // A dragged volume doesn't wait behind a move.
+        let _turn = match action {
+            "volume" => None,
+            _ => Some(self.party_line.lock().await),
+        };
         self.backend_post("/devices/command", extra).await
     }
 
@@ -315,6 +321,7 @@ impl Client {
         if let Some(f) = from {
             body["from"] = f.into();
         }
+        let _turn = self.party_line.lock().await;
         self.backend_post_within("/devices/transfer", body, Duration::from_secs(40)).await
     }
 }
@@ -622,7 +629,7 @@ impl App {
         let current = self.remote_target();
         let held = self.party_hold.get().map(|t| t > Instant::now()).unwrap_or(false);
         if held {
-            self.party_look_again();
+            self.party_look_again(self.party_hold.get());
         }
         let next = if held {
             // Just picked a device: the server needs a moment to catch up.
@@ -646,7 +653,9 @@ impl App {
                     t.name = d.name.clone();
                 }
                 let merged = merge_view(&self.remote_view.borrow(), RemoteView::of(d), Instant::now());
+                let waiting = merged.pending.until.filter(|_| !merged.pending.is_empty());
                 *self.remote_view.borrow_mut() = merged;
+                self.party_look_again(waiting);
                 self.show_remote();
                 self.remote_queue_refresh(d);
             }
@@ -677,10 +686,11 @@ impl App {
         }
     }
 
-    /// A list that came during the hold after a pick was not followed, and the server only sends
-    /// another when something changes: look again as soon as the hold is over.
-    fn party_look_again(self: &Rc<Self>) {
-        let Some(until) = self.party_hold.get() else { return };
+    /// A list that came during the hold after a pick (or after a press shown at once) was not
+    /// followed in full, and the server only sends another when something changes: look again as
+    /// soon as the hold is over.
+    fn party_look_again(self: &Rc<Self>, until: Option<Instant>) {
+        let Some(until) = until else { return };
         if self.party_hold_timer.running() {
             return;
         }

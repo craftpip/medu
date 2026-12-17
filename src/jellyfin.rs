@@ -476,6 +476,8 @@ pub struct Client {
     /// Track id → the libraries (CollectionFolder ids) it is in, from `/Ancestors`, normalised;
     /// shared by every clone.
     ancestry: std::sync::Arc<std::sync::Mutex<HashMap<String, Vec<String>>>>,
+    /// Picks and transport commands to other devices go one at a time, in the order pressed.
+    pub party_line: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Client {
@@ -486,7 +488,7 @@ impl Client {
             .pool_idle_timeout(std::time::Duration::from_secs(15))
             .build()
             .expect("http client");
-        Client { http, session, library: None, medu: Default::default(), ancestry: Default::default() }
+        Client { http, session, library: None, medu: Default::default(), ancestry: Default::default(), party_line: Default::default() }
     }
 
     pub fn auth(&self) -> String {
