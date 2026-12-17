@@ -240,11 +240,17 @@ impl Client {
     }
 
     async fn backend_post(&self, path: &str, body: serde_json::Value) -> Result<()> {
+        // A play command waits on Jellyfin, which can take ten seconds to pass a long queue on:
+        // giving up first would call a move that still happens a failure.
+        self.backend_post_within(path, body, Duration::from_secs(40)).await
+    }
+
+    async fn backend_post_within(&self, path: &str, body: serde_json::Value, timeout: Duration) -> Result<()> {
         let r = self
             .http()
             .post(format!("{}/backend/v1{path}", self.session.server))
             .header("Authorization", self.auth())
-            .timeout(Duration::from_secs(10))
+            .timeout(timeout)
             .json(&body)
             .send()
             .await?;
@@ -300,8 +306,23 @@ impl Client {
         if let Some(f) = from {
             body["from"] = f.into();
         }
-        self.backend_post("/devices/transfer", body).await
+        self.backend_post_within("/devices/transfer", body, Duration::from_secs(40)).await
     }
+}
+
+/// How long the player shows the music being moved, while the server moves it: Jellyfin can
+/// take ten seconds to pass a long queue on.
+const MOVE_HOLD: Duration = Duration::from_secs(30);
+/// After the server has passed the music on: time for the device to start it and say so.
+const AFTER_MOVE: Duration = Duration::from_secs(8);
+
+/// What the player shows for a device the music is moving to: the moving music, playing, held
+/// against the device's reports (its old state) until it reports that music or `until`.
+pub fn moving_view(d: &Device, moving: Option<NowPlaying>, until: Instant) -> RemoteView {
+    let base = RemoteView::of(d);
+    let Some(n) = moving else { return base };
+    let pending = Pending { track: Some(n.track.id.clone()), paused: Some(false), until: Some(until), ..Default::default() };
+    RemoteView { now: Some(n), at: Some(Instant::now()), stopped: false, pending, ..base }
 }
 
 /// The device the player controls when it isn't this computer.
@@ -1236,9 +1257,11 @@ impl App {
 
     /// A row of the picker was clicked. `id` "" is this computer.
     pub fn party_pick(self: &Rc<Self>, id: String) {
-        self.party_hold.set(Some(Instant::now() + Duration::from_secs(5)));
+        // A move under way holds the target for longer: a press meanwhile must not cut that short.
+        if self.party_moving.borrow().is_none() {
+            self.party_hold.set(Some(Instant::now() + Duration::from_secs(5)));
+        }
         let Some(c) = self.online() else { return };
-        let own = self.own_device_id();
         let device = self.devices.borrow().iter().find(|d| d.id == id).cloned();
         // "Play on …" from a track menu: send those tracks, keep the target as it is.
         if let Some(ids) = self.party_send.borrow_mut().take() {
@@ -1263,21 +1286,14 @@ impl App {
         }
         self.party_closed();
         let current = self.remote_target();
+        if self.party_moving.borrow().as_deref() == Some(id.as_str()) {
+            // Already on its way there: a second press would move it again, from an older place.
+            return;
+        }
         if id.is_empty() {
-            // Back to this computer, bringing the music along if it plays elsewhere.
-            let Some(t) = current else { return };
-            let playing_there = self.remote_view.borrow().now.is_some();
-            self.set_target(None);
-            if playing_there {
-                self.task(|app| async move {
-                    let from = t.id.clone();
-                    let r = app.bg(async move { c.transfer(&own, Some(&from)).await }).await;
-                    match r {
-                        Some(Ok(())) => app.toast("Moved the music to this computer"),
-                        Some(Err(e)) => app.toast(format!("Could not move the music here: {}", crate::app::root_cause(&e))),
-                        None => {}
-                    }
-                });
+            match current {
+                Some(t) => self.move_here(t),
+                None => {}
             }
             return;
         }
@@ -1294,45 +1310,202 @@ impl App {
         if current.as_ref().map(|t| t.id == d.id).unwrap_or(false) {
             return;
         }
-        // Move whatever plays (here, or on the device in control) to the new device.
-        let from = match &current {
-            Some(t) => self.remote_view.borrow().now.is_some().then(|| t.id.clone()),
+        self.move_to(d, current);
+    }
+
+    /// Picking a device plays the user's music there: what plays (or is paused, or waits in the
+    /// queue) here, or on the device being controlled. Only with no music anywhere does it just
+    /// take control of the device.
+    fn move_to(self: &Rc<Self>, d: Device, current: Option<Target>) {
+        let Some(c) = self.online() else { return };
+        let own = self.own_device_id();
+        enum From {
+            /// The device this computer controls: the server moves its queue and place.
+            Device(String),
+            /// This computer's player, loaded (playing or paused): the server moves it as
+            /// this computer reports it, a station as a station.
+            Here { was_playing: bool },
+            /// This computer's queue, not loaded since MĒDU started: the server hasn't heard
+            /// of it, so it is sent as it is.
+            Queue { ids: Vec<String>, start: usize, position: f64, shuffle: bool, repeat: i32 },
+            Nothing,
+        }
+        let (from, moving) = match &current {
+            Some(t) => {
+                let now = self.remote_view.borrow().now.clone();
+                match now {
+                    Some(n) => (From::Device(t.id.clone()), Some(NowPlaying { paused: false, ..n })),
+                    None => (From::Nothing, None),
+                }
+            }
             None => {
                 let q = self.q.borrow();
-                (q.loaded && q.playing).then(|| own.clone())
+                match q.current().cloned() {
+                    Some(track) if q.loaded || q.live => {
+                        let fm = if q.live { self.fm_reported() } else { None };
+                        (From::Here { was_playing: q.playing }, Some(NowPlaying { track, paused: false, position: q.position, fm }))
+                    }
+                    Some(track) => {
+                        let ids: Vec<String> = q.tracks.iter().map(|t| t.id.clone()).collect();
+                        let (ids, start) = play_window(&ids, q.index.unwrap_or(0));
+                        let from = From::Queue { ids, start, position: q.position, shuffle: q.shuffle, repeat: q.repeat };
+                        (from, Some(NowPlaying { track, paused: false, position: q.position, fm: None }))
+                    }
+                    None => (From::Nothing, None),
+                }
             }
         };
-        let playing_here = current.is_none() && from.is_some();
-        // Show the music that is moving, not the device's old state, until the next poll.
-        let moving = if playing_here {
-            let q = self.q.borrow();
-            q.current().map(|t| NowPlaying { track: t.clone(), paused: false, position: q.position, fm: if q.live { self.fm_reported() } else { None } })
-        } else if from.is_some() {
-            self.remote_view.borrow().now.clone().map(|n| NowPlaying { paused: false, ..n })
-        } else {
-            None
-        };
-        self.set_target(Some(Target { id: d.id.clone(), name: d.name.clone() }));
-        *self.remote_view.borrow_mut() = RemoteView { now: moving.or_else(|| d.now.clone()), ..RemoteView::of(&d) };
-        self.show_remote();
-        let Some(from) = from else {
+        if matches!(from, From::Nothing) {
+            self.party_hold.set(Some(Instant::now() + Duration::from_secs(5)));
+            self.set_target(Some(Target { id: d.id.clone(), name: d.name.clone() }));
+            *self.remote_view.borrow_mut() = RemoteView::of(&d);
+            self.show_remote();
             self.toast(format!("Controlling {}", d.name));
             return;
-        };
-        if playing_here {
-            // The server stops the old device; do it here too in case our socket is off.
-            self.stop_playback();
-            self.show_remote();
         }
+        // Silent here at once; stopped for good once the music plays there (the server stops
+        // this computer too), and playing again if it can't move.
+        let was_playing = match &from {
+            From::Here { was_playing } => {
+                if *was_playing {
+                    self.set_playing(false);
+                }
+                *was_playing
+            }
+            _ => false,
+        };
+        *self.party_moving.borrow_mut() = Some(d.id.clone());
+        self.party_hold.set(Some(Instant::now() + MOVE_HOLD));
+        self.set_target(Some(Target { id: d.id.clone(), name: d.name.clone() }));
+        // Show the music that is moving, never what the device played before, until it plays.
+        *self.remote_view.borrow_mut() = moving_view(&d, moving, Instant::now() + MOVE_HOLD);
+        self.show_remote();
+        self.toast(format!("Moving the music to {}", d.name));
         self.task(|app| async move {
             let (to, name) = (d.id.clone(), d.name.clone());
-            let r = app.bg(async move { c.transfer(&to, Some(&from)).await }).await;
+            let r = match from {
+                From::Device(from) => app.bg(async move { c.transfer(&to, Some(&from)).await }).await,
+                From::Here { .. } => app.bg(async move { c.transfer(&to, Some(&own)).await }).await,
+                From::Queue { ids, start, position, shuffle, repeat } => {
+                    app.bg(async move {
+                        c.device_command(&to, "play", serde_json::json!({ "item_ids": ids, "start_index": start, "position_seconds": position })).await?;
+                        // Modes go along, as the server does when it moves a queue.
+                        if shuffle {
+                            c.device_command(&to, "shuffle", serde_json::json!({ "on": true })).await?;
+                        }
+                        if repeat != 0 {
+                            let mode = ["off", "all", "one"][repeat as usize];
+                            c.device_command(&to, "repeat", serde_json::json!({ "mode": mode })).await?;
+                        }
+                        Ok(())
+                    })
+                    .await
+                }
+                From::Nothing => unreachable!(),
+            };
+            if app.party_moving.borrow().as_deref() == Some(d.id.as_str()) {
+                *app.party_moving.borrow_mut() = None;
+            }
+            let still_there = app.remote_target().is_some_and(|t| t.id == d.id);
             match r {
-                Some(Ok(())) => app.toast(format!("Playing on {name}")),
-                Some(Err(e)) => app.toast(format!("Could not move the music to {name}: {}", crate::app::root_cause(&e))),
+                Some(Ok(())) => {
+                    // The device has been told; give it a moment to start and say so.
+                    if still_there {
+                        app.party_hold.set(Some(Instant::now() + AFTER_MOVE));
+                        if let Some(u) = app.remote_view.borrow_mut().pending.until.as_mut() {
+                            *u = Instant::now() + AFTER_MOVE;
+                        }
+                    }
+                    if app.remote_target().is_some() {
+                        // The music left this computer for good (the server stops it here too).
+                        app.stop_playback();
+                        app.show_remote();
+                    }
+                    app.toast(format!("Playing on {name}"));
+                }
+                Some(Err(e)) => {
+                    app.party_hold.set(None);
+                    if still_there {
+                        app.set_target(None);
+                    }
+                    if was_playing && app.remote_target().is_none() {
+                        app.set_playing(true);
+                    }
+                    app.toast(format!("Could not move the music to {name}: {}", crate::app::root_cause(&e)));
+                }
                 None => {}
             }
             app.party_refresh();
+        });
+    }
+
+    /// Back to this computer, bringing the followed device's music along. Until it plays here,
+    /// the player keeps showing that music (not this computer's old queue); the Play the server
+    /// sends here takes over from there.
+    fn move_here(self: &Rc<Self>, t: Target) {
+        let Some(c) = self.online() else { return };
+        let own = self.own_device_id();
+        let now = self.remote_view.borrow().now.clone();
+        let Some(n) = now else {
+            self.party_hold.set(Some(Instant::now() + Duration::from_secs(5)));
+            self.set_target(None);
+            return;
+        };
+        let snapshot = {
+            let q = self.remote_queue.borrow();
+            let shown = self.remote_display_index();
+            (q.0.clone(), shown, self.remote_view.borrow().position())
+        };
+        *self.party_moving.borrow_mut() = Some(String::new());
+        self.party_hold.set(Some(Instant::now() + MOVE_HOLD));
+        {
+            let mut v = self.remote_view.borrow_mut();
+            let pos = v.position();
+            v.pending = Pending { track: Some(n.track.id.clone()), paused: Some(false), until: Some(Instant::now() + MOVE_HOLD), ..Default::default() };
+            v.now = Some(NowPlaying { paused: false, position: pos, ..n });
+            v.at = Some(Instant::now());
+            v.stopped = false;
+        }
+        self.show_remote();
+        self.toast("Moving the music to this computer");
+        self.task(|app| async move {
+            let from = t.id.clone();
+            let r = app.bg(async move { c.transfer(&own, Some(&from)).await }).await;
+            if app.party_moving.borrow().as_deref() == Some("") {
+                *app.party_moving.borrow_mut() = None;
+            }
+            match r {
+                Some(Ok(())) => {
+                    app.party_hold.set(Some(Instant::now() + AFTER_MOVE));
+                    // The server's Play normally arrives here before its answer does. If it got
+                    // lost (the control socket was down), play what moved here ourselves.
+                    app.task(|app| async move {
+                        app.bg(async { tokio::time::sleep(AFTER_MOVE).await }).await;
+                        let waiting = app.remote_target().is_some_and(|x| x.id == t.id) && !app.q.borrow().loaded;
+                        if waiting {
+                            let (tracks, index, position) = snapshot;
+                            app.set_target(None);
+                            match index.filter(|i| *i < tracks.len()) {
+                                Some(i) => {
+                                    {
+                                        let mut q = app.q.borrow_mut();
+                                        q.tracks = tracks;
+                                        q.original = None;
+                                    }
+                                    app.play_index(i, position, false);
+                                }
+                                None => app.toast("The music stopped there but didn't start here. Press play"),
+                            }
+                        }
+                    });
+                }
+                Some(Err(e)) => {
+                    app.party_hold.set(None);
+                    app.toast(format!("Could not move the music here: {}", crate::app::root_cause(&e)));
+                    app.party_refresh();
+                }
+                None => {}
+            }
         });
     }
 
@@ -1664,4 +1837,98 @@ mod tests {
         let (w, s) = play_window(&ids[..5], 9);
         assert_eq!((w.len(), s), (5, 4));
     }
+
+    /// The device picked to play on, with what it played before (paused at 200 s).
+    fn picked() -> Device {
+        Device { id: "phone".into(), name: "Phone".into(), online: true, controllable: true, now: playing("old", 200.0, true), ..Default::default() }
+    }
+
+    fn report(d: &Device, now: Option<NowPlaying>) -> RemoteView {
+        RemoteView::of(&Device { now, ..d.clone() })
+    }
+
+    #[test]
+    fn a_device_the_music_moves_to_shows_that_music_at_once() {
+        let d = picked();
+        let t0 = Instant::now();
+        let v = moving_view(&d, playing("mine", 40.0, false), t0 + MOVE_HOLD);
+        let n = v.now.as_ref().unwrap();
+        assert_eq!((n.track.id.as_str(), n.paused), ("mine", false));
+        assert!(!v.stopped);
+    }
+
+    #[test]
+    fn the_devices_old_music_never_comes_back_while_the_move_is_under_way() {
+        // Jellyfin took 9 s to pass the queue on (2026-12-17 12:53): every report meanwhile
+        // still says what the device played before.
+        let d = picked();
+        let t0 = Instant::now();
+        let mut v = moving_view(&d, playing("mine", 40.0, false), t0 + MOVE_HOLD);
+        for s in [0.4, 1.0, 3.0, 6.0, 9.0, 12.0, 20.0, 29.0] {
+            let at = t0 + Duration::from_secs_f64(s);
+            v = merge_view(&v, report(&d, playing("old", 200.0, true)), at);
+            let n = v.now.as_ref().unwrap();
+            assert_eq!((n.track.id.as_str(), n.paused), ("mine", false), "{s} s after the pick");
+            // And the clock keeps going from where the music left off.
+            assert!((v.position_at(at) - (40.0 + s)).abs() < 0.6, "{s} s: {}", v.position_at(at));
+        }
+        // The device stopped in between (no now_playing, its last state from before): still ours.
+        let stopped = RemoteView::of(&Device { now: None, last_state: playing("old", 200.0, true), ..d.clone() });
+        v = merge_view(&v, stopped, t0 + Duration::from_secs(10));
+        assert_eq!(v.now.as_ref().unwrap().track.id, "mine");
+    }
+
+    #[test]
+    fn once_the_device_plays_the_music_its_reports_count_again() {
+        let d = picked();
+        let t0 = Instant::now();
+        let mut v = moving_view(&d, playing("mine", 40.0, false), t0 + MOVE_HOLD);
+        let at = t0 + Duration::from_secs(2);
+        v = merge_view(&v, report(&d, playing("mine", 41.5, false)), at);
+        assert!(v.pending.track.is_none());
+        assert!((v.position_at(at) - 42.0).abs() < 0.6);
+        // From then on a skip on the device itself shows at once.
+        let at = t0 + Duration::from_secs(4);
+        v = merge_view(&v, report(&d, playing("next", 0.5, false)), at);
+        assert_eq!(v.now.as_ref().unwrap().track.id, "next");
+    }
+
+    #[test]
+    fn a_device_still_loading_the_music_shows_it_playing() {
+        // Its first report can say paused while it fetches the song.
+        let d = picked();
+        let t0 = Instant::now();
+        let mut v = moving_view(&d, playing("mine", 40.0, false), t0 + MOVE_HOLD);
+        v = merge_view(&v, report(&d, playing("mine", 40.0, true)), t0 + Duration::from_secs(1));
+        let n = v.now.as_ref().unwrap();
+        assert_eq!((n.track.id.as_str(), n.paused), ("mine", false));
+        // Paused for real, long after: shown paused.
+        let late = t0 + MOVE_HOLD + Duration::from_secs(1);
+        v = merge_view(&v, report(&d, playing("mine", 45.0, true)), late);
+        assert!(v.now.as_ref().unwrap().paused);
+    }
+
+    #[test]
+    fn a_move_that_never_arrives_lets_the_device_show_itself_again() {
+        let d = picked();
+        let t0 = Instant::now();
+        let mut v = moving_view(&d, playing("mine", 40.0, false), t0 + MOVE_HOLD);
+        v = merge_view(&v, report(&d, playing("old", 200.0, true)), t0 + MOVE_HOLD + Duration::from_secs(1));
+        assert_eq!(v.now.as_ref().unwrap().track.id, "old");
+    }
+
+    #[test]
+    fn with_nothing_to_move_the_device_shows_its_own_state() {
+        let v = moving_view(&picked(), None, Instant::now() + MOVE_HOLD);
+        assert_eq!(v.now.as_ref().unwrap().track.id, "old");
+        assert!(v.pending.track.is_none());
+    }
+
+    #[test]
+    fn the_hold_outlasts_a_slow_move() {
+        // The slowest moves seen took about 9 s at the server; the request may take 40 s.
+        assert!(MOVE_HOLD >= Duration::from_secs(20));
+        assert!(AFTER_MOVE >= Duration::from_secs(5));
+    }
 }
+

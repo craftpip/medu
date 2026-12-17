@@ -139,6 +139,11 @@ fn socket_url(server: &str) -> String {
 
 const BACKOFF: [u64; 5] = [1, 2, 5, 15, 30];
 
+/// How long the socket may stay silent, sending a KeepAlive every `every`, before it counts as dead.
+fn silence_limit(every: Duration) -> Duration {
+    every * 2 + Duration::from_secs(10)
+}
+
 /// Keep the socket open until the task is aborted.
 async fn keep_open(c: Client) {
     let mut failures = 0usize;
@@ -166,10 +171,17 @@ async fn session(c: &Client) -> anyhow::Result<()> {
     let mut every = Duration::from_secs(30);
     let mut keepalive = tokio::time::interval(every);
     keepalive.tick().await;
+    // Jellyfin answers every KeepAlive. Silence for longer than two of them means the connection
+    // died without closing (sleep, a network change): until it is opened again this computer
+    // can't be played to, and the other devices see it as gone.
+    let mut heard = tokio::time::Instant::now();
     loop {
+        let deadline = heard + silence_limit(every);
         tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => anyhow::bail!("no answer from the server for {:?}", silence_limit(every)),
             msg = rx.next() => {
                 let Some(msg) = msg else { anyhow::bail!("socket closed") };
+                heard = tokio::time::Instant::now();
                 let text = match msg? {
                     Message::Text(t) => t.to_string(),
                     Message::Ping(p) => {
@@ -309,6 +321,12 @@ fn run(app: &Rc<App>, cmd: RemoteCommand) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_silent_socket_counts_as_dead_after_two_missed_keepalives() {
+        assert_eq!(silence_limit(Duration::from_secs(30)), Duration::from_secs(70));
+        assert_eq!(silence_limit(Duration::from_secs(1)), Duration::from_secs(12));
+    }
 
     fn cmd(json: &str) -> RemoteCommand {
         match parse(json) {

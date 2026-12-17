@@ -243,6 +243,9 @@ pub struct App {
     pub party_volume_timer: slint::Timer,
     /// Until then, keep the target the user just picked while the server catches up.
     pub party_hold: Cell<Option<std::time::Instant>>,
+    /// The device the music is being moved to ("" = this computer) while the move is under
+    /// way: a second press meanwhile would move it again, from an older place.
+    pub party_moving: RefCell<Option<String>>,
     pub party_socket: RefCell<Option<tokio::task::JoinHandle<()>>>,
     pub party_socket_up: Arc<std::sync::atomic::AtomicBool>,
     /// The active device's queue while following it, and what it was fetched for.
@@ -763,6 +766,7 @@ impl App {
             party_volume: Cell::new(None),
             party_volume_timer: slint::Timer::default(),
             party_hold: Cell::new(None),
+            party_moving: RefCell::new(None),
             party_socket: RefCell::new(None),
             party_socket_up: Default::default(),
             remote_queue: RefCell::new((Vec::new(), None)),
