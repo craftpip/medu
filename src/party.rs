@@ -1107,9 +1107,34 @@ impl App {
     // Transport actions while another device is in control. Each returns true when
     // it handled the action, so the local player leaves it alone.
 
+    /// Play or pause pressed while the music is still on its way here: it is meant for here
+    /// (2026-12-17 19:24:43 a pause went to the device the music was leaving, and the music
+    /// came in here playing). The music arrives as asked.
+    fn arriving_set_playing(self: &Rc<Self>, playing: Option<bool>) -> bool {
+        if !self.party_coming_here.get() || self.target.borrow().is_none() {
+            return false;
+        }
+        let shown_paused = self.remote_view.borrow().now.as_ref().map(|n| n.paused).unwrap_or(false);
+        let paused = match playing {
+            Some(p) => !p,
+            None => !shown_paused,
+        };
+        self.party_arrive_paused.set(paused.then(|| Instant::now() + MOVE_HOLD));
+        self.remote_edit(|v| {
+            if let Some(n) = v.now.as_mut() {
+                n.paused = paused;
+            }
+            v.pending.paused = Some(paused);
+        });
+        true
+    }
+
     pub fn remote_toggle(self: &Rc<Self>) -> bool {
         if self.target.borrow().is_none() {
             return false;
+        }
+        if self.arriving_set_playing(None) {
+            return true;
         }
         if self.remote_view.borrow().stopped {
             self.resume_on_target();
@@ -1127,6 +1152,9 @@ impl App {
     pub fn remote_set_playing(self: &Rc<Self>, playing: bool) -> bool {
         if self.target.borrow().is_none() {
             return false;
+        }
+        if self.arriving_set_playing(Some(playing)) {
+            return true;
         }
         if playing && self.remote_view.borrow().stopped {
             self.resume_on_target();
@@ -1275,6 +1303,7 @@ impl App {
     pub fn party_pick(self: &Rc<Self>, id: String) {
         self.party_picks.set(self.party_picks.get() + 1);
         self.party_coming_here.set(false);
+        self.party_arrive_paused.set(None);
         // A move under way holds the target for longer: a press meanwhile must not cut that short.
         if self.party_moving.borrow().is_none() {
             self.party_hold.set(Some(Instant::now() + Duration::from_secs(5)));
@@ -1980,6 +2009,7 @@ impl App {
             return;
         }
         self.party_coming_here.set(false);
+        self.party_arrive_paused.set(None);
         if moving {
             *self.party_moving.borrow_mut() = None;
         }

@@ -259,6 +259,8 @@ pub struct App {
     /// This computer was picked: until the music plays here, the device it is leaving is
     /// still shown, but what is put on meanwhile plays here.
     pub party_coming_here: Cell<bool>,
+    /// Paused while the music was still on its way here: it arrives paused (until then).
+    pub party_arrive_paused: Cell<Option<std::time::Instant>>,
     /// Music another device sent here, still loading: what it is (as it was shown), for a pick
     /// of another device meanwhile to move on.
     pub party_incoming: RefCell<Option<Option<crate::party::NowPlaying>>>,
@@ -788,6 +790,7 @@ impl App {
             party_skip_move: Cell::new(None),
             party_move_landed: Cell::new(false),
             party_coming_here: Cell::new(false),
+            party_arrive_paused: Cell::new(None),
             party_incoming: RefCell::new(None),
             party_socket: RefCell::new(None),
             party_socket_up: Default::default(),

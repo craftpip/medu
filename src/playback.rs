@@ -938,6 +938,14 @@ impl App {
     pub(crate) fn playing_changed(&self) {
         // A station wanted on while it can't be reached shows as playing: Pause stops the tries.
         let playing = self.q.borrow().playing || self.fm_waiting();
+        if playing && self.target.borrow().is_none() {
+            if let Some(until) = self.party_arrive_paused.take() {
+                if until > std::time::Instant::now() {
+                    // Paused while it was on its way here: it stops as it comes in.
+                    slint::Timer::single_shot(std::time::Duration::ZERO, || crate::app::with_app(|app| app.set_playing(false)));
+                }
+            }
+        }
         if self.target.borrow().is_none() {
             self.each_player(|p| p.set_playing(playing));
             if let Some(t) = self.tray.borrow().as_ref() {
