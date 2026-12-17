@@ -251,6 +251,11 @@ pub struct App {
     /// When music was last put on here (unix seconds): a station asked of this device before
     /// then is not tuned in to.
     pub party_played: Cell<f64>,
+    /// Music was played here while a move here was still on its way: the move's own Play,
+    /// should it come after all, gives way to it (until then).
+    pub party_skip_move: Cell<Option<std::time::Instant>>,
+    /// The move here under way has already arrived (its Play came).
+    pub party_move_landed: Cell<bool>,
     pub party_socket: RefCell<Option<tokio::task::JoinHandle<()>>>,
     pub party_socket_up: Arc<std::sync::atomic::AtomicBool>,
     /// The active device's queue while following it, and what it was fetched for.
@@ -774,6 +779,8 @@ impl App {
             party_moving: RefCell::new(None),
             party_picks: Cell::new(0),
             party_played: Cell::new(0.0),
+            party_skip_move: Cell::new(None),
+            party_move_landed: Cell::new(false),
             party_socket: RefCell::new(None),
             party_socket_up: Default::default(),
             remote_queue: RefCell::new((Vec::new(), None)),

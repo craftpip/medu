@@ -1473,6 +1473,7 @@ impl App {
             (q.0.clone(), shown, self.remote_view.borrow().position())
         };
         *self.party_moving.borrow_mut() = Some(String::new());
+        self.party_move_landed.set(false);
         self.party_hold.set(Some(Instant::now() + MOVE_HOLD));
         {
             let mut v = self.remote_view.borrow_mut();
@@ -1952,6 +1953,26 @@ mod tests {
     }
 }
 
+
+impl App {
+    /// Music is being put on here (a song, a mix, a station). If this computer was picked a
+    /// moment ago and the music is still on its way, that pick is what counts: it plays here,
+    /// not on the device the music is leaving, and the moved music gives way when it comes
+    /// (2026-12-17 18:20:01 a song played 0.3 s after picking this computer went to the moto).
+    pub fn claim_here(self: &Rc<Self>) {
+        if self.party_moving.borrow().as_deref() != Some("") {
+            return;
+        }
+        *self.party_moving.borrow_mut() = None;
+        self.party_picks.set(self.party_picks.get() + 1);
+        self.party_hold.set(Some(Instant::now() + Duration::from_secs(5)));
+        let station = self.remote_view.borrow().now.as_ref().is_some_and(|n| n.fm.is_some());
+        if !station && !self.party_move_landed.get() {
+            self.party_skip_move.set(Some(Instant::now() + Duration::from_secs(8)));
+        }
+        self.set_target(None);
+    }
+}
 
 pub fn unix_now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)

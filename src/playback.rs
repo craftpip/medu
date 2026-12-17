@@ -274,6 +274,7 @@ impl App {
             self.toast("Nothing to play");
             return;
         }
+        self.claim_here();
         if self.target.borrow().is_some() {
             if force_shuffle {
                 tracks.shuffle(&mut rand::thread_rng());

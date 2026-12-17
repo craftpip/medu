@@ -245,6 +245,13 @@ pub fn handle(app: &Rc<App>, cmd: RemoteCommand) {
         eprintln!("REMOTE {short}");
     }
     let sent_music = matches!(cmd, RemoteCommand::Play { mode: PlayMode::Now, .. });
+    if sent_music && app.party_moving.borrow().as_deref() == Some("") {
+        app.party_move_landed.set(true);
+    }
+    if sent_music && app.party_skip_move.take().is_some_and(|until| until > std::time::Instant::now()) {
+        eprintln!("MĒDU Party: the music moved here gave way to what was played here meanwhile");
+        return;
+    }
     if sent_music {
         // Music sent here plays here: stop controlling the other device.
         app.release_target();

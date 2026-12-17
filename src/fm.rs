@@ -297,6 +297,9 @@ impl App {
     /// `again`: this device is on the station already and wants it heard (a retry, or after
     /// what was on air couldn't be played). It tunes in here, quietly.
     fn fm_tune(self: &Rc<Self>, id: String, again: bool) {
+        if !again {
+            self.claim_here();
+        }
         if let Some(target) = self.remote_target().filter(|_| !again) {
             // Playing on another device: that device changes station, not this one.
             self.toast(format!("Tuning {} in…", target.name));
