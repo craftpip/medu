@@ -1302,8 +1302,6 @@ impl App {
     /// A row of the picker was clicked. `id` "" is this computer.
     pub fn party_pick(self: &Rc<Self>, id: String) {
         self.party_picks.set(self.party_picks.get() + 1);
-        self.party_coming_here.set(false);
-        self.party_arrive_paused.set(None);
         // A move under way holds the target for longer: a press meanwhile must not cut that short.
         if self.party_moving.borrow().is_none() {
             self.party_hold.set(Some(Instant::now() + Duration::from_secs(5)));
@@ -1345,6 +1343,9 @@ impl App {
             return;
         }
         let Some(d) = device else { return };
+        // The music is on its way here from the device shown: picking any device now, that one
+        // too, sends on what is coming (2026-12-17 19:44:32 picking the moto again did nothing).
+        let coming = self.party_coming_here.get() && current.is_some();
         if !d.online {
             // Never pull the music here from a click meant for that device: say why it can't play.
             self.toast(format!("{} is offline. Open MĒDU on it to play there", d.name));
@@ -1354,16 +1355,18 @@ impl App {
             self.toast(format!("{} can't be controlled from here", d.name));
             return;
         }
-        if current.as_ref().map(|t| t.id == d.id).unwrap_or(false) {
+        if !coming && current.as_ref().map(|t| t.id == d.id).unwrap_or(false) {
             return;
         }
-        self.move_to(d, current);
+        self.party_coming_here.set(false);
+        self.party_arrive_paused.set(None);
+        self.move_to(d, current, coming);
     }
 
     /// Picking a device plays the user's music there: what plays (or is paused, or waits in the
     /// queue) here, or on the device being controlled. Only with no music anywhere does it just
     /// take control of the device.
-    fn move_to(self: &Rc<Self>, d: Device, current: Option<Target>) {
+    fn move_to(self: &Rc<Self>, d: Device, current: Option<Target>, coming: bool) {
         let Some(c) = self.online() else { return };
         let own = self.own_device_id();
         enum From {
@@ -1378,6 +1381,17 @@ impl App {
             Nothing,
         }
         let (from, moving) = match &current {
+            Some(_) if coming => {
+                // It moves on from here, as the server has it, and must not start here when it
+                // comes: not its Play, nor the station asked of this computer.
+                let shown = self.remote_view.borrow().now.clone();
+                if shown.as_ref().is_some_and(|n| n.fm.is_some()) {
+                    self.party_played.set(unix_now());
+                } else {
+                    self.party_skip_move.set(Some(Instant::now() + Duration::from_secs(8)));
+                }
+                (From::Here { was_playing: false }, shown.map(|n| NowPlaying { paused: false, ..n }))
+            }
             Some(t) => {
                 let now = self.remote_view.borrow().now.clone();
                 match now {
@@ -1518,6 +1532,8 @@ impl App {
         *self.party_moving.borrow_mut() = Some(String::new());
         self.party_move_landed.set(false);
         self.party_coming_here.set(true);
+        self.party_arrive_paused.set(None);
+        let pick = self.party_picks.get();
         self.party_hold.set(Some(Instant::now() + MOVE_HOLD));
         {
             let mut v = self.remote_view.borrow_mut();
@@ -1535,14 +1551,16 @@ impl App {
             if app.party_moving.borrow().as_deref() == Some("") {
                 *app.party_moving.borrow_mut() = None;
             }
+            if app.party_picks.get() != pick {
+                return;   // Another device was picked, or music put on here, meanwhile.
+            }
             match r {
                 Some(Ok(())) => {
                     app.party_hold.set(Some(Instant::now() + AFTER_MOVE));
                     // The server's Play normally arrives here before its answer does. If it got
                     // lost (the control socket was down), play what moved here ourselves; never
                     // after another pick since (it would start the music here again).
-                    let pick = app.party_picks.get();
-                    app.task(|app| async move {
+                    app.task(move |app| async move {
                         app.bg(async { tokio::time::sleep(AFTER_MOVE).await }).await;
                         let waiting = app.party_picks.get() == pick
                             && app.remote_target().is_some_and(|x| x.id == t.id)
