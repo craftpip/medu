@@ -507,8 +507,9 @@ impl App {
             self.q.borrow().playing
         };
         let pos = if self.target.borrow().is_some() { self.remote_view.borrow().position() } else { self.q.borrow().position };
-        format!("PARTY target={t:?} shows={shown:?} playing={playing} pos={pos:.1} moving={:?} local_loaded={}",
-            self.party_moving.borrow(), self.q.borrow().loaded)
+        format!("PARTY target={t:?} shows={shown:?} playing={playing} pos={pos:.1} moving={:?} local_loaded={} devices={} socket={}",
+            self.party_moving.borrow(), self.q.borrow().loaded, self.devices.borrow().len(),
+            self.party_socket_up.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     pub fn party_available(&self) -> bool {
@@ -1271,6 +1272,7 @@ impl App {
 
     /// A row of the picker was clicked. `id` "" is this computer.
     pub fn party_pick(self: &Rc<Self>, id: String) {
+        self.party_picks.set(self.party_picks.get() + 1);
         // A move under way holds the target for longer: a press meanwhile must not cut that short.
         if self.party_moving.borrow().is_none() {
             self.party_hold.set(Some(Instant::now() + Duration::from_secs(5)));
@@ -1492,10 +1494,14 @@ impl App {
                 Some(Ok(())) => {
                     app.party_hold.set(Some(Instant::now() + AFTER_MOVE));
                     // The server's Play normally arrives here before its answer does. If it got
-                    // lost (the control socket was down), play what moved here ourselves.
+                    // lost (the control socket was down), play what moved here ourselves; never
+                    // after another pick since (it would start the music here again).
+                    let pick = app.party_picks.get();
                     app.task(|app| async move {
                         app.bg(async { tokio::time::sleep(AFTER_MOVE).await }).await;
-                        let waiting = app.remote_target().is_some_and(|x| x.id == t.id) && !app.q.borrow().loaded;
+                        let waiting = app.party_picks.get() == pick
+                            && app.remote_target().is_some_and(|x| x.id == t.id)
+                            && !app.q.borrow().loaded;
                         if waiting {
                             let (tracks, index, position) = snapshot;
                             app.set_target(None);
