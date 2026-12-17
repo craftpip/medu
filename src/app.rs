@@ -248,6 +248,9 @@ pub struct App {
     pub party_moving: RefCell<Option<String>>,
     /// Counts picks in the device picker: what a pick left to do later is dropped after another.
     pub party_picks: Cell<u64>,
+    /// When music was last put on here (unix seconds): a station asked of this device before
+    /// then is not tuned in to.
+    pub party_played: Cell<f64>,
     pub party_socket: RefCell<Option<tokio::task::JoinHandle<()>>>,
     pub party_socket_up: Arc<std::sync::atomic::AtomicBool>,
     /// The active device's queue while following it, and what it was fetched for.
@@ -770,6 +773,7 @@ impl App {
             party_hold: Cell::new(None),
             party_moving: RefCell::new(None),
             party_picks: Cell::new(0),
+            party_played: Cell::new(0.0),
             party_socket: RefCell::new(None),
             party_socket_up: Default::default(),
             remote_queue: RefCell::new((Vec::new(), None)),

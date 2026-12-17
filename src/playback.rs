@@ -282,6 +282,7 @@ impl App {
             return;
         }
         self.keep_place();
+        self.played_here();
         self.stop_radio();
         let mut index = start.min(tracks.len() - 1);
         {
@@ -1029,6 +1030,15 @@ impl App {
         self.radio_refill();
     }
 
+    /// Music was put on here (by the listener, or sent from another device): a station still
+    /// tuning in here gives way, and a station moved here before now is not tuned in to after
+    /// all (2026-12-17 18:15: a song played 0.3 s after a station moved here, then the station
+    /// came in over it).
+    pub fn played_here(&self) {
+        self.tuner.asked_for.set(self.tuner.asked_for.get() + 1);
+        self.party_played.set(crate::party::unix_now());
+    }
+
     pub fn stop_radio(&self) {
         // A new queue leaves an FM station too.
         self.stop_fm();
@@ -1288,6 +1298,7 @@ impl App {
             return;
         }
         self.keep_place();
+        self.played_here();
         self.stop_radio();
         let index = index.min(tracks.len() - 1);
         {

@@ -581,8 +581,8 @@ impl App {
         if let Some((station, request, at)) = devices.iter().find(|d| d.id == own).and_then(|d| d.tune.clone()) {
             let new = TUNED.with(|t| t.borrow_mut().insert(request));
             // Only a fresh request: one a restart finds still listed was meant for before.
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-            if new && (now - at).abs() < 20.0 {
+            let now = unix_now();
+            if new && (now - at).abs() < 20.0 && at > self.party_played.get() {
                 self.set_target(None);
                 if !self.fm_reread(&station) {
                     self.tune_fm(station);
@@ -1952,3 +1952,7 @@ mod tests {
     }
 }
 
+
+pub fn unix_now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
