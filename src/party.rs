@@ -606,6 +606,9 @@ impl App {
         }
         let current = self.remote_target();
         let held = self.party_hold.get().map(|t| t > Instant::now()).unwrap_or(false);
+        if held {
+            self.party_look_again();
+        }
         let next = if held {
             // Just picked a device: the server needs a moment to catch up.
             current.as_ref().map(|t| t.id.clone())
@@ -657,6 +660,20 @@ impl App {
             Some(Sent::Gone) => self.party_bring_back(),
             _ => {}
         }
+    }
+
+    /// A list that came during the hold after a pick was not followed, and the server only sends
+    /// another when something changes: look again as soon as the hold is over.
+    fn party_look_again(self: &Rc<Self>) {
+        let Some(until) = self.party_hold.get() else { return };
+        if self.party_hold_timer.running() {
+            return;
+        }
+        let left = until.saturating_duration_since(Instant::now()) + Duration::from_millis(50);
+        self.party_hold_timer.start(slint::TimerMode::SingleShot, left, || with_app(|app| {
+            // Held anew meanwhile (another pick): its list starts this again.
+            app.party_refresh();
+        }));
     }
 
     /// The device the music was just sent to went away (its app closed, the phone slept) before
@@ -1392,7 +1409,7 @@ impl App {
         if id.is_empty() {
             match current {
                 Some(t) => self.move_here(t),
-                None => {}
+                None => self.keep_here(),
             }
             return;
         }
@@ -1567,6 +1584,27 @@ impl App {
                     app.toast(format!("Could not move the music to {name}: {}", crate::app::root_cause(&e)));
                 }
                 None => {}
+            }
+            app.party_refresh();
+        });
+    }
+
+    /// "This computer" picked while it is the one shown playing. Another device may be taking the
+    /// music at this very moment, unseen here yet: the server knows, and gives it back. Where it
+    /// never left, the server says so (409) and nothing changes.
+    fn keep_here(self: &Rc<Self>) {
+        let own = self.own_device_id();
+        let taken = self.devices.borrow().iter().any(|d| d.active && d.id != own && d.now.is_some());
+        // Put on here a moment ago: the server may not have heard yet, and would bring the other
+        // device's older music instead.
+        let fresh = unix_now() - self.party_played.get() < 3.0;
+        if fresh || (!self.q.borrow().playing && !taken) {
+            return;
+        }
+        let Some(c) = self.online() else { return };
+        self.task(|app| async move {
+            if let Some(Err(e)) = app.bg(async move { c.transfer(&own, None).await }).await {
+                eprintln!("MĒDU Party: kept here: {}", crate::app::root_cause(&e));
             }
             app.party_refresh();
         });

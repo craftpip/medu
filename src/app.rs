@@ -254,6 +254,7 @@ pub struct App {
     pub party_sent_at: Cell<Option<std::time::Instant>>,
     /// The device this computer's own music was sent to, until it is seen playing there.
     pub party_sent_to: RefCell<Option<String>>,
+    pub party_hold_timer: slint::Timer,
     /// Playback reports, sent one after the other.
     pub reports: std::cell::OnceCell<tokio::sync::mpsc::UnboundedSender<crate::playback::Report>>,
     /// When music was last put on here (unix seconds): a station asked of this device before
@@ -797,6 +798,7 @@ impl App {
             party_tuning_view: RefCell::new(None),
             party_sent_at: Cell::new(None),
             party_sent_to: RefCell::new(None),
+            party_hold_timer: Default::default(),
             reports: Default::default(),
             party_played: Cell::new(0.0),
             party_skip_move: Cell::new(None),
