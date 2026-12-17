@@ -67,6 +67,8 @@ pub struct Device {
     /// A station this device has been asked to tune in to: (station id, request id, when,
     /// in Unix seconds).
     pub tune: Option<(String, String, f64)>,
+    /// That station was paused on its way there: it arrives paused.
+    pub tune_paused: bool,
 }
 
 impl Device {
@@ -134,6 +136,7 @@ pub fn parse_devices(json: &str) -> Result<Vec<Device>> {
                 now: now_playing(&d["now_playing"]),
                 resume: now_playing(&d["resume"]),
                 tune: d["tune"]["station_id"].as_str().zip(d["tune"]["request"].as_str()).map(|(s, r)| (s.to_string(), r.to_string(), d["tune"]["at"].as_f64().unwrap_or(0.0))),
+                tune_paused: d["tune"]["paused"].as_bool().unwrap_or(false),
                 last_seen: d["last_seen"].as_f64().unwrap_or(0.0),
                 active: d["active"].as_bool().unwrap_or(false),
                 shuffle: d["shuffle"].as_bool().unwrap_or(false),
@@ -428,7 +431,9 @@ pub fn merge_view(old: &RemoteView, new: RemoteView, now: Instant) -> RemoteView
     let mut p = if old.pending.until.map(|u| u > now).unwrap_or(false) { old.pending.clone() } else { Pending::default() };
     let new_track = new.now.as_ref().map(|n| n.track.id.clone());
     if let Some(want) = &p.track {
-        if new_track.as_ref() == Some(want) {
+        // A stopped device shows what it played last, even when that is the same music: it
+        // hasn't come there yet (a pause meanwhile was sent as "play it there" again).
+        if new_track.as_ref() == Some(want) && !new.stopped {
             p.track = None;
         } else {
             // A report from before the device switched track: keep what we show.
@@ -578,6 +583,7 @@ impl App {
     pub fn party_update(self: &Rc<Self>, devices: Vec<Device>) {
         // A station moved here from another device: tune in, here.
         let own = self.own_device_id();
+        let paused = devices.iter().any(|d| d.id == own && d.tune_paused);
         if let Some((station, request, at)) = devices.iter().find(|d| d.id == own).and_then(|d| d.tune.clone()) {
             let new = TUNED.with(|t| t.borrow_mut().insert(request));
             // Only a fresh request: one a restart finds still listed was meant for before.
@@ -585,6 +591,9 @@ impl App {
             if new && (now - at).abs() < 20.0 && at > self.party_played.get() {
                 self.party_coming_here.set(false);
                 self.set_target(None);
+                if paused {
+                    self.party_arrive_paused.set(Some(Instant::now() + MOVE_HOLD));
+                }
                 if !self.fm_reread(&station) {
                     self.tune_fm(station);
                 }
@@ -1129,6 +1138,14 @@ impl App {
         true
     }
 
+    /// Paused (or played) from another device while music sent here is still loading, or a
+    /// station still tuning in: it arrives as asked.
+    pub fn arriving_from_remote(&self, paused: bool) {
+        if self.party_incoming.borrow().is_some() || self.tuner_tuning_in() {
+            self.party_arrive_paused.set(paused.then(|| Instant::now() + MOVE_HOLD));
+        }
+    }
+
     pub fn remote_toggle(self: &Rc<Self>) -> bool {
         if self.target.borrow().is_none() {
             return false;
@@ -1140,12 +1157,16 @@ impl App {
             self.resume_on_target();
             return true;
         }
+        // Said outright, not as "the other one": the device may not have the music yet, so what
+        // it would switch from is not what is shown here.
+        let mut paused = true;
         self.remote_edit(|v| {
             if let Some(n) = v.now.as_mut() {
                 n.paused = !n.paused;
+                paused = n.paused;
             }
         });
-        self.remote_command("play_pause", serde_json::json!({}));
+        self.remote_command(if paused { "pause" } else { "resume" }, serde_json::json!({}));
         true
     }
 
@@ -1955,6 +1976,10 @@ mod tests {
             // And the clock keeps going from where the music left off.
             assert!((v.position_at(at) - (40.0 + s)).abs() < 0.6, "{s} s: {}", v.position_at(at));
         }
+        // Stopped on the very same song: that is still not it playing there.
+        let same = RemoteView::of(&Device { now: None, last_state: Some(v.now.clone().unwrap()), ..d.clone() });
+        v = merge_view(&v, same, t0 + Duration::from_secs(9));
+        assert!(!v.stopped && !v.now.as_ref().unwrap().paused && v.pending.track.is_some());
         // The device stopped in between (no now_playing, its last state from before): still ours.
         let stopped = RemoteView::of(&Device { now: None, last_state: playing("old", 200.0, true), ..d.clone() });
         v = merge_view(&v, stopped, t0 + Duration::from_secs(10));
