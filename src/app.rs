@@ -1635,12 +1635,21 @@ impl App {
         let Some(c) = self.online() else { return };
         self.task(|app| async move {
             let c2 = c.clone();
-            let Some(found) = app.bg(async move { c2.medu_probe().await }).await else { return };
+            let answer = app.bg(async move { c2.medu_probe().await }).await.flatten();
             // The client may have been replaced (sign-out, new sign-in) meanwhile.
-            let current = app.client.borrow().as_ref().map(|x| std::sync::Arc::ptr_eq(&x.medu, &c.medu)).unwrap_or(false);
-            if !current {
+            let current = || app.client.borrow().as_ref().map(|x| std::sync::Arc::ptr_eq(&x.medu, &c.medu)).unwrap_or(false);
+            if !current() {
                 return;
             }
+            let Some(found) = answer else {
+                // No answer yet (it is down, slow or restarting): asked again until there is one,
+                // or Party, radio and mixes would be off until MĒDU is started again.
+                app.bg(async { tokio::time::sleep(std::time::Duration::from_secs(3)).await }).await;
+                if current() {
+                    app.probe_medu();
+                }
+                return;
+            };
             let prefs = app.ui.global::<Prefs>();
             let changed = prefs.get_medu_server() != found;
             prefs.set_medu_server(found);

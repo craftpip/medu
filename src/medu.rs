@@ -289,32 +289,35 @@ pub fn looks_like_vibe(query: &str) -> bool {
     query.split_whitespace().count() >= 3
 }
 
+/// What an answer to the MĒDU Server probe says: Some(whether it is one), or None when it says
+/// nothing yet (a proxy in front of a server that is down, or one still starting).
+fn probe_answer(status: u16, body: Option<&str>) -> Option<bool> {
+    if status >= 500 || status == 408 || status == 429 {
+        return None;
+    }
+    let Some(v) = body.and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok()) else { return Some(false) };
+    match v["status"].as_str() {
+        Some("ready") => Some(true),
+        Some(_) => None,
+        None => Some(false),
+    }
+}
+
 impl Client {
     /// Whether the server answered the MĒDU Server probe.
     pub fn medu(&self) -> bool {
         self.medu.load(Ordering::Relaxed)
     }
 
-    /// Ask whether this server is a MĒDU Server, and remember the answer.
-    pub async fn medu_probe(&self) -> bool {
-        let found = async {
-            let r = self
-                .http()
-                .get(self.backend_url("/ready"))
-                .timeout(Duration::from_secs(2))
-                .send()
-                .await
-                .ok()?;
-            if !r.status().is_success() {
-                return None;
-            }
-            let v: serde_json::Value = r.json().await.ok()?;
-            Some(v["status"] == "ready")
-        }
-        .await
-        .unwrap_or(false);
+    /// Ask whether this server is a MĒDU Server, and remember the answer. None when it gave no
+    /// answer to go by (unreachable, slow, restarting): to be asked again, never taken as "no".
+    pub async fn medu_probe(&self) -> Option<bool> {
+        let r = self.http().get(self.backend_url("/ready")).timeout(Duration::from_secs(8)).send().await.ok()?;
+        let status = r.status().as_u16();
+        let body = if r.status().is_success() { Some(r.text().await.ok()?) } else { None };
+        let found = probe_answer(status, body.as_deref())?;
         self.medu.store(found, Ordering::Relaxed);
-        found
+        Some(found)
     }
 
     fn backend_url(&self, path: &str) -> String {
@@ -685,5 +688,21 @@ mod tests {
         assert!(!looks_like_vibe("daft punk"));
         assert!(looks_like_vibe("calm instrumental piano"));
         assert!(looks_like_vibe("  rainy   night  jazz "));
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::probe_answer;
+
+    #[test]
+    fn a_server_that_is_down_or_starting_is_asked_again() {
+        assert_eq!(probe_answer(502, None), None);
+        assert_eq!(probe_answer(503, None), None);
+        assert_eq!(probe_answer(200, Some(r#"{"status":"starting"}"#)), None);
+        assert_eq!(probe_answer(200, Some(r#"{"status":"ready"}"#)), Some(true));
+        // A plain Jellyfin server: no such page, or its web page instead.
+        assert_eq!(probe_answer(404, None), Some(false));
+        assert_eq!(probe_answer(200, Some("<html></html>")), Some(false));
     }
 }
