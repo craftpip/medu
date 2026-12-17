@@ -156,6 +156,35 @@ impl Queue {
     }
 }
 
+pub type Report = (crate::jellyfin::Client, &'static str, crate::jellyfin::PlayState);
+
+/// Send playback reports in order. A slow one doesn't pile up the rest: of several progress
+/// reports waiting only the last says anything, and none holds the line for more than 5 s.
+async fn send_reports(mut rx: tokio::sync::mpsc::UnboundedReceiver<Report>) {
+    let mut waiting = std::collections::VecDeque::new();
+    loop {
+        if waiting.is_empty() {
+            match rx.recv().await {
+                Some(r) => waiting.push_back(r),
+                None => return,
+            }
+        }
+        while let Ok(r) = rx.try_recv() {
+            waiting.push_back(r);
+        }
+        let (c, event, state) = waiting.pop_front().expect("not empty");
+        if outdated(event, waiting.iter().map(|r| r.1)) {
+            continue;
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(5), c.report(event, &state)).await;
+    }
+}
+
+/// A progress report with a newer report waiting behind it.
+fn outdated(event: &str, mut behind: impl Iterator<Item = &'static str>) -> bool {
+    event == "/Progress" && behind.next().is_some()
+}
+
 impl App {
     // ------------------------------------------------------------ engine requests
 
@@ -1276,9 +1305,14 @@ impl App {
         state.track_id = id.to_string();
         state.position = position;
         state.paused = paused;
-        self.rt.spawn(async move {
-            let _ = c.report(event, &state).await;
+        // One after the other, as they happened: sent side by side, a "stopped" overtook the
+        // "started" before it, and the server had this silent computer playing (2026-12-17 21:20).
+        let queue = self.reports.get_or_init(|| {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            self.rt.spawn(send_reports(rx));
+            tx
         });
+        let _ = queue.send((c, event, state));
     }
 
     /// Report soon after a change other devices should see (seek, volume, queue…),
@@ -1659,6 +1693,21 @@ pub fn queue_shift(old: &(Option<String>, Vec<String>), new: &(Option<String>, V
         }
     }
     0
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::outdated;
+
+    #[test]
+    fn only_progress_gives_way_to_newer_reports() {
+        assert!(outdated("/Progress", ["/Progress"].into_iter()));
+        assert!(outdated("/Progress", ["/Stopped"].into_iter()));
+        assert!(!outdated("/Progress", [].into_iter()));
+        // Starts and stops count plays: each is sent, in order.
+        assert!(!outdated("", ["/Stopped"].into_iter()));
+        assert!(!outdated("/Stopped", [""].into_iter()));
+    }
 }
 
 #[cfg(test)]

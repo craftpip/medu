@@ -248,6 +248,12 @@ pub struct App {
     pub party_moving: RefCell<Option<String>>,
     /// Counts picks in the device picker: what a pick left to do later is dropped after another.
     pub party_picks: Cell<u64>,
+    /// The station moved here, as the device it left showed it, while it tunes in here.
+    pub party_tuning_view: RefCell<Option<crate::party::NowPlaying>>,
+    /// When music was last sent to another device: until it reports, only the server knows it has it.
+    pub party_sent_at: Cell<Option<std::time::Instant>>,
+    /// Playback reports, sent one after the other.
+    pub reports: std::cell::OnceCell<tokio::sync::mpsc::UnboundedSender<crate::playback::Report>>,
     /// When music was last put on here (unix seconds): a station asked of this device before
     /// then is not tuned in to.
     pub party_played: Cell<f64>,
@@ -786,6 +792,9 @@ impl App {
             party_hold: Cell::new(None),
             party_moving: RefCell::new(None),
             party_picks: Cell::new(0),
+            party_tuning_view: RefCell::new(None),
+            party_sent_at: Cell::new(None),
+            reports: Default::default(),
             party_played: Cell::new(0.0),
             party_skip_move: Cell::new(None),
             party_move_landed: Cell::new(false),

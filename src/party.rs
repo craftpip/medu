@@ -590,6 +590,7 @@ impl App {
             let now = unix_now();
             if new && (now - at).abs() < 20.0 && at > self.party_played.get() {
                 self.party_coming_here.set(false);
+                *self.party_tuning_view.borrow_mut() = self.remote_view.borrow().now.clone().filter(|n| n.fm.is_some());
                 self.set_target(None);
                 if paused {
                     self.party_arrive_paused.set(Some(Instant::now() + MOVE_HOLD));
@@ -1425,7 +1426,8 @@ impl App {
                 // and stops tuning in here (2026-12-17 19:06:55 an old song went instead).
                 self.tuner_call_off();
                 self.toast_clear_busy();
-                (From::Here { was_playing: false }, None)
+                let shown = self.party_tuning_view.borrow_mut().take();
+                (From::Here { was_playing: false }, shown.map(|n| NowPlaying { paused: false, ..n }))
             }
             None if !self.q.borrow().loaded && self.party_incoming.borrow().is_some() => {
                 // Music sent here is still loading: that is what moves on (the server knows it).
@@ -1468,6 +1470,7 @@ impl App {
             }
             _ => false,
         };
+        self.party_sent_at.set(Some(Instant::now()));
         *self.party_moving.borrow_mut() = Some(d.id.clone());
         self.party_hold.set(Some(Instant::now() + MOVE_HOLD));
         self.set_target(Some(Target { id: d.id.clone(), name: d.name.clone() }));
@@ -1540,11 +1543,14 @@ impl App {
         let Some(c) = self.online() else { return };
         let own = self.own_device_id();
         let now = self.remote_view.borrow().now.clone();
-        let Some(n) = now else {
+        // Music sent there a moment ago that it hasn't reported yet comes back all the same
+        // (2026-12-17 21:07:49: the pick was dropped, as if there was nothing to bring).
+        let just_sent = self.party_sent_at.get().is_some_and(|at| at.elapsed() < MOVE_HOLD);
+        if now.is_none() && !just_sent {
             self.party_hold.set(Some(Instant::now() + Duration::from_secs(5)));
             self.set_target(None);
             return;
-        };
+        }
         let snapshot = {
             let q = self.remote_queue.borrow();
             let shown = self.remote_display_index();
@@ -1556,7 +1562,7 @@ impl App {
         self.party_arrive_paused.set(None);
         let pick = self.party_picks.get();
         self.party_hold.set(Some(Instant::now() + MOVE_HOLD));
-        {
+        if let Some(n) = now {
             let mut v = self.remote_view.borrow_mut();
             let pos = v.position();
             v.pending = Pending { track: Some(n.track.id.clone()), paused: Some(false), until: Some(Instant::now() + MOVE_HOLD), ..Default::default() };
