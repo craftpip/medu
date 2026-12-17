@@ -69,6 +69,8 @@ pub struct Device {
     pub tune: Option<(String, String, f64)>,
     /// That station was paused on its way there: it arrives paused.
     pub tune_paused: bool,
+    /// The music shown there is still on its way to it.
+    pub switching: bool,
 }
 
 impl Device {
@@ -136,6 +138,7 @@ pub fn parse_devices(json: &str) -> Result<Vec<Device>> {
                 now: now_playing(&d["now_playing"]),
                 resume: now_playing(&d["resume"]),
                 tune: d["tune"]["station_id"].as_str().zip(d["tune"]["request"].as_str()).map(|(s, r)| (s.to_string(), r.to_string(), d["tune"]["at"].as_f64().unwrap_or(0.0))),
+                switching: d["switching"].as_bool().unwrap_or(false),
                 tune_paused: d["tune"]["paused"].as_bool().unwrap_or(false),
                 last_seen: d["last_seen"].as_f64().unwrap_or(0.0),
                 active: d["active"].as_bool().unwrap_or(false),
@@ -644,8 +647,37 @@ impl App {
                 }
             }
         }
+        // Not while the server is still being told: the device shows its old music until then.
+        let told = self.party_moving.borrow().is_none();
+        let sent = self.party_sent_to.borrow().as_ref().filter(|_| told).map(|id| sent_music(&devices, id));
         *self.devices.borrow_mut() = devices;
         self.party_rows();
+        match sent {
+            Some(Sent::Landed) => *self.party_sent_to.borrow_mut() = None,
+            Some(Sent::Gone) => self.party_bring_back(),
+            _ => {}
+        }
+    }
+
+    /// The device the music was just sent to went away (its app closed, the phone slept) before
+    /// playing it: the music plays on here, instead of nowhere. A moment's grace first, for a
+    /// connection that only blinked.
+    fn party_bring_back(self: &Rc<Self>) {
+        let pick = self.party_picks.get();
+        self.task(move |app| async move {
+            app.bg(async { tokio::time::sleep(Duration::from_secs(2)).await }).await;
+            let Some(id) = app.party_sent_to.borrow().clone() else { return };
+            let gone = matches!(sent_music(&app.devices.borrow(), &id), Sent::Gone);
+            let recent = app.party_sent_at.get().is_some_and(|at| at.elapsed() < MOVE_HOLD);
+            if !gone || app.party_picks.get() != pick || app.party_moving.borrow().is_some() {
+                return;
+            }
+            *app.party_sent_to.borrow_mut() = None;
+            let Some(t) = app.remote_target().filter(|t| t.id == id && recent) else { return };
+            let name = t.name.clone();
+            app.move_here(t);
+            app.toast(format!("{name} went away before it could play. The music stays here"));
+        });
     }
 
     /// The picker's rows: this computer first, then the other devices as the server ordered them.
@@ -1471,6 +1503,10 @@ impl App {
             _ => false,
         };
         self.party_sent_at.set(Some(Instant::now()));
+        *self.party_sent_to.borrow_mut() = match &from {
+            From::Here { .. } | From::Queue { .. } => Some(d.id.clone()),
+            _ => None,
+        };
         *self.party_moving.borrow_mut() = Some(d.id.clone());
         self.party_hold.set(Some(Instant::now() + MOVE_HOLD));
         self.set_target(Some(Target { id: d.id.clone(), name: d.name.clone() }));
@@ -1541,6 +1577,7 @@ impl App {
     /// sends here takes over from there.
     fn move_here(self: &Rc<Self>, t: Target) {
         let Some(c) = self.online() else { return };
+        *self.party_sent_to.borrow_mut() = None;
         let own = self.own_device_id();
         let now = self.remote_view.borrow().now.clone();
         // Music sent there a moment ago that it hasn't reported yet comes back all the same
@@ -1648,6 +1685,27 @@ thread_local! {
     static TUNED: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(Default::default());
 }
 
+/// What became of music sent to a device.
+#[derive(Debug, PartialEq)]
+enum Sent {
+    /// Still on its way there.
+    Coming,
+    /// The device plays it (or has it, paused).
+    Landed,
+    /// The device is no longer there to play it.
+    Gone,
+}
+
+fn sent_music(devices: &[Device], id: &str) -> Sent {
+    match devices.iter().find(|d| d.id == id) {
+        Some(d) if !d.selectable() => Sent::Gone,
+        None => Sent::Gone,
+        // The server shows the music there from the moment it is sent: that is not it playing.
+        Some(d) if d.now.is_some() && !d.switching => Sent::Landed,
+        Some(_) => Sent::Coming,
+    }
+}
+
 /// `http://host` → `ws://host/backend/v1/devices/socket`.
 fn devices_socket_url(server: &str) -> String {
     let base = server.trim_end_matches('/');
@@ -1720,6 +1778,19 @@ async fn devices_socket(c: Client, up: std::sync::Arc<std::sync::atomic::AtomicB
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn music_sent_to_a_device_that_goes_away_is_known_to_be_lost() {
+        let list = |body: &str| parse_devices(&format!(r#"{{"devices":[{body}]}}"#)).unwrap();
+        let moto = |rest: &str| format!(r#"{{"device_id":"m","name":"Moto","client":"MEDU",{rest}}}"#);
+        let song = r#""now_playing":{"track":{"id":"a","name":"A"},"paused":false,"position_seconds":1}"#;
+        let on = r#""online":true,"controllable":true"#;
+        assert_eq!(sent_music(&list(&moto(&format!("{on},{song},\"switching\":true"))), "m"), Sent::Coming);
+        assert_eq!(sent_music(&list(&moto(on)), "m"), Sent::Coming);
+        assert_eq!(sent_music(&list(&moto(&format!("{on},{song}"))), "m"), Sent::Landed);
+        assert_eq!(sent_music(&list(&moto(r#""online":false,"controllable":false"#)), "m"), Sent::Gone);
+        assert_eq!(sent_music(&[], "m"), Sent::Gone);
+    }
 
     #[test]
     fn a_device_on_a_station_is_live() {
