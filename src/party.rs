@@ -69,6 +69,8 @@ pub struct Device {
     pub tune: Option<(String, String, f64)>,
     /// That station was paused on its way there: it arrives paused.
     pub tune_paused: bool,
+    /// Only that station's schedule changed (the studio): nothing to start playing for.
+    pub tune_reread: bool,
     /// The music shown there is still on its way to it.
     pub switching: bool,
 }
@@ -139,6 +141,7 @@ pub fn parse_devices(json: &str) -> Result<Vec<Device>> {
                 resume: now_playing(&d["resume"]),
                 tune: d["tune"]["station_id"].as_str().zip(d["tune"]["request"].as_str()).map(|(s, r)| (s.to_string(), r.to_string(), d["tune"]["at"].as_f64().unwrap_or(0.0))),
                 switching: d["switching"].as_bool().unwrap_or(false),
+                tune_reread: d["tune"]["reread"].as_bool().unwrap_or(false),
                 tune_paused: d["tune"]["paused"].as_bool().unwrap_or(false),
                 last_seen: d["last_seen"].as_f64().unwrap_or(0.0),
                 active: d["active"].as_bool().unwrap_or(false),
@@ -591,7 +594,11 @@ impl App {
             let new = TUNED.with(|t| t.borrow_mut().insert(request));
             // Only a fresh request: one a restart finds still listed was meant for before.
             let now = unix_now();
-            if new && (now - at).abs() < 20.0 && at > self.party_played.get() {
+            let reread = devices.iter().any(|d| d.id == own && d.tune_reread);
+            if new && reread {
+                // Played here, its schedule is read anew; paused, it stays paused.
+                self.fm_reread(&station);
+            } else if new && (now - at).abs() < 20.0 && at > self.party_played.get() {
                 self.party_coming_here.set(false);
                 *self.party_tuning_view.borrow_mut() = self.remote_view.borrow().now.clone().filter(|n| n.fm.is_some());
                 self.set_target(None);
