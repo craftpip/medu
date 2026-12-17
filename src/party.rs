@@ -1212,10 +1212,11 @@ impl App {
         if self.target.borrow().is_some() {
             return false;
         }
-        let held = self.party_arrive_paused.get().is_some_and(|until| until > Instant::now());
-        if !held && self.party_incoming.borrow().is_none() && !self.tuner_tuning_in() {
+        // Once it is here, play and pause are the ordinary ones again.
+        if self.party_incoming.borrow().is_none() && !self.fm_coming() {
             return false;
         }
+        let held = self.party_arrive_paused.get().is_some_and(|until| until > Instant::now());
         let paused = match playing {
             Some(p) => !p,
             None => !held,

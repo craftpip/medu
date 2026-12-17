@@ -255,6 +255,9 @@ pub struct App {
     /// The device this computer's own music was sent to, until it is seen playing there.
     pub party_sent_to: RefCell<Option<String>>,
     pub party_hold_timer: slint::Timer,
+    /// The tuning request (its number) whose station is still awaited here; anything asked or
+    /// played after it makes it lapse.
+    pub fm_on_way: Cell<Option<u64>>,
     /// The last station asked of this computer (its request) and whether it was paused on its way.
     pub party_tuned: RefCell<Option<(String, bool)>>,
     /// Playback reports, sent one after the other.
@@ -801,6 +804,7 @@ impl App {
             party_sent_at: Cell::new(None),
             party_sent_to: RefCell::new(None),
             party_hold_timer: Default::default(),
+            fm_on_way: Cell::new(None),
             party_tuned: RefCell::new(None),
             reports: Default::default(),
             party_played: Cell::new(0.0),

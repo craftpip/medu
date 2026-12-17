@@ -366,9 +366,15 @@ impl App {
         self.tuner_sync(false);
     }
 
+    /// A station asked for here has yet to come in.
+    pub fn fm_coming(&self) -> bool {
+        self.fm_on_way.get() == Some(self.tuner.asked_for.get())
+    }
+
     /// A station tuning in here is not to come in after all (the music moved on meanwhile).
     pub fn tuner_call_off(&self) {
         self.tuner.asked_for.set(self.tuner.asked_for.get() + 1);
+        self.fm_on_way.set(None);
         self.tuner.tuning.set(None);
         self.tuner_sync(false);
     }

@@ -320,6 +320,7 @@ impl App {
         }
         let ask = self.tuner.asked_for.get() + 1;
         self.tuner.asked_for.set(ask);
+        self.fm_on_way.set((!again).then_some(ask));
         self.task(move |app| async move {
             let want = id.clone();
             // The server's own clock is asked meanwhile, before the place to start is worked out.
@@ -347,6 +348,7 @@ impl App {
                 }
                 return;
             }
+            app.fm_on_way.set(None);
             let station = match result {
                 Some(Ok(s)) => s,
                 other => {

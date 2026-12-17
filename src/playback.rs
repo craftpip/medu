@@ -1073,6 +1073,10 @@ impl App {
     /// all (2026-12-17 18:15: a song played 0.3 s after a station moved here, then the station
     /// came in over it).
     pub fn played_here(&self) {
+        if self.fm_coming() {
+            // Played instead of the station on its way: a pause meant for that one is void.
+            self.party_arrive_paused.set(None);
+        }
         self.tuner.asked_for.set(self.tuner.asked_for.get() + 1);
         self.party_played.set(crate::party::unix_now());
     }
