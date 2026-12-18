@@ -253,6 +253,13 @@ pub fn handle(app: &Rc<App>, cmd: RemoteCommand) {
         return;
     }
     if sent_music {
+        // Still waiting for the device the music was sent to: it never answered, and the server
+        // sends the music back here.
+        if let (Some(id), Some(t)) = (app.party_sent_to.take(), app.target.borrow().as_ref()) {
+            if t.id == id {
+                app.toast(format!("{} didn't answer. The music stays here", t.name));
+            }
+        }
         app.party_coming_here.set(false);
         let shown = app.remote_view.borrow().now.clone();
         *app.party_incoming.borrow_mut() = Some(shown);
