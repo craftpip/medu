@@ -176,9 +176,34 @@ async fn send_reports(mut rx: tokio::sync::mpsc::UnboundedReceiver<Report>) {
         if outdated(event, waiting.iter().map(|r| r.1)) {
             continue;
         }
-        let _ = tokio::time::timeout(Duration::from_secs(5), c.report(event, &state)).await;
+        // A report that didn't get through is sent again while it is still the latest: a paused
+        // player says nothing more, so a lost "paused" left the server showing it as playing
+        // (2026-12-18 11:15:59).
+        for attempt in 1..=REPORT_TRIES {
+            match tokio::time::timeout(Duration::from_secs(5), c.report(event, &state)).await {
+                Ok(Ok(())) => break,
+                failed => {
+                    let why = match failed {
+                        Ok(Err(e)) => e.to_string(),
+                        _ => "no answer in 5 s".into(),
+                    };
+                    eprintln!("MĒDU: report {event} did not get through ({why}), try {attempt}");
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(400 * attempt as u64)).await;
+            while let Ok(r) = rx.try_recv() {
+                waiting.push_back(r);
+            }
+            if !waiting.is_empty() {
+                // What happened since says it better.
+                break;
+            }
+        }
     }
 }
+
+/// How often a report is sent before it is given up.
+const REPORT_TRIES: u32 = 4;
 
 /// A progress report with a newer report waiting behind it.
 fn outdated(event: &str, mut behind: impl Iterator<Item = &'static str>) -> bool {
