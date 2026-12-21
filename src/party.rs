@@ -138,7 +138,9 @@ pub fn parse_devices(json: &str) -> Result<Vec<Device>> {
                 current: d["current"].as_bool().unwrap_or(false),
                 volume: d["volume"].as_u64().map(|v| v.min(100) as u8),
                 now: now_playing(&d["now_playing"]),
-                resume: now_playing(&d["resume"]),
+                // Another device's last music is never kept: it is never shown or brought here
+                // (2026-12-21 the phone took this computer's station instead of sending its song).
+                resume: if d["current"].as_bool().unwrap_or(false) { now_playing(&d["resume"]) } else { None },
                 tune: d["tune"]["station_id"].as_str().zip(d["tune"]["request"].as_str()).map(|(s, r)| (s.to_string(), r.to_string(), d["tune"]["at"].as_f64().unwrap_or(0.0))),
                 switching: d["switching"].as_bool().unwrap_or(false),
                 tune_reread: d["tune"]["reread"].as_bool().unwrap_or(false),
@@ -157,10 +159,11 @@ pub fn parse_devices(json: &str) -> Result<Vec<Device>> {
             })
         })
         .collect::<Vec<_>>();
-    // The account's last playback: shown (and resumed) when nothing plays anywhere.
+    // The account's playback: what the active device has now, never an older one elsewhere.
     if let Some(n) = now_playing(&v["last_state"]) {
         let id = v["last_state"]["device_id"].as_str().unwrap_or_default();
-        if let Some(d) = devices.iter_mut().find(|d| d.id == id) {
+        let active = v["active_device_id"].as_str();
+        if let Some(d) = devices.iter_mut().find(|d| d.id == id && (active.is_none() || active == Some(id))) {
             d.last_state = Some(n);
             d.last_updated = v["last_state"]["updated"].as_f64().unwrap_or(0.0);
         }
@@ -211,15 +214,12 @@ pub fn resume_here<'a>(devices: &'a [Device], own: &str) -> Option<&'a Device> {
 }
 
 /// One line under a device's name in the picker.
+/// Whether it plays, never what: the music shown is this computer's, or the device it controls.
 pub fn status(d: &Device) -> String {
-    let line = |n: &NowPlaying| if n.track.artist.is_empty() { n.track.title.clone() } else { format!("{} · {}", n.track.title, n.track.artist) };
     match (&d.now, d.online) {
-        (Some(n), true) if !n.paused => line(n),
-        (Some(n), true) => format!("Paused · {}", line(n)),
-        (_, false) => match &d.resume {
-            Some(r) => format!("Offline · last: {}", r.track.title),
-            None => "Offline".into(),
-        },
+        (Some(n), true) if !n.paused => "Playing".into(),
+        (Some(_), true) => "Paused".into(),
+        (_, false) => "Offline".into(),
         (None, true) if !d.controllable => "Can't be controlled".into(),
         (None, true) => "Ready".into(),
     }
@@ -1910,14 +1910,14 @@ mod tests {
         assert!((n.position - 93.2).abs() < 1e-9 && (n.track.duration - 268.5).abs() < 1e-9);
         assert_eq!(d[1].kind(), 1);
         assert_eq!((d[0].kind(), d[3].kind()), (0, 2));
-        assert_eq!(d[2].resume.as_ref().unwrap().track.title, "Tum Hi Ho");
+        assert!(d[2].resume.is_none(), "another device's last music is not kept");
     }
 
     #[test]
     fn status_lines() {
         let d = parse_devices(LIST).unwrap();
-        assert_eq!(status(&d[1]), "Paused · Kesariya · Arijit Singh, Pritam");
-        assert_eq!(status(&d[2]), "Offline · last: Tum Hi Ho");
+        assert_eq!(status(&d[1]), "Paused");
+        assert_eq!(status(&d[2]), "Offline");
         assert_eq!(status(&d[3]), "Can't be controlled");
         assert_eq!(status(&d[0]), "Ready");
     }
