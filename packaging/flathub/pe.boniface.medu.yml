@@ -38,6 +38,6 @@ modules:
     sources:
       - type: git
         url: https://github.com/craftpip/medu.git
-        tag: v0.1.2
-        commit: 79ce57251df1377fc348929f8eb50af2a5912f2b
+        tag: v0.2.0
+        commit: 8ca03923f1d68f555cc32816cf1b1488161e9345
       - cargo-sources.json

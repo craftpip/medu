@@ -61,7 +61,7 @@ GH = "https://github.com/craftpip"
 # two here when medu-android or medu-server is released (each repo's RELEASING.md says so).
 DESKTOP_VERSION = re.search(r'^version = "(.*)"', (REPO / "Cargo.toml").read_text(), re.M).group(1)
 ANDROID_VERSION = "0.2.0"
-SERVER_VERSION = "0.2.0"
+SERVER_VERSION = "0.3.0"
 
 
 CUR = ' aria-current="page"'
