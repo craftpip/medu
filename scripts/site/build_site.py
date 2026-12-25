@@ -60,7 +60,7 @@ GH = "https://github.com/craftpip"
 # The released versions the download page links to. Desktop comes from Cargo.toml; bump the other
 # two here when medu-android or medu-server is released (each repo's RELEASING.md says so).
 DESKTOP_VERSION = re.search(r'^version = "(.*)"', (REPO / "Cargo.toml").read_text(), re.M).group(1)
-ANDROID_VERSION = "0.1.0"
+ANDROID_VERSION = "0.2.0"
 SERVER_VERSION = "0.2.0"
 
 
