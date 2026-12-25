@@ -83,6 +83,11 @@
   </requires>
 
   <releases>
+    <release version="0.2.0" date="2026-12-26">
+      <description>
+        <p>MĒDU Radio: stations that are always on air, with a dial to tune by. Orbits, a picture that moves with the music, with a Song Ahead mode. Crossfade. Moving music between your devices has been reworked, and Radio is now called Mix.</p>
+      </description>
+    </release>
     <release version="0.1.2" date="2026-12-05">
       <description>
         <p>MĒDU uses far less memory on Linux: it now draws with the CPU, and GPU acceleration is a setting. Search results whose title matches come before "Sounds like". Keep Running in the Tray is on by default.</p>
