@@ -24,12 +24,12 @@ export global WindowChrome {
 
 // Opens the MĒDU Party device picker; tinted while another device plays.
 component DevicesButton inherits IconButton {
-    in property <length> menu-height: 220px;
     icon: Icons.cast;
     active: Party.target-name != "";
     clicked => {
         Party.opened();
-        Ctx.show(5, self.absolute-position.x - 120px, self.absolute-position.y - root.menu-height);
+        // Just above the button, centred on it (the menu is 290 px wide).
+        Ctx.show-above(5, self.absolute-position.x + self.width / 2 - 145px, self.absolute-position.y - 6px);
     }
 }
 
@@ -40,7 +40,7 @@ component PlayingOnLine inherits TouchArea {
     mouse-cursor: pointer;
     clicked => {
         Party.opened();
-        Ctx.show(5, self.absolute-position.x, self.absolute-position.y - 220px);
+        Ctx.show-above(5, self.absolute-position.x, self.absolute-position.y - 4px);
     }
     HorizontalLayout {
         padding-left: 12px;
@@ -618,7 +618,7 @@ component Sidebar inherits Rectangle {
 
             acc := TouchArea {
                 clicked => {
-                    Ctx.show(4, account.absolute-position.x + 10px, account.absolute-position.y - 232px);
+                    Ctx.show-above(4, account.absolute-position.x + 10px, account.absolute-position.y - 4px);
                 }
             }
 

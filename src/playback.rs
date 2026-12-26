@@ -1323,6 +1323,7 @@ impl App {
             queue: q.tracks.iter().map(|t| t.id.clone()).collect(),
             queue_index: q.index.unwrap_or(0),
             fm: if q.live { self.fm_reported() } else { None },
+            radio: self.radio.borrow().as_ref().filter(|_| !q.live).map(|r| (r.session.clone(), r.title.clone(), r.library.clone())),
         }
     }
 

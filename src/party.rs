@@ -69,6 +69,8 @@ pub struct Device {
     pub tune: Option<(String, String, f64)>,
     /// That station was paused on its way there: it arrives paused.
     pub tune_paused: bool,
+    /// The endless mix that came with music moved to this device (`mix`, for a minute after).
+    pub mix: Option<Mix>,
     /// Only that station's schedule changed (the studio): nothing to start playing for.
     pub tune_reread: bool,
     /// The music shown there is still on its way to it.
@@ -120,6 +122,18 @@ fn now_playing(v: &serde_json::Value) -> Option<NowPlaying> {
     })
 }
 
+/// An endless mix moved here with its music: the radio session the queue was topped up from
+/// on the device it came from, and the song that moved.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mix {
+    pub request: String,
+    pub item: String,
+    pub session: String,
+    pub title: String,
+    pub library: Option<String>,
+    pub at: f64,
+}
+
 pub fn parse_devices(json: &str) -> Result<Vec<Device>> {
     let v: serde_json::Value = serde_json::from_str(json)?;
     let mut devices = v["devices"]
@@ -145,6 +159,14 @@ pub fn parse_devices(json: &str) -> Result<Vec<Device>> {
                 switching: d["switching"].as_bool().unwrap_or(false),
                 tune_reread: d["tune"]["reread"].as_bool().unwrap_or(false),
                 tune_paused: d["tune"]["paused"].as_bool().unwrap_or(false),
+                mix: d["mix"]["request"].as_str().zip(d["mix"]["item_id"].as_str()).map(|(request, item)| Mix {
+                    request: request.to_string(),
+                    item: item.to_string(),
+                    session: d["mix"]["session"].as_str().unwrap_or_default().to_string(),
+                    title: d["mix"]["title"].as_str().unwrap_or_default().to_string(),
+                    library: d["mix"]["library"].as_str().map(str::to_string),
+                    at: d["mix"]["at"].as_f64().unwrap_or(0.0),
+                }),
                 last_seen: d["last_seen"].as_f64().unwrap_or(0.0),
                 active: d["active"].as_bool().unwrap_or(false),
                 shuffle: d["shuffle"].as_bool().unwrap_or(false),
@@ -624,6 +646,23 @@ impl App {
                     self.tune_fm(station);
                 }
                 self.party_hold.set(Some(Instant::now() + Duration::from_secs(5)));
+            }
+        }
+        // Music moved here from a mix: the mix goes on here, topped up as it was there. Looked
+        // at with every list while the move is fresh, as the list can come before the music.
+        if let Some(mix) = devices.iter().find(|d| d.id == own).and_then(|d| d.mix.clone()) {
+            let fresh = (unix_now() - mix.at).abs() < 60.0;
+            let arrived = {
+                let q = self.q.borrow();
+                // (Its song may have been skipped already: 2026-12-26 15:54:24, a second after.)
+                !q.live && q.index.is_some() && q.tracks.iter().any(|t| t.id == mix.item)
+            };
+            // Not once per request: this computer may still have had that song in its queue
+            // when the list came, and the music arriving after it starts a new queue.
+            if fresh && arrived && !self.radio_active() && !self.fm_waiting() {
+                // An empty session (it had run dry there) starts a new one from a recent song.
+                let dry = mix.session.is_empty();
+                self.start_radio(mix.session, mix.title, dry, mix.library);
             }
         }
         let current = self.remote_target();

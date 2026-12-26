@@ -398,7 +398,11 @@ impl App {
             q.original = None;
             q.live = true;
         }
-        self.cfg.borrow_mut().fm_live = Some((station.id.clone(), label(&station)));
+        {
+            let mut cfg = self.cfg.borrow_mut();
+            cfg.fm_live = Some((station.id.clone(), label(&station)));
+            cfg.fm_heard(&station.id);
+        }
         let mut live = Live::new(station.id.clone(), label(&station), offset);
         live.starts = on_air.iter().map(|o| o.start).collect();
         live.lengths = on_air.iter().map(|o| o.seconds).collect();
@@ -1080,6 +1084,12 @@ impl App {
             })
             .collect();
         let lib = self.ui.global::<crate::Lib>();
+        // Home's Recently Heard Radios: those tuned in to here that are still on the dial.
+        let recent: Vec<crate::FmCard> = self.cfg.borrow().fm_recent.iter().filter_map(|id| rows.iter().find(|r| r.id.as_str() == id.as_str()).cloned()).collect();
+        let heard = lib.get_fm_recent();
+        if heard.row_count() != recent.len() || recent.iter().enumerate().any(|(i, r)| heard.row_data(i).as_ref() != Some(r)) {
+            lib.set_fm_recent(ModelRc::from(std::rc::Rc::new(VecModel::from(recent))));
+        }
         let model = lib.get_fm_stations();
         let same = model.row_count() == rows.len() && rows.iter().enumerate().all(|(i, r)| model.row_data(i).as_ref() == Some(r));
         if !same {
@@ -1087,9 +1097,11 @@ impl App {
         }
     }
 
-    /// The FM page reloads when a song on air ends, so it shows what is on now.
+    /// The FM page (and Home, which lists the stations too) reloads when a song on air ends,
+    /// so it shows what is on now.
     pub fn fm_page_tick(self: &Rc<Self>) {
-        if self.route() != crate::app::Route::Page(crate::app::P_FM) || local_ms() < self.fm_page_due.get() {
+        let shown = matches!(self.route(), crate::app::Route::Page(crate::app::P_FM) | crate::app::Route::Page(0));
+        if !shown || local_ms() < self.fm_page_due.get() {
             return;
         }
         // Not again until this load answers (or in a minute, should it fail quietly).

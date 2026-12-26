@@ -458,6 +458,8 @@ export global Lib {
     callback forget-station(string);
     // MĒDU FM stations, and what the page says when there are none.
     in property <[FmCard]> fm-stations;
+    // Those tuned in to on this computer, the latest first.
+    in property <[FmCard]> fm-recent;
     in property <string> fm-note;
     callback tune-fm(string);
     in property <[DownloadJob]> jobs;
@@ -743,20 +745,40 @@ export global Ctx {
     }
     // Bumped on every show(): the menu re-anchors itself for each opening.
     out property <int> serial;
+    // The menu opens upwards: `y` is where its bottom edge goes (a button low in the window).
+    out property <bool> above;
+    // Fading out: it is still drawn, and no longer takes clicks.
+    out property <bool> closing;
     public function show(kind: int, x: length, y: length) {
         self.serial += 1;
         self.page = 0;
         self.filter = "";
         self.x = x;
         self.y = y;
+        self.above = false;
+        self.closing = false;
         self.kind = kind;
     }
+    public function show-above(kind: int, x: length, y: length) {
+        self.show(kind, x, y);
+        self.above = true;
+    }
     public function close() {
+        if (self.kind == 0 || self.closing) {
+            return;
+        }
         if (self.kind == 5) {
             Party.closed();
         }
-        self.kind = 0;
-        self.page = 0;
+        self.closing = true;
+    }
+    // The fade is over (MenuOverlay).
+    public function closed() {
+        if (self.closing) {
+            self.closing = false;
+            self.kind = 0;
+            self.page = 0;
+        }
     }
 }
 

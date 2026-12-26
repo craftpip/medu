@@ -6,9 +6,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-pub const DASHBOARD_SECTIONS: [(&str, &str); 8] = [
+pub const DASHBOARD_SECTIONS: [(&str, &str); 10] = [
     ("suggestions", "Suggestions"),
     ("recent-radios", "Recent Mixes"),
+    ("fm-recent", "Recently Heard Radios"),
+    ("fm-stations", "Radios"),
     ("played-playlists", "Recently Played Playlists"),
     ("updated-playlists", "Recently Updated / Added Playlists"),
     ("new-releases", "New Releases"),
@@ -131,7 +133,7 @@ mod dashboard_tests {
     fn dashboard_defaults_are_available_for_old_configs() {
         let mut config: Config = serde_json::from_str("{}").unwrap();
         config.normalize_dashboard();
-        assert_eq!(config.dashboard_sections.len(), 8);
+        assert_eq!(config.dashboard_sections.len(), 10);
         assert!(config.dashboard_sections.iter().all(|section| section.shown));
         assert!(config.dashboard_sections.iter().any(|section| section.id == "played-playlists"));
         assert!(config.dashboard_sections.iter().any(|section| section.id == "updated-playlists"));
@@ -270,6 +272,9 @@ pub struct Config {
     /// The FM station that was live (id, and its name as the player shows it): after a
     /// restart the player is still on it, and Play tunes in to what is on air then.
     pub fm_live: Option<(String, String)>,
+    /// The FM stations tuned in to on this computer, the latest first (Home's Recently Heard
+    /// Radios).
+    pub fm_recent: Vec<String>,
     /// 0 = hidden, 1 = queue
     pub panel: i32,
     pub offline: bool,
@@ -335,6 +340,7 @@ library: None,
             show_style: 0,
             orbits: OrbitsPrefs::default(),
             fm_live: None,
+            fm_recent: Vec::new(),
             panel: 1,
             offline: false,
             shuffle: false,
@@ -410,6 +416,16 @@ impl Paths {
 }
 
 impl Config {
+    /// Station `id` was tuned in to: it is the latest heard.
+    pub fn fm_heard(&mut self, id: &str) {
+        if self.fm_recent.first().is_some_and(|f| f == id) {
+            return;
+        }
+        self.fm_recent.retain(|f| f != id);
+        self.fm_recent.insert(0, id.to_string());
+        self.fm_recent.truncate(12);
+    }
+
     pub fn normalize_dashboard(&mut self) {
         let mut seen = std::collections::HashSet::new();
         self.dashboard_sections.retain(|section| {

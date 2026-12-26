@@ -316,6 +316,9 @@ pub struct PlayState {
     pub queue_index: usize,
     /// The FM station this device is tuned to, so the user's other devices show it as live.
     pub fm: Option<crate::party::LiveStation>,
+    /// The endless mix the queue is topped up from (session, title, library), so it goes on
+    /// where the music is moved to.
+    pub radio: Option<(String, String, Option<String>)>,
 }
 
 /// Longest queue sent with a report, so the body stays well under the server's 64 KB.
@@ -348,6 +351,9 @@ pub fn report_body(s: &PlayState) -> serde_json::Value {
     });
     if let Some(fm) = &s.fm {
         body["MeduFm"] = serde_json::json!({ "Id": fm.id, "Name": fm.name, "Frequency": fm.frequency });
+    }
+    if let Some((session, title, library)) = &s.radio {
+        body["MeduRadio"] = serde_json::json!({ "Session": session, "Title": title, "Library": library });
     }
     body
 }

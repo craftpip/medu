@@ -336,7 +336,7 @@ fn playlist_shelf_items(items: &[Item], activity: &HashMap<String, config::Playl
 /// The Home sections Settings lists, as indices into `sections`: Recent Mixes only with a
 /// MĒDU Server (without one it never shows, so it gets no row).
 fn dashboard_listed(sections: &[config::DashboardSectionConfig], medu: bool) -> Vec<usize> {
-    (0..sections.len()).filter(|&i| medu || sections[i].id != "recent-radios").collect()
+    (0..sections.len()).filter(|&i| medu || !matches!(sections[i].id.as_str(), "recent-radios" | "fm-recent" | "fm-stations")).collect()
 }
 
 #[cfg(test)]
@@ -349,7 +349,8 @@ mod dashboard_tests {
         assert_eq!(sections[1].id, "recent-radios");
         assert_eq!(dashboard_listed(&sections, true), (0..sections.len()).collect::<Vec<_>>());
         let listed = dashboard_listed(&sections, false);
-        assert_eq!(listed.len(), sections.len() - 1);
+        // Nor the two rows of radio stations, which come from a MĒDU Server too.
+        assert_eq!(listed.len(), sections.len() - 3);
         assert!(!listed.contains(&1));
     }
 
@@ -1518,6 +1519,10 @@ impl App {
             return;
         }
         self.load_playlists();
+        // Home lists the radio stations too.
+        if c.medu() {
+            self.load_fm();
+        }
         // Until each shelf has its answer, an empty one shows its outline.
         self.ui.global::<Lib>().set_home_loading(true);
         self.task(|app| async move {

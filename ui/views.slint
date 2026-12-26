@@ -1143,6 +1143,111 @@ export component ArtistPage inherits Rectangle {
     }
 }
 
+// A MĒDU FM station as a square block: the song on air under the station's colour, the dial
+// number, its name and what's on now. Click to tune in.
+component FmBlock inherits Rectangle {
+    in property <FmCard> station;
+    height: self.width;
+    border-radius: 12px;
+    clip: true;
+    background: @linear-gradient(135deg, root.station.tint 0%, root.station.deep 100%);
+    border-width: root.station.live ? 2px : 0px;
+    border-color: Theme.accent;
+    function want() {
+        if (station.image-id != "" && !station.has-image) {
+            Lib.need-image(station.image-id);
+        }
+    }
+    init => {
+        want();
+    }
+    changed station => {
+        want();
+    }
+    if root.station.has-image: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.station.image;
+        image-fit: cover;
+    }
+    Rectangle {
+        background: root.station.has-image
+            ? @linear-gradient(180deg, root.station.tint.with-alpha(0.45) 0%, root.station.deep.with-alpha(0.6) 45%, root.station.deep.with-alpha(0.96) 100%)
+            : transparent;
+    }
+    Rectangle {
+        background: ta.pressed ? #00000030 : ta.has-hover ? #ffffff14 : transparent;
+    }
+    HorizontalLayout {
+        x: 12px;
+        y: 10px;
+        width: parent.width - 24px;
+        height: 26px;
+        spacing: 8px;
+        if root.station.frequency != "": Text {
+            text: root.station.frequency;
+            color: white;
+            font-size: 20px;
+            font-weight: 800;
+            vertical-alignment: center;
+        }
+        if root.station.frequency == "": Ico {
+            source: Icons.radio-tower;
+            tint: #ffffffe0;
+            size: 16px;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if root.station.live: Rectangle {
+            width: live-text.preferred-width + 14px;
+            height: 20px;
+            y: 3px;
+            border-radius: 10px;
+            background: Theme.accent;
+            live-text := Text {
+                text: "LIVE";
+                color: Theme.on-accent;
+                font-size: 10px;
+                font-weight: 800;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+            }
+        }
+    }
+    VerticalLayout {
+        x: 12px;
+        y: 0;
+        width: parent.width - 24px;
+        height: parent.height - 12px;
+        spacing: 2px;
+        alignment: end;
+        Text {
+            text: root.station.name;
+            color: white;
+            font-size: 15px;
+            font-weight: 700;
+            overflow: elide;
+        }
+        Text {
+            text: root.station.title == "" ? root.station.description : "On air: " + root.station.title;
+            color: #ffffffd0;
+            font-size: 11px;
+            overflow: elide;
+        }
+        if root.station.artist != "": Text {
+            text: root.station.artist;
+            color: #ffffffa0;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            Lib.tune-fm(root.station.id);
+        }
+    }
+}
+
 export component HomePage inherits Rectangle {
     // Suggestions are laid out in columns of three, scrolling sideways.
     property <length> col-width: max(220px, min(380px, self.width - 60px));
@@ -1201,6 +1306,29 @@ export component HomePage inherits Rectangle {
                         width: root.col-width;
                         station: st;
                         divider: mod(i, 3) != 2 && i != Lib.recent-radios.length - 1;
+                    }
+                }
+            }
+            // MĒDU FM stations: those heard lately on this computer, and the whole dial.
+            if (section.id == "fm-recent" && Lib.fm-recent.length > 0) || (section.id == "fm-stations" && Lib.fm-stations.length > 0): VerticalLayout {
+                property <[FmCard]> stations: section.id == "fm-recent" ? Lib.fm-recent : Lib.fm-stations;
+                spacing: 8px;
+                ShelfTitle {
+                    text: section.title;
+                    clicked => {
+                        Nav.go(16);
+                    }
+                }
+
+                KeptFlickable {
+                    slot: si;
+                    height: 150px;
+                    content-width: 40px + stations.length * 164px - 14px;
+                    for s[i] in stations: FmBlock {
+                        x: 20px + i * 164px;
+                        y: 0;
+                        width: 150px;
+                        station: s;
                     }
                 }
             }
@@ -1411,111 +1539,6 @@ export component RadioPage inherits Rectangle {
                 icon: Icons.radio;
                 text: Nav.loading ? "Loading…" : "No mixes yet: play or favourite some songs";
             }
-        }
-    }
-}
-
-// A MĒDU FM station as a square block: the song on air under the station's colour, the dial
-// number, its name and what's on now. Click to tune in.
-component FmBlock inherits Rectangle {
-    in property <FmCard> station;
-    height: self.width;
-    border-radius: 12px;
-    clip: true;
-    background: @linear-gradient(135deg, root.station.tint 0%, root.station.deep 100%);
-    border-width: root.station.live ? 2px : 0px;
-    border-color: Theme.accent;
-    function want() {
-        if (station.image-id != "" && !station.has-image) {
-            Lib.need-image(station.image-id);
-        }
-    }
-    init => {
-        want();
-    }
-    changed station => {
-        want();
-    }
-    if root.station.has-image: Image {
-        width: parent.width;
-        height: parent.height;
-        source: root.station.image;
-        image-fit: cover;
-    }
-    Rectangle {
-        background: root.station.has-image
-            ? @linear-gradient(180deg, root.station.tint.with-alpha(0.45) 0%, root.station.deep.with-alpha(0.6) 45%, root.station.deep.with-alpha(0.96) 100%)
-            : transparent;
-    }
-    Rectangle {
-        background: ta.pressed ? #00000030 : ta.has-hover ? #ffffff14 : transparent;
-    }
-    HorizontalLayout {
-        x: 12px;
-        y: 10px;
-        width: parent.width - 24px;
-        height: 26px;
-        spacing: 8px;
-        if root.station.frequency != "": Text {
-            text: root.station.frequency;
-            color: white;
-            font-size: 20px;
-            font-weight: 800;
-            vertical-alignment: center;
-        }
-        if root.station.frequency == "": Ico {
-            source: Icons.radio-tower;
-            tint: #ffffffe0;
-            size: 16px;
-        }
-        Rectangle { horizontal-stretch: 1; }
-        if root.station.live: Rectangle {
-            width: live-text.preferred-width + 14px;
-            height: 20px;
-            y: 3px;
-            border-radius: 10px;
-            background: Theme.accent;
-            live-text := Text {
-                text: "LIVE";
-                color: Theme.on-accent;
-                font-size: 10px;
-                font-weight: 800;
-                vertical-alignment: center;
-                horizontal-alignment: center;
-            }
-        }
-    }
-    VerticalLayout {
-        x: 12px;
-        y: 0;
-        width: parent.width - 24px;
-        height: parent.height - 12px;
-        spacing: 2px;
-        alignment: end;
-        Text {
-            text: root.station.name;
-            color: white;
-            font-size: 15px;
-            font-weight: 700;
-            overflow: elide;
-        }
-        Text {
-            text: root.station.title == "" ? root.station.description : "On air: " + root.station.title;
-            color: #ffffffd0;
-            font-size: 11px;
-            overflow: elide;
-        }
-        if root.station.artist != "": Text {
-            text: root.station.artist;
-            color: #ffffffa0;
-            font-size: 11px;
-            overflow: elide;
-        }
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            Lib.tune-fm(root.station.id);
         }
     }
 }

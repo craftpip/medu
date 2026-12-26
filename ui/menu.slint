@@ -271,7 +271,14 @@ component MenuLine inherits Rectangle {
 // It scrolls inside itself when it is taller than the space available.
 export component MenuOverlay inherits Rectangle {
     in property <bool> main-window: true;
-    if Ctx.kind != 0: TouchArea {
+    Timer {
+        interval: 100ms;
+        running: Ctx.closing;
+        triggered => {
+            Ctx.closed();
+        }
+    }
+    if Ctx.kind != 0 && !Ctx.closing: TouchArea {
         clicked => {
             Ctx.close();
         }
@@ -289,7 +296,11 @@ export component MenuOverlay inherits Rectangle {
         property <length> wanted: col.preferred-height;
         width: Ctx.kind == 5 ? 290px : 214px;
         height: min(self.wanted, min(520px, root.height - 16px));
-        x: max(8px, min(Ctx.x, root.width - self.width - 8px));
+        // Ctx.x / Ctx.y are window positions; this layer starts inside the window's shadow margin
+        // (20 px with the app's own window frame), which put every menu that far right and down.
+        property <length> at-x: Ctx.x - root.absolute-position.x;
+        property <length> at-y: Ctx.y - root.absolute-position.y;
+        x: max(8px, min(self.at-x, root.width - self.width - 8px));
         // Steady while its content changes (a page, a filter, a list update): within one opening
         // the top edge never moves down; it only moves up when the menu grows past the bottom.
         property <length> tallest;
@@ -302,19 +313,29 @@ export component MenuOverlay inherits Rectangle {
                 self.tallest = self.height;
             }
         }
-        y: max(8px, min(Ctx.y, root.height - max(self.tallest, self.height) - 8px));
+        // Opening upwards, its bottom edge stays put while the list fills. It slides a little
+        // into place as it fades in, from the side it opens from.
+        property <length> place: Ctx.above ? max(8px, self.at-y - self.height) : max(8px, min(self.at-y, root.height - max(self.tallest, self.height) - 8px));
+        property <length> slide: 6px;
+        y: self.place + (Ctx.above ? self.slide : -self.slide);
+        animate slide {
+            duration: 160ms;
+            easing: ease-out;
+        }
         border-radius: 10px;
         // Every menu: the raised colour, no outline (Select and the Echo picker match).
         background: Theme.raised;
         drop-shadow-blur: 32px;
         drop-shadow-offset-y: 12px;
         drop-shadow-color: Theme.menu-shadow;
-        opacity: 0;
+        property <bool> shown;
+        opacity: self.shown && !Ctx.closing ? 1 : 0;
         init => {
-            self.opacity = 1;
+            self.shown = true;
+            self.slide = 0;
         }
         animate opacity {
-            duration: 110ms;
+            duration: Ctx.closing ? 90ms : 140ms;
             easing: ease-out;
         }
         // swallow clicks on the menu's own padding
