@@ -681,6 +681,26 @@ impl App {
         self.refresh_queue();
     }
 
+    /// Move a row of Next Up to another row (a drag and drop in the list).
+    pub fn queue_move(self: &Rc<Self>, from: usize, to: usize) {
+        // Another device's queue is its own, and a station's is its plan.
+        if self.target.borrow().is_some() || self.fm_refuses("skip") {
+            return;
+        }
+        let (Some(a), Some(b)) = (self.queue_position(L_QUEUE, from), self.queue_position(L_QUEUE, to)) else { return };
+        if a == b {
+            return;
+        }
+        {
+            let mut q = self.q.borrow_mut();
+            let track = q.tracks.remove(a);
+            q.tracks.insert(b, track);
+            q.original = None;
+        }
+        self.send_next();
+        self.refresh_queue();
+    }
+
     pub fn clear_queue(self: &Rc<Self>) {
         let prev = {
             let q = self.q.borrow();

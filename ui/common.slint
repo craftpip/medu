@@ -479,6 +479,8 @@ export global Lib {
     // actions: play, next, queue, mix, favorite, download, playlist:<id>, new-playlist,
     // album, artist, remove-from-playlist, delete, q-remove, q-up, q-down, q-jump
     callback track-action(int, int, string);
+    // Move a row of Next Up to another row (drag and drop).
+    callback queue-move(int, int);
     // actions: play, shuffle, next, queue, mix, download, favorite, delete
     callback card-action(Card, string);
     callback shuffle-all();

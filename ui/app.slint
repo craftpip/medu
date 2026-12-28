@@ -1057,7 +1057,7 @@ component QueueEdgeRow inherits Rectangle {
 
 // What plays next, or (switched with the clock button) what already played.
 // The current track itself is shown by the player above the list.
-component QueueList inherits Rectangle {
+export component QueueList inherits Rectangle {
     in property <bool> with-header;
     // Another device in control keeps its own queue; this list would be this computer's.
     // While following another device these are that device's queue.
@@ -1079,6 +1079,20 @@ component QueueList inherits Rectangle {
     // History lists newest first, so it moves the other way.
     property <length> offset: (root.jump + root.glide) * (Player.show-history ? -1 : 1);
     property <bool> sliding: abs(root.offset) > 0.5px;
+    // Dragging a row of Next Up to another place. `drag-from` is the row picked up (-1: none),
+    // `drag-dy` how far the pointer has carried it, `drag-to` the place it would be dropped in.
+    // The row itself is hidden and a copy follows the pointer; the rows between make room.
+    property <int> drag-from: -1;
+    property <length> drag-dy;
+    property <bool> dragging: root.drag-from >= 0 && root.drag-from < root.rows.length;
+    property <int> drag-to: !root.dragging ? -1 : max(0, min(root.rows.length - 1, round((root.drag-from * root.row-height + root.drag-dy) / root.row-height)));
+    // Not what already played, not a station's plan, and not another device's queue.
+    property <bool> can-drag: !Player.show-history && !Player.live && Party.target-name == "" && !root.sliding;
+    changed can-drag => {
+        if (!root.can-drag) {
+            root.drag-from = -1;
+        }
+    }
     // How many rows the strips at the edges need to draw.
     property <int> edge-rows: ceil(abs(root.offset) / root.row-height) + 1;
     // Row i of the list, for i < 0 continuing upwards past the top: the current track, then
@@ -1153,20 +1167,71 @@ component QueueList inherits Rectangle {
                 content-height: queue-scroll.content-height;
                 viewport-height: queue-scroll.visible-height;
               queue-scroll := ListView {
-                for t[i] in root.rows: HorizontalLayout {
-                    padding-left: 14px;
-                    padding-right: 14px;
-                    TrackRowView {
-                        item: t;
-                        list: Player.show-history ? 10 : 6;
-                        index: i;
-                        compact: true;
-                        hover-enabled: !root.sliding;
-                        fade-art: false;
-                        opacity: Player.show-history ? 0.75 : 1;
+                for t[i] in root.rows: Rectangle {
+                    width: queue-scroll.visible-width;
+                    height: root.row-height;
+                    HorizontalLayout {
+                        // Rows between the one picked up and where it would land step aside.
+                        y: !root.dragging || i == root.drag-from ? 0px : root.drag-from < i && i <= root.drag-to ? -root.row-height : root.drag-to <= i && i < root.drag-from ? root.row-height : 0px;
+                        animate y {
+                            duration: root.dragging ? 140ms : 0ms;
+                            easing: ease-out;
+                        }
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        TrackRowView {
+                            item: t;
+                            list: Player.show-history ? 10 : 6;
+                            index: i;
+                            compact: true;
+                            hover-enabled: !root.sliding && !root.dragging;
+                            fade-art: false;
+                            opacity: root.dragging && i == root.drag-from ? 0 : Player.show-history ? 0.75 : 1;
+                            draggable: root.can-drag;
+                            drag-moved(dy) => {
+                                if (root.dragging) {
+                                    root.drag-dy = dy;
+                                } else if (abs(dy) > 6px) {
+                                    root.drag-dy = dy;
+                                    root.drag-from = i;
+                                }
+                            }
+                            drag-ended => {
+                                if (root.dragging) {
+                                    if (root.drag-to != root.drag-from) {
+                                        Lib.queue-move(root.drag-from, root.drag-to);
+                                    }
+                                    root.drag-from = -1;
+                                }
+                            }
+                            drag-cancelled => {
+                                root.drag-from = -1;
+                            }
+                        }
                     }
                 }
               }
+            }
+            // The row being dragged, under the pointer.
+            if root.dragging: Rectangle {
+                y: max(-8px, min(parent.height - self.height + 8px, root.drag-from * root.row-height + queue-scroll.content-y + root.drag-dy));
+                width: queue-scroll.visible-width;
+                height: root.row-height;
+                Rectangle {
+                    x: 6px;
+                    width: parent.width - 12px;
+                    border-radius: 10px;
+                    background: Theme.menu;
+                    border-width: 1px;
+                    border-color: Theme.menu-border;
+                    drop-shadow-blur: 18px;
+                    drop-shadow-offset-y: 6px;
+                    drop-shadow-color: Theme.menu-shadow.with-alpha(0.35);
+                }
+                QueueEdgeRow {
+                    item: root.rows[root.drag-from];
+                    index: root.drag-from;
+                }
             }
             // Above the list: rows gliding in from (or out to) the top.
             if root.offset > 0.5px: Rectangle {

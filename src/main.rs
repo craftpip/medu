@@ -332,6 +332,12 @@ fn wire_library(lib: Lib) {
         })
     });
 
+    lib.on_queue_move(|from, to| {
+        if from >= 0 && to >= 0 {
+            with_app(|app| app.queue_move(from as usize, to as usize));
+        }
+    });
+
     lib.on_track_action(|list, index, action| {
         with_app(|app| {
             let Some(track) = app.list_track(list, index) else { return };
