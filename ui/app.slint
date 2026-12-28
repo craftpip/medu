@@ -3240,7 +3240,9 @@ export component Tray inherits SystemTrayIcon {
     callback quit();
     icon: @image-url("icons/tray-icon.svg");
     tooltip: now-playing == "" ? "MĒDU" : now-playing;
-    title: "MĒDU";
+    // The Mac's menu bar writes the title beside the icon: there the logo alone is enough.
+    in property <bool> named: true;
+    title: named ? "MĒDU" : "";
     clicked => {
         root.show-window();
     }

@@ -314,13 +314,24 @@ export component MenuOverlay inherits Rectangle {
             }
         }
         // Opening upwards, its bottom edge stays put while the list fills. It slides a little
-        // into place as it fades in, from the side it opens from.
+        // into place as it fades in, from the side it opens from (a menu on a button). Opened
+        // at the pointer by a right click, it grows out of the point that was clicked instead.
         property <length> place: Ctx.above ? max(8px, self.at-y - self.height) : max(8px, min(self.at-y, root.height - max(self.tallest, self.height) - 8px));
         property <length> slide: 6px;
-        y: self.place + (Ctx.above ? self.slide : -self.slide);
+        y: self.place + (Ctx.pointer ? 0 : Ctx.above ? self.slide : -self.slide);
         animate slide {
             duration: 160ms;
             easing: ease-out;
+        }
+        property <float> grow: 0.9;
+        transform-scale: Ctx.pointer ? self.grow : 1;
+        transform-origin: {
+            x: max(0px, min(self.at-x - self.x, self.width)),
+            y: max(0px, min(self.at-y - self.y, self.height)),
+        };
+        animate grow {
+            duration: 160ms;
+            easing: cubic-bezier(0.2, 0.9, 0.3, 1);
         }
         border-radius: 10px;
         // Every menu: the raised colour, no outline (Select and the Echo picker match).
@@ -333,6 +344,7 @@ export component MenuOverlay inherits Rectangle {
         init => {
             self.shown = true;
             self.slide = 0;
+            self.grow = 1;
         }
         animate opacity {
             duration: Ctx.closing ? 90ms : 140ms;

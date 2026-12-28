@@ -817,8 +817,11 @@ impl App {
         if self.target.borrow().is_none() {
             *self.remote_view.borrow_mut() = RemoteView::default();
             if was_remote {
-                // Show this computer's own player state again.
+                // Show this computer's own player state again. The station too: the device
+                // shown was perhaps on one, and its name and "Live" stayed on this computer's
+                // own songs (2026-12-28: "92.3 VCRR FM" over a plain queue, from the phone).
                 self.now_playing_changed();
+                self.fm_changed();
                 let (v, shuffle, repeat) = {
                     let q = self.q.borrow();
                     (self.cfg.borrow().volume, q.shuffle, q.repeat)

@@ -788,6 +788,7 @@ fn wire_player(p: Player) {
             let Some(track) = app.shown_track() else { return };
             app.set_list(app::L_NOW, vec![track], false);
             if let Some(row) = app.list_models[app::L_NOW as usize].row_data(0) {
+                app.ui.global::<Ctx>().invoke_at_pointer();
                 app.ui.global::<Ctx>().invoke_open_track(app::L_NOW, 0, row, false, x, y);
             }
         })
@@ -1167,6 +1168,7 @@ fn wire_windows(app: &Rc<App>) {
 
     match Tray::new() {
         Ok(tray) => {
+            tray.set_named(!cfg!(target_os = "macos"));
             tray.on_show_window(|| with_app(|app| app.show_main()));
             tray.on_show_player(|| with_app(|app| app.show_player_window()));
             tray.on_favorite(|| with_app(toggle_current_favorite));
@@ -1429,10 +1431,14 @@ fn run_script(app: &Rc<App>, script: String) {
                     }
                 }
                 "menu" => {
-                    // menu:<kind>,<x>,<y>[,<page>]  (1 = first track of the detail list, 2 = detail card)
+                    // menu:<kind>,<x>,<y>[,<page>[,<at pointer>]]  (1 = first track of the detail list, 2 = detail card)
                     let v: Vec<f32> = arg.split(',').filter_map(|x| x.parse().ok()).collect();
                     if v.len() >= 3 {
                         let ctx = app.ui.global::<Ctx>();
+                        // A fifth value of 1: as a right click opens it, at the pointer.
+                        if v.get(4) == Some(&1.0) {
+                            ctx.invoke_at_pointer();
+                        }
                         match v[0] as i32 {
                             1 => {
                                 if let Some(row) = app.list_models[app::L_DETAIL as usize].row_data(0) {

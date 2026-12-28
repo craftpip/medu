@@ -26,6 +26,7 @@ export component CardView inherits Rectangle {
             }
             pointer-event(e) => {
                 if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
+                    Ctx.at-pointer();
                     Ctx.open-card(root.card, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 }
             }
@@ -171,6 +172,7 @@ export component TrackRowView inherits Rectangle {
             }
             pointer-event(e) => {
                 if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
+                    Ctx.at-pointer();
                     Ctx.open-track(root.list, root.index, root.item, root.in-playlist, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 }
             }
