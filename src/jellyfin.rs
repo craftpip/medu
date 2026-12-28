@@ -390,7 +390,7 @@ mod report_tests {
         let s = PlayState {
             track_id: "b".into(), position: 1.5, paused: true, play_session: "p".into(),
             volume: 70, muted: false, repeat: 1, shuffle: true,
-            queue: vec!["a".into(), "b".into(), "c".into()], queue_index: 1, fm: None,
+            queue: vec!["a".into(), "b".into(), "c".into()], queue_index: 1, fm: None, radio: None,
         };
         let v = report_body(&s);
         assert_eq!(v["PositionTicks"], 15_000_000);

@@ -5,7 +5,7 @@ name: Build
 on:
   push:
     branches: [main]
-    paths: ["src/**", "ui/**", "build.rs", "Cargo.toml", "Cargo.lock", "packaging/**", ".github/workflows/build.yml"]
+    paths: ["src/**", "ui/**", "crates/**", "build.rs", "Cargo.toml", "Cargo.lock", "packaging/**", ".github/workflows/build.yml"]
   workflow_dispatch:
     inputs:
       packages:

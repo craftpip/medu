@@ -3,10 +3,7 @@
 use slint::{ComponentHandle, LogicalPosition, platform::{PointerEventButton, WindowEvent}};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-slint::slint! {
-    #[edition = "1.19"]
-    export { MiniWindow, Show, WindowChrome } from "../ui/app.slint";
-}
+use medu_ui::{MiniWindow, Show, WindowChrome};
 
 fn click(ui: &MiniWindow, x: f32, y: f32) {
     let position = LogicalPosition::new(x, y);

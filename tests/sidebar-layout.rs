@@ -1,9 +1,6 @@
 use slint::{ComponentHandle, LogicalPosition, LogicalSize, platform::{PointerEventButton, WindowEvent}};
 
-slint::slint! {
-    #[edition = "1.19"]
-    export { AppWindow, Auth, Ctx, Nav, Player, Prefs, WindowChrome } from "../ui/app.slint";
-}
+use medu_ui::{AppWindow, Auth, Ctx, Nav, Player, Prefs, WindowChrome};
 
 #[test]
 fn account_remains_clickable_at_bottom_in_short_windows_with_activity() {

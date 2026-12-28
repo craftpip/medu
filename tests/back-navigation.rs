@@ -11,10 +11,7 @@ use slint::{
 };
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-slint::slint! {
-    #[edition = "1.19"]
-    export { AppWindow, Auth, Nav, Lib, Card, TrackRow } from "../ui/app.slint";
-}
+use medu_ui::{AppWindow, Auth, Nav, Lib, Card, TrackRow};
 
 #[derive(Clone, Default)]
 struct Visit {

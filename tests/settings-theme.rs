@@ -7,10 +7,7 @@ use slint::{
 };
 use std::time::Duration;
 
-slint::slint! {
-    #[edition = "1.19"]
-    export { AppWindow, Auth, Nav, Prefs, Theme } from "../ui/app.slint";
-}
+use medu_ui::{AppWindow, Auth, Nav, Prefs, Theme};
 
 fn pump(ui: &AppWindow) {
     for _ in 0..8 {

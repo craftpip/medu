@@ -1,10 +1,7 @@
 use slint::{ComponentHandle, platform::{Key, WindowEvent}};
 use std::{cell::Cell, rc::Rc};
 
-slint::slint! {
-    #[edition = "1.19"]
-    export { AppWindow, MiniWindow, Auth, Nav, Player, WindowChrome } from "../ui/app.slint";
-}
+use medu_ui::{AppWindow, MiniWindow, Auth, Nav, Player, WindowChrome};
 
 #[test]
 fn activating_window_restores_next_track_shortcut() {

@@ -5,10 +5,7 @@ use slint::{
 };
 use std::{cell::RefCell, rc::Rc};
 
-slint::slint! {
-    #[edition = "1.19"]
-    export { AppWindow, Auth, Player, Prefs } from "../ui/app.slint";
-}
+use medu_ui::{AppWindow, Auth, Player, Prefs};
 
 fn drag(ui: &AppWindow, from: (f32, f32), to: (f32, f32)) {
     let w = ui.window();

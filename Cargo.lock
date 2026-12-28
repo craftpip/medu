@@ -3370,6 +3370,7 @@ dependencies = [
  "image",
  "khronos-egl",
  "libc",
+ "medu-ui",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "opus",
@@ -3382,7 +3383,6 @@ dependencies = [
  "serde",
  "serde_json",
  "slint",
- "slint-build",
  "socket2 0.5.10",
  "souvlaki",
  "symphonia",
@@ -3393,6 +3393,14 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "medu-ui"
+version = "0.0.0"
+dependencies = [
+ "slint",
+ "slint-build",
 ]
 
 [[package]]

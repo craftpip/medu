@@ -22,7 +22,8 @@ mod show;
 mod single_instance;
 mod tuner;
 
-slint::include_modules!();
+// The UI (ui/*.slint), compiled in crates/medu-ui.
+use medu_ui::*;
 
 use app::{with_app, App, Route, APP};
 use audio::dsp::EqSettings;

@@ -1,0 +1,15 @@
+# The app's UI (ui/*.slint) compiled to Rust, as a crate of its own: a change to the Rust code
+# doesn't compile the UI again, the tests share one copy of it, and it is built for size
+# (the root Cargo.toml's release profile) while the app's own code is built for speed.
+[package]
+name = "medu-ui"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+slint = { version = "1.19", features = ["raw-window-handle-06"] }
+
+[build-dependencies]
+slint-build = "1.19"

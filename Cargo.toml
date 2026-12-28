@@ -7,7 +7,12 @@ license = "GPL-3.0-or-later"
 homepage = "https://craftpip.github.io/medu/"
 repository = "https://github.com/craftpip/medu"
 
+[workspace]
+members = ["crates/medu-ui"]
+exclude = ["vendor"]
+
 [dependencies]
+medu-ui = { path = "crates/medu-ui" }
 slint = { version = "1.19", features = ["raw-window-handle-06"] }
 # Orbits on the GPU, in Slint's OpenGL context (the version Slint's renderer uses).
 glow = "0.18"
@@ -60,9 +65,6 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAppl
 default = ["pipewire"]
 pipewire = ["dep:pipewire"]
 
-[build-dependencies]
-slint-build = "1.19"
-
 [dev-dependencies]
 i-slint-backend-testing = "=1.19.0"
 
@@ -102,13 +104,130 @@ assets = [
 "libwayland-client.so.0()(64bit)" = "*"
 "libEGL.so.1()(64bit)" = "*"
 
+# What is shipped (every packaging script and manifest runs `cargo build --release`): whole-program
+# optimisation in one unit, which takes about ten minutes and gives the smallest program
+# (36.7 MB on Linux; thin LTO with 16 units gave 53 MB before the settings below, 47 MB after).
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = "fat"
+codegen-units = 1
 strip = true
+
+# For working on the app (scripts/install-linux.sh): the same optimisation without the
+# whole-program pass. After a change to the Rust code it builds in under a minute where
+# thin LTO took over four, and the program is 47.5 MB.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+
+# Built for size, not speed: the UI's generated code and the libraries that only pass messages
+# about (D-Bus, HTTP, TLS, windowing, accessibility). They were 15 MB of the program at
+# opt-level 3. What decodes, resamples, draws or analyses keeps opt-level 3: the same build with
+# the app's own code at "s" drew Orbits 20-29% slower.
+[profile.release.package.medu-ui]
+opt-level = "s"
+[profile.release.package.zbus]
+opt-level = "s"
+[profile.release.package.zvariant]
+opt-level = "s"
+[profile.release.package.zbus_names]
+opt-level = "s"
+[profile.release.package.tokio]
+opt-level = "s"
+[profile.release.package.hyper]
+opt-level = "s"
+[profile.release.package.hyper-util]
+opt-level = "s"
+[profile.release.package.reqwest]
+opt-level = "s"
+[profile.release.package.rustls]
+opt-level = "s"
+[profile.release.package.rustls-webpki]
+opt-level = "s"
+[profile.release.package.tungstenite]
+opt-level = "s"
+[profile.release.package.tokio-tungstenite]
+opt-level = "s"
+[profile.release.package.accesskit]
+opt-level = "s"
+[profile.release.package.accesskit_unix]
+opt-level = "s"
+[profile.release.package.accesskit_consumer]
+opt-level = "s"
+[profile.release.package.accesskit_atspi_common]
+opt-level = "s"
+[profile.release.package.atspi]
+opt-level = "s"
+[profile.release.package.atspi-common]
+opt-level = "s"
+[profile.release.package.atspi-proxies]
+opt-level = "s"
+[profile.release.package.ksni]
+opt-level = "s"
+[profile.release.package.usvg]
+opt-level = "s"
+[profile.release.package.winit]
+opt-level = "s"
+[profile.release.package.wayland-client]
+opt-level = "s"
+[profile.release.package.wayland-backend]
+opt-level = "s"
+[profile.release.package.wayland-protocols]
+opt-level = "s"
+[profile.release.package.x11rb]
+opt-level = "s"
+[profile.release.package.x11rb-protocol]
+opt-level = "s"
+[profile.release.package.x11-dl]
+opt-level = "s"
+[profile.release.package.serde_json]
+opt-level = "s"
+[profile.release.package.regex]
+opt-level = "s"
+[profile.release.package.regex-automata]
+opt-level = "s"
+[profile.release.package.regex-syntax]
+opt-level = "s"
+[profile.release.package.encoding_rs]
+opt-level = "s"
+[profile.release.package.url]
+opt-level = "s"
+[profile.release.package.idna]
+opt-level = "s"
+[profile.release.package.http]
+opt-level = "s"
+[profile.release.package.tracing]
+opt-level = "s"
+[profile.release.package.souvlaki]
+opt-level = "s"
+[profile.release.package.calloop]
+opt-level = "s"
+[profile.release.package.smithay-client-toolkit]
+opt-level = "s"
+[profile.release.package.async-io]
+opt-level = "s"
+[profile.release.package.async-executor]
+opt-level = "s"
+[profile.release.package.async-broadcast]
+opt-level = "s"
+[profile.release.package.async-process]
+opt-level = "s"
+[profile.release.package.futures-util]
+opt-level = "s"
+[profile.release.package.roxmltree]
+opt-level = "s"
+[profile.release.package.fontdb]
+opt-level = "s"
+
+# Debug builds keep only what a backtrace needs (file and line), and none of it for the
+# libraries: with full debug info one debug program was 986 MB and each test program as much.
+[profile.dev]
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 # Transparent windows with the software renderer on Wayland; see vendor/softbuffer/MEDU-PATCH.md.
 [patch.crates-io]

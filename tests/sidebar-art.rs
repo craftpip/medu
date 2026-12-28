@@ -6,10 +6,7 @@ use slint::{
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-slint::slint! {
-    #[edition = "1.19"]
-    export { AppWindow, Auth, Player, Prefs } from "../ui/app.slint";
-}
+use medu_ui::{AppWindow, Auth, Player, Prefs};
 
 fn settle(ui: &AppWindow, ms: u64) {
     for _ in 0..(ms / 20) {

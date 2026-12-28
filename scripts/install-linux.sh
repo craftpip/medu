@@ -2,8 +2,9 @@
 # Build and install for the current user (binary, icon and launcher entry).
 set -e
 cd "$(dirname "$0")/.."
-cargo build --release
-install -Dm755 target/release/medu "$HOME/.local/bin/medu"
+# The "quick" profile (Cargo.toml): as fast a program as a release, built in a fraction of the time.
+cargo build --profile quick
+install -Dm755 target/quick/medu "$HOME/.local/bin/medu"
 install -Dm644 ui/icons/app-icon.svg "$HOME/.local/share/icons/hicolor/scalable/apps/pe.boniface.medu.svg"
 mkdir -p "$HOME/.local/share/applications"
 sed "s|^Exec=.*|Exec=$HOME/.local/bin/medu|" packaging/linux/pe.boniface.medu.desktop \

@@ -3,10 +3,7 @@
 use slint::{ComponentHandle, LogicalPosition, platform::{PointerEventButton, WindowEvent}};
 use std::{cell::RefCell, rc::Rc};
 
-slint::slint! {
-    #[edition = "1.19"]
-    export { MiniWindow, Player } from "../ui/app.slint";
-}
+use medu_ui::{MiniWindow, Player};
 
 fn at(x: f32, y: f32) -> LogicalPosition {
     LogicalPosition::new(x, y)

@@ -13,8 +13,6 @@ fn main() {
             .status().expect("macOS Echo requires Xcode command line tools (swiftc)");
         assert!(status.success(), "failed to compile macOS Echo capture helper");
     }
-    let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
-    slint_build::compile_with_config("ui/app.slint", config).expect("slint build failed");
     windows_icon();
 }
 
