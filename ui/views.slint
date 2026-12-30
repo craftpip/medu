@@ -123,12 +123,6 @@ export component TrackRowView inherits Rectangle {
     // Off while the row slides under a still pointer (the queue moving one track).
     in property <bool> hover-enabled: true;
     in property <bool> fade-art: true;
-    // A row that can be dragged up and down (the queue): how far the pointer is from where
-    // it was pressed, then the release.
-    in property <bool> draggable;
-    callback drag-moved(length);
-    callback drag-ended();
-    callback drag-cancelled();
     property <bool> hovered: root.hover-enabled && (ta.has-hover || more.has-hover || lead.has-hover);
     property <length> row-height: show-art ? 56px : 43px;
     // A section heading above the row; one that follows other rows gets room above it.
@@ -176,21 +170,10 @@ export component TrackRowView inherits Rectangle {
             double-clicked => {
                 Lib.play-list(root.list, root.index);
             }
-            moved => {
-                if (root.draggable && self.pressed) {
-                    root.drag-moved(self.mouse-y - self.pressed-y);
-                }
-            }
             pointer-event(e) => {
                 if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
                     Ctx.at-pointer();
                     Ctx.open-track(root.list, root.index, root.item, root.in-playlist, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                }
-                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
-                    root.drag-ended();
-                }
-                if (e.kind == PointerEventKind.cancel) {
-                    root.drag-cancelled();
                 }
             }
         }

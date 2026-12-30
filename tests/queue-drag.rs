@@ -55,3 +55,39 @@ fn a_queue_row_is_dragged_to_another_place() {
     drag(&ui, middle(0.0), middle(2.0));
     assert_eq!(moves.borrow().len(), 2);
 }
+
+#[test]
+fn a_row_held_at_the_edge_scrolls_the_list() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = Probe::new().unwrap();
+    let rows: Vec<TrackRow> = (0..60).map(|i| TrackRow { id: format!("t{i}").into(), ..Default::default() }).collect();
+    ui.global::<Lib>().set_queue(ModelRc::new(VecModel::from(rows)));
+    let moves = Rc::new(RefCell::new(Vec::new()));
+    let seen = moves.clone();
+    ui.global::<Lib>().on_queue_move(move |from, to| seen.borrow_mut().push((from, to)));
+    ui.show().unwrap();
+    let hold = |millis: u64| {
+        for _ in 0..millis / 16 {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(16));
+            slint::platform::update_timers_and_animations();
+            // Lays the list out again, as drawing it does: rows out of sight go away.
+            let _ = ui.window().take_snapshot();
+        }
+    };
+    let at = |y: f32| LogicalPosition::new(150.0, y);
+    let carry = |from: f32, to: f32, millis: u64| {
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position: at(from) });
+        ui.window().dispatch_event(WindowEvent::PointerPressed { position: at(from), button: PointerEventButton::Left });
+        for i in 1..=10 {
+            ui.window().dispatch_event(WindowEvent::PointerMoved { position: at(from + (to - from) * i as f32 / 10.0) });
+        }
+        hold(millis);
+        ui.window().dispatch_event(WindowEvent::PointerReleased { position: at(to), button: PointerEventButton::Left });
+    };
+    // The first song, held at the bottom until the end of the list has come: dropped last.
+    carry(28.0, 495.0, 6000);
+    assert_eq!(*moves.borrow(), vec![(0, 59)]);
+    // From there (the list is at its end), held at the top until the start has come.
+    carry(470.0, 5.0, 6000);
+    assert_eq!(moves.borrow()[1], (59, 0));
+}

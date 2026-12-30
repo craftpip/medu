@@ -1084,12 +1084,17 @@ export component QueueList inherits Rectangle {
     // The row itself is hidden and a copy follows the pointer; the rows between make room.
     property <int> drag-from: -1;
     property <length> drag-dy;
+    // Where the list was scrolled to when the row was picked up.
+    property <length> drag-scroll;
+    // The list changed under the drag: nothing is picked up again until the button is let go.
+    property <bool> drag-dropped;
     property <bool> dragging: root.drag-from >= 0 && root.drag-from < root.rows.length;
     property <int> drag-to: !root.dragging ? -1 : max(0, min(root.rows.length - 1, round((root.drag-from * root.row-height + root.drag-dy) / root.row-height)));
     // Not what already played, not a station's plan, and not another device's queue.
     property <bool> can-drag: !Player.show-history && !Player.live && Party.target-name == "" && !root.sliding;
     changed can-drag => {
         if (!root.can-drag) {
+            root.drag-dropped = root.dragging;
             root.drag-from = -1;
         }
     }
@@ -1160,57 +1165,85 @@ export component QueueList inherits Rectangle {
             }
             vertical-stretch: 1;
             clip: true;
-            ElasticViewport {
-                y: root.offset;
-                height: parent.height;
-                content-y: queue-scroll.content-y;
-                content-height: queue-scroll.content-height;
-                viewport-height: queue-scroll.visible-height;
-              queue-scroll := ListView {
-                for t[i] in root.rows: Rectangle {
-                    width: queue-scroll.visible-width;
-                    height: root.row-height;
-                    HorizontalLayout {
-                        // Rows between the one picked up and where it would land step aside.
-                        y: !root.dragging || i == root.drag-from ? 0px : root.drag-from < i && i <= root.drag-to ? -root.row-height : root.drag-to <= i && i < root.drag-from ? root.row-height : 0px;
-                        animate y {
-                            duration: root.dragging ? 140ms : 0ms;
-                            easing: ease-out;
-                        }
-                        padding-left: 14px;
-                        padding-right: 14px;
-                        TrackRowView {
-                            item: t;
-                            list: Player.show-history ? 10 : 6;
-                            index: i;
-                            compact: true;
-                            hover-enabled: !root.sliding && !root.dragging;
-                            fade-art: false;
-                            opacity: root.dragging && i == root.drag-from ? 0 : Player.show-history ? 0.75 : 1;
-                            draggable: root.can-drag;
-                            drag-moved(dy) => {
-                                if (root.dragging) {
-                                    root.drag-dy = dy;
-                                } else if (abs(dy) > 6px) {
-                                    root.drag-dy = dy;
-                                    root.drag-from = i;
-                                }
+            // Holds the drag itself, not the row: the row picked up may scroll out of the list,
+            // and is gone then.
+            swipe := SwipeGestureHandler {
+                enabled: root.can-drag;
+                handle-swipe-up: true;
+                handle-swipe-down: true;
+                moved => {
+                    if (!self.swiping || root.drag-dropped) {
+                        return;
+                    }
+                    if (!root.dragging) {
+                        root.drag-scroll = queue-scroll.content-y;
+                        root.drag-from = floor((self.pressed-position.y - queue-scroll.content-y) / root.row-height);
+                    }
+                    box.follow();
+                }
+                swiped => {
+                    if (root.dragging && root.drag-to != root.drag-from) {
+                        Lib.queue-move(root.drag-from, root.drag-to);
+                    }
+                    root.drag-from = -1;
+                    root.drag-dropped = false;
+                }
+                cancelled => {
+                    root.drag-from = -1;
+                    root.drag-dropped = false;
+                }
+                ElasticViewport {
+                    y: root.offset;
+                    height: parent.height;
+                    content-y: queue-scroll.content-y;
+                    content-height: queue-scroll.content-height;
+                    viewport-height: queue-scroll.visible-height;
+                  queue-scroll := ListView {
+                    for t[i] in root.rows: Rectangle {
+                        width: queue-scroll.visible-width;
+                        height: root.row-height;
+                        HorizontalLayout {
+                            // Rows between the one picked up and where it would land step aside.
+                            y: !root.dragging || i == root.drag-from ? 0px : root.drag-from < i && i <= root.drag-to ? -root.row-height : root.drag-to <= i && i < root.drag-from ? root.row-height : 0px;
+                            animate y {
+                                duration: root.dragging ? 140ms : 0ms;
+                                easing: ease-out;
                             }
-                            drag-ended => {
-                                if (root.dragging) {
-                                    if (root.drag-to != root.drag-from) {
-                                        Lib.queue-move(root.drag-from, root.drag-to);
-                                    }
-                                    root.drag-from = -1;
-                                }
-                            }
-                            drag-cancelled => {
-                                root.drag-from = -1;
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            TrackRowView {
+                                item: t;
+                                list: Player.show-history ? 10 : 6;
+                                index: i;
+                                compact: true;
+                                hover-enabled: !root.sliding && !root.dragging;
+                                fade-art: false;
+                                opacity: root.dragging && i == root.drag-from ? 0 : Player.show-history ? 0.75 : 1;
                             }
                         }
                     }
+                  }
                 }
-              }
+            }
+            // How far the pointer has carried the row, along the list (which may have scrolled).
+            function follow() {
+                root.drag-dy = swipe.current-position.y - swipe.pressed-position.y - (queue-scroll.content-y - root.drag-scroll);
+            }
+            // A row held near the top or the bottom scrolls the list that way, faster the
+            // nearer the edge and beyond it; only once it was carried towards that edge.
+            property <length> edge: min(64px, self.height / 4);
+            property <length> pointer: swipe.current-position.y;
+            property <float> pull: !root.dragging ? 0
+                : self.pointer < self.edge && self.pointer < swipe.pressed-position.y ? min(2, (self.edge - self.pointer) / self.edge)
+                : self.pointer > self.height - self.edge && self.pointer > swipe.pressed-position.y ? -min(2, (self.pointer - self.height + self.edge) / self.edge)
+                : 0;
+            Timer {
+                interval: 16ms;
+                running: box.pull != 0;
+                triggered => {
+                    queue-scroll.content-y = min(0px, max(box.height - root.rows.length * root.row-height, queue-scroll.content-y + box.pull * 12px));
+                    box.follow();
+                }
             }
             // The row being dragged, under the pointer.
             if root.dragging: Rectangle {

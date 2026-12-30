@@ -75,7 +75,9 @@ export component MiniDial inherits Rectangle {
         duration: 500ms;
         easing: ease-in-out;
     }
-    property <float> drawn: clamp(root.shown + (root.scrolling ? 0 : root.sway) * (0.45 * sin(mod(animation-tick(), 1.3s) / 1.3s * 360deg) + 0.2 * sin(mod(animation-tick(), 0.47s) / 0.47s * 360deg)), root.low, root.low + root.span);
+    // The clock is read only while the needle hunts: reading it asks for another frame, and with
+    // the sway at 0 it kept the whole app drawing without a pause (2026-12-30: one CPU core gone).
+    property <float> drawn: clamp(root.shown + (root.scrolling || root.sway == 0 ? 0 : root.sway * (0.45 * sin(mod(animation-tick(), 1.3s) / 1.3s * 360deg) + 0.2 * sin(mod(animation-tick(), 0.47s) / 0.47s * 360deg))), root.low, root.low + root.span);
     property <length> scale: max(1px, self.width - 4px);
     property <length> wheel;
     property <bool> scrolling;

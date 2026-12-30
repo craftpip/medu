@@ -11,11 +11,33 @@ export component SidebarMarquee inherits Rectangle {
     property <duration> started-at: 0ms;
     property <duration> travel: (label.preferred-width + root.gap) / 1px * 50ms;
     property <duration> cycle: 3000ms + root.travel;
-    property <duration> elapsed: label.preferred-width > root.width ? mod(animation-tick() - root.started-at, root.cycle) : 0ms;
-    out property <length> offset: label.preferred-width > root.width && root.elapsed > 3000ms ? (label.preferred-width + root.gap) * ((root.elapsed - 3000ms) / root.travel) : 0px;
-    init => { root.started-at = animation-tick(); }
-    changed text => { root.started-at = animation-tick(); }
-    changed restart-key => { root.started-at = animation-tick(); }
+    // While the text rests the clock is not read: that would keep the app drawing for nothing.
+    property <bool> moving;
+    property <duration> elapsed: root.moving && label.preferred-width > root.width ? animation-tick() - root.started-at : 0ms;
+    property <bool> round-done: root.elapsed >= root.cycle;
+    out property <length> offset: label.preferred-width > root.width && root.elapsed > 3000ms && !root.round-done ? (label.preferred-width + root.gap) * ((root.elapsed - 3000ms) / root.travel) : 0px;
+    function rest() {
+        root.moving = false;
+        root.started-at = animation-tick();
+        if (resting.running) {
+            resting.restart();
+        }
+    }
+    init => { root.rest(); }
+    changed text => { root.rest(); }
+    changed restart-key => { root.rest(); }
+    changed round-done => {
+        if (root.round-done) {
+            root.rest();
+        }
+    }
+    resting := Timer {
+        interval: 3000ms;
+        running: !root.moving && label.preferred-width > root.width;
+        triggered => {
+            root.moving = true;
+        }
+    }
     label := Text {
         x: -root.offset;
         width: max(root.width, self.preferred-width);
